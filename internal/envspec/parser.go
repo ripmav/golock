@@ -187,21 +187,112 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 	}
 
 	valueStart := rel + 1 // index into rest (after '=')
-	valueRaw, postComment, postCol := splitPostComment(rest[valueStart:])
+	// rest is a suffix of the line text starting at keyStart (the export
+	// prefix was already folded into keyStart), so rest[i] sits at line
+	// index and column keyStart+i.
+	vraw := rest[valueStart:]
+	lead := len(vraw) - len(strings.TrimLeft(vraw, " \t"))
+	vtrim := vraw[lead:]
+
+	var valueRaw, postComment string
+	var postLine, postCol int // closing line of the post comment + 0-based column
+	postHas := false
+	switch {
+	case strings.HasPrefix(vtrim, `"""`) || strings.HasPrefix(vtrim, "```"):
+		// Triple-quote forms are multi-line (WP E1S2): the parser consumes
+		// lines until the matching closing triple. Content stays raw — no
+		// escape processing inside triple forms; line terminators are
+		// normalized to LF like the rest of the document.
+		tri := vtrim[:3]
+		openIdx := keyStart + valueStart + lead // line index/col of the opener
+		content, endLine, endRel, err := p.scanTriple(lineIdx, openIdx, tri)
+		if err != nil {
+			return nil, err
+		}
+		valueRaw = tri + content + tri
+		// After the closing triple only whitespace or a `#` comment is
+		// allowed (consistent with single-line items).
+		after := p.lines[endLine].text[endRel:]
+		afterVal, afterCom, afterCol := splitPostComment(after)
+		if afterVal != "" {
+			afterLead := len(after) - len(strings.TrimLeft(after, " \t"))
+			return nil, p.errf(endLine, endRel+afterLead, "unexpected content after closing %s", tri)
+		}
+		postComment, postCol = afterCom, endRel+afterCol
+		postLine = endLine
+		postHas = postComment != ""
+		p.pos = endLine // the main loop's p.pos++ advances past the closing line
+
+	default:
+		valueRaw, postComment, postCol = splitPostComment(vraw)
+		postLine, postHas = lineIdx, postComment != ""
+		postCol += keyStart + valueStart // make postCol an absolute column
+		// Single-line quoted forms stay single-line (WP E1S2): an opening
+		// quote that does not terminate before the line end is a parse
+		// error positioned at the opener.
+		if vtrim != "" && isQuoteByte(vtrim[0]) && !quotedTerminated(vtrim) {
+			return nil, p.errf(lineIdx, keyStart+valueStart+lead, "unterminated quoted value")
+		}
+	}
 
 	item := &ConfigItem{
 		Key:      key,
 		Value:    valueRaw,
 		Position: p.position(lineIdx, keyStart),
 	}
-	if postComment != "" {
+	if postHas {
 		item.PostComment = &Comment{
 			Kind:     CommentPlain,
 			Raw:      strings.TrimRight(postComment[1:], " \t"),
-			Position: p.position(lineIdx, keyStart+valueStart+postCol),
+			Position: p.position(postLine, postCol),
 		}
 	}
 	return item, nil
+}
+
+// isQuoteByte reports whether c opens a quoted value (`'`, `"`, backtick).
+func isQuoteByte(c byte) bool { return c == '\'' || c == '"' || c == '`' }
+
+// quotedTerminated reports whether s (which starts with an opening quote)
+// has its matching closing quote on the same line. `\<char>` escapes the
+// next byte in all quote styles (§4.3).
+func quotedTerminated(s string) bool {
+	q := s[0]
+	for i := 1; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == q {
+			return true
+		}
+	}
+	return false
+}
+
+// scanTriple scans the triple-quoted value that opens at line index
+// openIdx (3-byte opener tri) for its matching closing triple, which may
+// sit on a later line. It returns the raw content (lines joined with LF),
+// the index of the line holding the closing triple and the index just
+// behind it. An unterminated value is a *ParseError at the opener.
+func (p *parser) scanTriple(lineIdx, openIdx int, tri string) (content string, endLine, endRel int, err *ParseError) {
+	first := p.lines[lineIdx].text[openIdx+len(tri):]
+	if i := strings.Index(first, tri); i >= 0 {
+		return first[:i], lineIdx, openIdx + len(tri) + i, nil
+	}
+	var b strings.Builder
+	b.WriteString(first)
+	for li := lineIdx + 1; li < len(p.lines); li++ {
+		text := p.lines[li].text
+		if i := strings.Index(text, tri); i >= 0 {
+			b.WriteString("\n")
+			b.WriteString(text[:i])
+			return b.String(), li, i + len(tri), nil
+		}
+		b.WriteString("\n")
+		b.WriteString(text)
+	}
+	return "", 0, 0, p.errf(lineIdx, openIdx, "unterminated triple-quoted value")
 }
 
 func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' }
