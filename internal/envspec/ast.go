@@ -39,7 +39,9 @@ type ConfigItem struct {
 	Key   string
 	Value string
 	// PreComments holds the comment lines directly above the item
-	// (binding is broken by a blank line or divider).
+	// (binding is broken by a blank line or divider). The slice and the
+	// *Comment pointers are shared with the CommentBlock in Nodes/Header;
+	// treat them as read-only.
 	PreComments []*Comment
 	// PostComment is the trailing comment behind the value, if any.
 	PostComment *Comment

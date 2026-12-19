@@ -155,8 +155,9 @@ func (p *parser) classifyComment(lineIdx, col int, content string) commentNode {
 	return commentNode{kind: nodeComment, raw: c.Raw, comment: c}
 }
 
-// parseItem parses one ConfigItem line. keyCol is the 0-based column of the
-// key start (after indentation and any `export ` prefix).
+// parseItem parses one ConfigItem line. indent is the 0-based column of the
+// indentation only; the `export ` prefix (if any) is added on top when the
+// key start is computed.
 func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 	li := p.lines[lineIdx]
 	rest := li.text[indent:]
@@ -197,7 +198,7 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 		item.PostComment = &Comment{
 			Kind:     CommentPlain,
 			Raw:      strings.TrimRight(postComment[1:], " \t"),
-			Position: p.position(lineIdx, indent+valueStart+postCol),
+			Position: p.position(lineIdx, keyStart+valueStart+postCol),
 		}
 	}
 	return item, nil
@@ -246,7 +247,10 @@ func splitPostComment(s string) (value, comment string, commentCol int) {
 		c := s[i]
 		switch {
 		case quote != 0:
-			if c == '\\' && quote != '\'' && i+1 < len(s) {
+			// `\<char>` escape in all three quote styles (spec §4.3:
+			// `\<quote>` → quote, all styles); the scanner only needs
+			// quote-region boundaries for post-comment detection.
+			if c == '\\' && i+1 < len(s) {
 				i++
 				continue
 			}

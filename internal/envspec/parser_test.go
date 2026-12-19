@@ -117,6 +117,45 @@ func TestParseRules(t *testing.T) {
 			},
 		},
 		{
+			// Regression (bug 1): PostComment position must include the
+			// `export ` prefix length.
+			name: "post comment position with export prefix",
+			src:  "  export FOO=bar # c\n",
+			check: func(t *testing.T, f *envspec.File) {
+				item := f.Nodes[0].(*envspec.ConfigItem)
+				if item.PostComment == nil {
+					t.Fatalf("PostComment = nil, want %q at offset 17", " c")
+				}
+				if item.PostComment.Raw != " c" {
+					t.Errorf("post raw = %q, want %q", item.PostComment.Raw, " c")
+				}
+				want := envspec.Position{Line: 1, Column: 18, Offset: 17}
+				if item.PostComment.Position != want {
+					t.Errorf("post position = %#v, want %#v", item.PostComment.Position, want)
+				}
+			},
+		},
+		{
+			// Regression (bug 2): \' is an escape in single-quoted
+			// values too (spec §4.3, all quote styles), so the trailing
+			// `# c` must still be detected as a post comment.
+			name: "escaped quote in single-quoted value",
+			src:  `KEY='it\'s' # c` + "\n",
+			check: func(t *testing.T, f *envspec.File) {
+				item := f.Nodes[0].(*envspec.ConfigItem)
+				if item.Value != `'it\'s'` {
+					t.Errorf("value = %q, want %q", item.Value, `'it\'s'`)
+				}
+				if item.PostComment == nil || item.PostComment.Raw != " c" {
+					t.Fatalf("post = %#v, want raw %q", item.PostComment, " c")
+				}
+				want := envspec.Position{Line: 1, Column: 13, Offset: 12}
+				if item.PostComment.Position != want {
+					t.Errorf("post position = %#v, want %#v", item.PostComment.Position, want)
+				}
+			},
+		},
+		{
 			name: "header spans blank lines and dividers",
 			src:  "# a\n\n# ---\n# b\nFOO=1\n",
 			check: func(t *testing.T, f *envspec.File) {
