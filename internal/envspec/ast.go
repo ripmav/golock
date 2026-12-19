@@ -38,9 +38,9 @@ type Node interface {
 type ConfigItem struct {
 	Key   string
 	Value string
-	// PreComments holds the comment blocks directly above the item
+	// PreComments holds the comment lines directly above the item
 	// (binding is broken by a blank line or divider).
-	PreComments []Node
+	PreComments []*Comment
 	// PostComment is the trailing comment behind the value, if any.
 	PostComment *Comment
 	Position    Position
@@ -68,7 +68,10 @@ type Comment struct {
 	// Raw is the line content with the leading `#` and surrounding
 	// indentation removed; the `#` itself is not part of Raw.
 	Raw string
-	Position    Position
+	// CommentedItem marks lines matching the commented-out-item pattern
+	// (`# KEY=value`). Such lines are not item descriptions.
+	CommentedItem bool
+	Position      Position
 }
 
 func (*Comment) nodeMarker() {}
@@ -82,7 +85,7 @@ func (c *Comment) Pos() Position { return c.Position }
 // lines break comment runs.
 type CommentBlock struct {
 	Comments []*Comment
-	Position    Position
+	Position Position
 }
 
 func (*CommentBlock) nodeMarker() {}
@@ -94,8 +97,8 @@ func (b *CommentBlock) Pos() Position { return b.Position }
 // (the rest of the line is ignored).
 type Divider struct {
 	// Raw is the line content with the leading `#` removed, e.g. `--- foo`.
-	Raw string
-	Position    Position
+	Raw      string
+	Position Position
 }
 
 func (*Divider) nodeMarker() {}
@@ -105,7 +108,7 @@ func (d *Divider) Pos() Position { return d.Position }
 
 // BlankLine is an empty or whitespace-only line.
 type BlankLine struct {
-	Position    Position
+	Position Position
 }
 
 func (*BlankLine) nodeMarker() {}

@@ -67,7 +67,214 @@ func (p *parser) errf(idx, col int, format string, args ...any) *ParseError {
 
 func (p *parser) parse() (*File, error) {
 	p.splitLines()
-	return &File{}, nil
+
+	file := &File{}
+	var pending []*Comment
+	firstItemSeen := false
+
+	flushPending := func() {
+		if len(pending) > 0 {
+			block := &CommentBlock{Comments: pending, Position: pending[0].Position}
+			file.Nodes = append(file.Nodes, block)
+			pending = nil
+		}
+	}
+	// record appends a node and mirrors it into the header until the
+	// first ConfigItem ends header collection.
+	record := func(n Node) {
+		file.Nodes = append(file.Nodes, n)
+		if !firstItemSeen {
+			file.Header = append(file.Header, n)
+		}
+	}
+
+	for p.pos < len(p.lines) {
+		li := p.lines[p.pos]
+		text := li.text
+		trimmed := strings.TrimLeft(text, " \t")
+
+		switch {
+		case isBlank(text):
+			flushPending() // a blank line breaks comment binding
+			record(&BlankLine{Position: p.position(p.pos, 0)})
+
+		case strings.HasPrefix(trimmed, "#"):
+			content := trimmed[1:]
+			comment := p.classifyComment(p.pos, 0, content)
+			if comment.kind == nodeDivider {
+				flushPending() // a divider breaks comment binding
+				record(&Divider{Raw: comment.raw, Position: p.position(p.pos, 0)})
+			} else {
+				pending = append(pending, comment.comment)
+			}
+
+		default:
+			item, err := p.parseItem(p.pos, len(text)-len(trimmed))
+			if err != nil {
+				return nil, err
+			}
+			item.PreComments = pending
+			pending = nil
+			firstItemSeen = true
+			record(item)
+		}
+		p.pos++
+	}
+	flushPending()
+	return file, nil
+}
+
+type commentNodeKind int
+
+const (
+	nodeComment commentNodeKind = iota
+	nodeDivider
+)
+
+type commentNode struct {
+	kind    commentNodeKind
+	raw     string
+	node    Node // *Comment or *Divider
+	comment *Comment
+}
+
+// classifyComment inspects a comment line's content (after `#`).
+func (p *parser) classifyComment(lineIdx, col int, content string) commentNode {
+	trimmed := strings.TrimLeft(content, " \t")
+	switch {
+	case strings.HasPrefix(trimmed, "---"), strings.HasPrefix(trimmed, "==="):
+		return commentNode{kind: nodeDivider, raw: strings.TrimRight(content, " \t")}
+	}
+	c := &Comment{Position: p.position(lineIdx, col)}
+	c.Kind = CommentPlain
+	c.Raw = strings.TrimRight(content, " \t")
+	if strings.HasPrefix(c.Raw, "@") {
+		c.Kind = CommentDecorator
+	}
+	if isCommentedItem(c.Raw) {
+		c.CommentedItem = true
+	}
+	return commentNode{kind: nodeComment, raw: c.Raw, comment: c}
+}
+
+// parseItem parses one ConfigItem line. keyCol is the 0-based column of the
+// key start (after indentation and any `export ` prefix).
+func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
+	li := p.lines[lineIdx]
+	rest := li.text[indent:]
+	col := indent
+
+	// Tolerate and discard an `export ` prefix.
+	if strings.HasPrefix(rest, "export") && len(rest) > len("export") && isSpaceByte(rest[len("export")]) {
+		prefixLen := len("export ")
+		for prefixLen < len(rest) && isSpaceByte(rest[prefixLen]) {
+			prefixLen++
+		}
+		rest = rest[prefixLen:]
+		col += prefixLen
+	}
+
+	keyStart := col
+	key, next := scanKey(rest)
+	if key == "" {
+		return nil, p.errf(lineIdx, keyStart, "expected KEY=value, found %q", firstWord(rest))
+	}
+	col += len(key)
+	if next == "" || next[0] != '=' {
+		return nil, p.errf(lineIdx, col, "expected '=' after key %q", key)
+	}
+
+	valueStart := col + 1
+	valueRaw, postComment, postCol := splitPostComment(rest[valueStart:])
+
+	item := &ConfigItem{
+		Key:      key,
+		Value:    valueRaw,
+		Position: p.position(lineIdx, keyStart),
+	}
+	if postComment != "" {
+		item.PostComment = &Comment{
+			Kind:     CommentPlain,
+			Raw:      strings.TrimRight(postComment, " \t"),
+			Position: p.position(lineIdx, valueStart+postCol),
+		}
+	}
+	return item, nil
+}
+
+func isSpaceByte(c byte) bool { return c == ' ' || c == '\t' }
+
+// firstWord returns up to 12 bytes of s for error messages.
+func firstWord(s string) string {
+	trimmed := strings.TrimLeft(s, " \t")
+	if i := strings.IndexAny(trimmed, " \t"); i >= 0 {
+		trimmed = trimmed[:i]
+	}
+	if len(trimmed) > 12 {
+		trimmed = trimmed[:12]
+	}
+	return trimmed
+}
+
+// scanKey reads a strict key ([A-Za-z_][A-Za-z0-9_]*) and returns the key
+// and the remainder after it.
+func scanKey(s string) (key, rest string) {
+	if s == "" || !isKeyStart(s[0]) {
+		return "", s
+	}
+	i := 1
+	for i < len(s) && isKeyChar(s[i]) {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+func isKeyStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isKeyChar(c byte) bool { return isKeyStart(c) || (c >= '0' && c <= '9') }
+
+// splitPostComment splits a raw value from a trailing `# comment`. The `#`
+// only counts when outside quoted regions; the returned value has no
+// trailing whitespace. postCol is the 0-based column of the `#` within the
+// scanned text.
+func splitPostComment(s string) (value, comment string, commentCol int) {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote != '\'' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '#':
+			return strings.TrimRight(s[:i], " \t"), s[i:], i
+		}
+	}
+	return strings.TrimRight(s, " \t"), "", -1
+}
+
+// isCommentedItem reports whether raw matches the commented-out-item
+// pattern: a strict key followed by optional whitespace and `=`.
+func isCommentedItem(raw string) bool {
+	key, rest := scanKey(raw)
+	if key == "" {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	return strings.HasPrefix(rest, "=")
+}
+
+func (p *parser) position(lineIdx, col int) Position {
+	li := p.lines[lineIdx]
+	return Position{Line: li.line, Column: col + 1, Offset: li.offset + col}
 }
 
 // splitLines normalizes CRLF to LF and records line boundaries so that
