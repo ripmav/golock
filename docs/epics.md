@@ -213,10 +213,10 @@ Datei-Backend; Hybridisierung später mit nativen Helfern (TPM, Secure Enclave, 
   ([ADR 0002](./adr/0002-clean-room-formate.md)).
 - **Pfade:** XDG-Konfig-Verzeichnis (`$XDG_CONFIG_HOME/golock` bzw. `~/.config/golock`);
   keine varlock-Legacy-Pfade (D1/[ADR 0002](./adr/0002-clean-room-formate.md)).
-- **Naming (D8, 2026-12-19):** Projekt-/Binary-Name `golock`; Config-Verzeichnis
+- **Naming (D8, 2026-12-19):** Projekt-/Binary-Name `golock`; Go-Modul `github.com/ripmav/golock`
+  (Repo angelegt, SHA-256); Config-Verzeichnis
   `~/.config/golock` (XDG); reservierte Env-Vars nach Original-Muster `GOLLOCK_*` /
-  `_GOLLOCK_*` / `__GOLLOCK_*`; Go-Modul-Pfad bei GitHub-Repo-Anlage festlegen (Repo
-  existiert noch nicht); Artefakt-Dateinamen (Frozen-File, Blob) neu gem.
+  `_GOLLOCK_*` / `__GOLLOCK_*`; Artefakt-Dateinamen (Frozen-File, Blob) neu gem.
   [ADR 0002](./adr/0002-clean-room-formate.md).
 - **Doku:** jede Story hält [funktionsanalyse-varlock.md](./funktionsanalyse-varlock.md)
   und ihre Acceptance-Kriterien aktuell; nach erstem Code entsteht `docs/architecture.md`
