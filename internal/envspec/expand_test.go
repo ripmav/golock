@@ -109,6 +109,16 @@ func TestExpand(t *testing.T) {
 		},
 		{name: "exec unbalanced", raw: "$(cmd", wantErrIn: "unbalanced"},
 		{name: "exec unterminated quote", raw: "$(echo 'x)", wantErrIn: "unterminated quote"},
+		{
+			// Bug round 1 regression: inside single quotes `\` is verbatim
+			// (shell semantics) — a backslash must not escape the closing '.
+			// Verified repro: `$(echo '\')` is valid bash (section content
+			// `\`); the buggy scanner reported "unterminated quote". (The
+			// review's `$(grep '\'' foo)` is itself shell-invalid: a
+			// standalone `'\''` leaves a dangling quote — bash errors too.)
+			name: "exec backslash inside single quotes", raw: `$(echo '\')`,
+			want: Expr{Kind: ExprExec, Text: `echo '\'`},
+		},
 		{name: "exec mixed with literal", raw: "x=$(cmd)y", want: Expr{Kind: ExprConcat, Parts: []Expr{lit("x="), Expr{Kind: ExprExec, Text: "cmd"}, lit("y")}}},
 
 		// §4.8 / Abweichung 2: `\$` → literal `$` in all contexts.

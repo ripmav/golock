@@ -54,6 +54,10 @@ type Expr struct {
 // (WP E1S4). It runs in a single pass (Abweichung 3: no multi-pass
 // ordering model) and is quote-aware:
 //
+// Input contract: Expand receives the raw value text (which may include
+// quotes); quoting/unquoting is E1S2's job — a single-quoted section is
+// kept verbatim with no expansion.
+//
 //   - `'…'` single-quoted sections are literal: no expansion and no
 //     escape processing inside (content kept verbatim, quotes removed).
 //     An unterminated section is an error (consistent with E1S2's
@@ -255,7 +259,8 @@ func findBraceClose(raw string, i int) (int, bool) {
 // scanExec scans a `$(cmd)` group starting at raw[i] == '(' and returns
 // the raw command text plus the index just after the closing `)`. It is
 // paren-balanced and quote-aware (single, double and backtick quotes and
-// `\X` escapes are skipped while scanning); the command Text itself is
+// `\X` escapes are skipped while scanning — except inside single quotes,
+// where `\` is verbatim per shell semantics); the command Text itself is
 // kept raw. Unbalanced input is an error.
 func scanExec(raw string, i int) (string, int, error) {
 	depth := 0
@@ -267,8 +272,9 @@ func scanExec(raw string, i int) (string, int, error) {
 		case isQuoteByte(c):
 			q := c
 			for j++; j < len(raw) && raw[j] != q; j++ {
-				if raw[j] == '\\' {
-					j++
+				if raw[j] == '\\' && q != '\'' {
+					j++ // escapes apply in double/backtick quotes only;
+					// single quotes are verbatim (shell semantics)
 				}
 			}
 			if j == len(raw) {
