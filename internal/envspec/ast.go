@@ -21,6 +21,12 @@ type File struct {
 	// Nodes contains all nodes of the document in source order, including
 	// the header nodes.
 	Nodes []Node
+	// RootDecorators holds the decorators parsed from the header comment
+	// blocks (WP E1S3), in source order. Comment blocks bound to an item's
+	// PreComments are item decorators, not root decorators; blocks behind
+	// the first item are not root decorators either. Zero value: nil
+	// (backwards compatible with E1S1).
+	RootDecorators []*Decorator
 }
 
 // Node is one element of a parsed document.
@@ -45,7 +51,13 @@ type ConfigItem struct {
 	PreComments []*Comment
 	// PostComment is the trailing comment behind the value, if any.
 	PostComment *Comment
-	Position    Position
+	// Decorators holds one Decorator node per CommentDecorator line in
+	// PreComments, in source order (WP E1S3); plain comments are skipped.
+	// Grouping/accumulation per name is downstream (E2). The *Decorator
+	// pointers are freshly parsed; treat them as read-only.
+	// Zero value: nil (backwards compatible with E1S1).
+	Decorators []*Decorator
+	Position   Position
 }
 
 func (*ConfigItem) nodeMarker() {}
