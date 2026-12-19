@@ -1,7 +1,6 @@
 package envspec
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -19,11 +18,6 @@ type ParseError struct {
 
 func (e *ParseError) Error() string {
 	return fmt.Sprintf("envspec: line %d, column %d: %s", e.Line, e.Column, e.Message)
-}
-
-// Err is a helper for errors.Is checks; all parse failures are *ParseError.
-func ErrParse(err error, target *ParseError) bool {
-	return errors.As(err, &target)
 }
 
 // Parse parses an env-spec document from src.
@@ -72,19 +66,19 @@ func (p *parser) parse() (*File, error) {
 	var pending []*Comment
 	firstItemSeen := false
 
-	flushPending := func() {
-		if len(pending) > 0 {
-			block := &CommentBlock{Comments: pending, Position: pending[0].Position}
-			file.Nodes = append(file.Nodes, block)
-			pending = nil
-		}
-	}
 	// record appends a node and mirrors it into the header until the
 	// first ConfigItem ends header collection.
 	record := func(n Node) {
 		file.Nodes = append(file.Nodes, n)
 		if !firstItemSeen {
 			file.Header = append(file.Header, n)
+		}
+	}
+
+	flushPending := func() {
+		if len(pending) > 0 {
+			record(&CommentBlock{Comments: pending, Position: pending[0].Position})
+			pending = nil
 		}
 	}
 
@@ -113,8 +107,13 @@ func (p *parser) parse() (*File, error) {
 			if err != nil {
 				return nil, err
 			}
-			item.PreComments = pending
-			pending = nil
+			if len(pending) > 0 {
+				block := &CommentBlock{Comments: pending, Position: pending[0].Position}
+				record(block)
+				// The same comments are also bound to the item.
+				item.PreComments = block.Comments
+				pending = nil
+			}
 			firstItemSeen = true
 			record(item)
 		}
@@ -148,7 +147,7 @@ func (p *parser) classifyComment(lineIdx, col int, content string) commentNode {
 	c := &Comment{Position: p.position(lineIdx, col)}
 	c.Kind = CommentPlain
 	c.Raw = strings.TrimRight(content, " \t")
-	if strings.HasPrefix(c.Raw, "@") {
+	if strings.HasPrefix(trimmed, "@") {
 		c.Kind = CommentDecorator
 	}
 	if isCommentedItem(c.Raw) {
@@ -163,15 +162,17 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 	li := p.lines[lineIdx]
 	rest := li.text[indent:]
 	col := indent
+	rel := 0 // index into the current rest
 
 	// Tolerate and discard an `export ` prefix.
 	if strings.HasPrefix(rest, "export") && len(rest) > len("export") && isSpaceByte(rest[len("export")]) {
-		prefixLen := len("export ")
-		for prefixLen < len(rest) && isSpaceByte(rest[prefixLen]) {
-			prefixLen++
+		rel = len("export ")
+		for rel < len(rest) && isSpaceByte(rest[rel]) {
+			rel++
 		}
-		rest = rest[prefixLen:]
-		col += prefixLen
+		col += rel
+		rest = rest[rel:]
+		rel = 0
 	}
 
 	keyStart := col
@@ -180,11 +181,12 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 		return nil, p.errf(lineIdx, keyStart, "expected KEY=value, found %q", firstWord(rest))
 	}
 	col += len(key)
+	rel += len(key)
 	if next == "" || next[0] != '=' {
 		return nil, p.errf(lineIdx, col, "expected '=' after key %q", key)
 	}
 
-	valueStart := col + 1
+	valueStart := rel + 1 // index into rest (after '=')
 	valueRaw, postComment, postCol := splitPostComment(rest[valueStart:])
 
 	item := &ConfigItem{
@@ -195,8 +197,8 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 	if postComment != "" {
 		item.PostComment = &Comment{
 			Kind:     CommentPlain,
-			Raw:      strings.TrimRight(postComment, " \t"),
-			Position: p.position(lineIdx, valueStart+postCol),
+			Raw:      strings.TrimRight(postComment[1:], " \t"),
+			Position: p.position(lineIdx, indent+valueStart+postCol),
 		}
 	}
 	return item, nil
@@ -264,7 +266,7 @@ func splitPostComment(s string) (value, comment string, commentCol int) {
 // isCommentedItem reports whether raw matches the commented-out-item
 // pattern: a strict key followed by optional whitespace and `=`.
 func isCommentedItem(raw string) bool {
-	key, rest := scanKey(raw)
+	key, rest := scanKey(strings.TrimLeft(raw, " \t"))
 	if key == "" {
 		return false
 	}
