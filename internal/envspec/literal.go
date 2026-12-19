@@ -251,32 +251,30 @@ func splitNamedArg(part string) (key, valText string, named bool) {
 
 // findBracketClose returns the index at which the bracket nesting that
 // was opened at s[open] closes again, counting `{`, `[` and `(` together
-// and skipping quoted sections (single quotes verbatim, double quotes
-// and backticks until the matching quote; `\X` escapes the next byte
-// outside single quotes — same scanning style as scanExec). The caller
-// verifies that the closing byte is the one it expects. It reports
-// false when there is no match (unbalanced) or a quote is unterminated.
+// and skipping quoted sections (`'`, `"` and backtick until the matching
+// quote byte; `\X` escapes the next byte outside quotes — same scanning
+// style as scanExec). The caller verifies that the closing byte is the
+// one it expects. It reports false when there is no match (unbalanced)
+// or a quote is unterminated.
 func findBracketClose(s string, open int) (int, bool) {
 	depth := 0
 	for i := open; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\\':
+		switch c := s[i]; c {
+		case '\\':
 			i++ // escaped byte cannot open/close anything
-		case c == '\'':
-			for i++; i < len(s) && s[i] != '\''; i++ {
-			}
-			if i == len(s) {
-				return 0, false // unterminated single-quoted section
-			}
-		case c == '"' || c == '`':
+		case '\'', '"', '`':
+			// Quoted sections are skipped whole; the scan stops at
+			// the first matching quote byte (no escape processing
+			// inside — single quotes are verbatim per Expand, and
+			// the scanner only needs bracket/quote boundaries).
 			for i++; i < len(s) && s[i] != c; i++ {
 			}
 			if i == len(s) {
 				return 0, false // unterminated quoted section
 			}
-		case c == '{' || c == '[' || c == '(':
+		case '{', '[', '(':
 			depth++
-		case c == '}' || c == ']' || c == ')':
+		case '}', ']', ')':
 			depth--
 			if depth == 0 {
 				return i, true
