@@ -27,7 +27,7 @@ func TestParseNodeKindsGolden(t *testing.T) {
 				},
 				Position: envspec.Position{Line: 1, Column: 1, Offset: 0},
 			},
-			&envspec.BlankLine{Position: envspec.Position{Line: 3, Column: 1, Offset: 32}},			&envspec.Divider{Raw: " --- divider ---", Position: envspec.Position{Line: 4, Column: 1, Offset: 33}},
+			&envspec.BlankLine{Position: envspec.Position{Line: 3, Column: 1, Offset: 32}}, &envspec.Divider{Raw: " --- divider ---", Position: envspec.Position{Line: 4, Column: 1, Offset: 33}},
 			&envspec.CommentBlock{
 				Comments: []*envspec.Comment{
 					{Raw: " desc of FOO", Position: envspec.Position{Line: 5, Column: 1, Offset: 51}},
@@ -212,8 +212,7 @@ func TestParseRules(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f, err := envspec.Parse(tt.src)
 			if tt.wantErr {
-				var pe *envspec.ParseError
-				if !errors.As(err, &pe) {
+				if _, ok := errors.AsType[*envspec.ParseError](err); !ok {
 					t.Fatalf("Parse error = %v, want *ParseError", err)
 				}
 				return

@@ -133,7 +133,6 @@ const (
 type commentNode struct {
 	kind    commentNodeKind
 	raw     string
-	node    Node // *Comment or *Divider
 	comment *Comment
 }
 
