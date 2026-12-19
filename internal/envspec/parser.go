@@ -278,7 +278,8 @@ func quotedTerminated(s string) bool {
 func (p *parser) scanTriple(lineIdx, openIdx int, tri string) (content string, endLine, endRel int, err *ParseError) {
 	first := p.lines[lineIdx].text[openIdx+len(tri):]
 	if i := strings.Index(first, tri); i >= 0 {
-		return first[:i], lineIdx, openIdx + len(tri) + i, nil
+		// Closing triple on the opening line; endRel sits behind it.
+		return first[:i], lineIdx, openIdx + 2*len(tri) + i, nil
 	}
 	var b strings.Builder
 	b.WriteString(first)
