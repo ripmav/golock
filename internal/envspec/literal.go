@@ -54,8 +54,7 @@ func ParseValueExpr(raw string) (Expr, error) {
 	case s[0] == '{':
 		obj, err := parseObject(s)
 		if err != nil {
-			var cs callSyntaxError
-			if errors.As(err, &cs) {
+			if _, ok := errors.AsType[callSyntaxError](err); ok {
 				return Expr{}, err // call-like inside: error, not string (§4.3)
 			}
 			return Expr{Kind: ExprLiteral, Text: s}, nil // string fallback
@@ -64,8 +63,7 @@ func ParseValueExpr(raw string) (Expr, error) {
 	case s[0] == '[':
 		arr, err := parseArray(s)
 		if err != nil {
-			var cs callSyntaxError
-			if errors.As(err, &cs) {
+			if _, ok := errors.AsType[callSyntaxError](err); ok {
 				return Expr{}, err
 			}
 			return Expr{Kind: ExprLiteral, Text: s}, nil

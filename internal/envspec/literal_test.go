@@ -8,11 +8,11 @@ import (
 
 // Test helpers for E1S6 expectations (distinct names from expand_test.go).
 
-func eLit(text string) Expr           { return Expr{Kind: ExprLiteral, Text: text} }
-func eRef(name string) Expr           { return Expr{Kind: ExprRef, Text: name} }
-func eExec(cmd string) Expr           { return Expr{Kind: ExprExec, Text: cmd} }
-func eObj(entries ...ExprEntry) Expr  { return Expr{Kind: ExprObject, Entries: entries} }
-func eArr(elems ...Expr) Expr         { return Expr{Kind: ExprArray, Elements: elems} }
+func eLit(text string) Expr          { return Expr{Kind: ExprLiteral, Text: text} }
+func eRef(name string) Expr          { return Expr{Kind: ExprRef, Text: name} }
+func eExec(cmd string) Expr          { return Expr{Kind: ExprExec, Text: cmd} }
+func eObj(entries ...ExprEntry) Expr { return Expr{Kind: ExprObject, Entries: entries} }
+func eArr(elems ...Expr) Expr        { return Expr{Kind: ExprArray, Elements: elems} }
 func eCall(name string, args ...Expr) Expr {
 	return Expr{Kind: ExprCall, Name: name, Args: args}
 }
@@ -445,8 +445,7 @@ func TestParseValueExprCallErrorType(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	var cs callSyntaxError
-	if !errors.As(err, &cs) {
+	if _, ok := errors.AsType[callSyntaxError](err); !ok {
 		t.Errorf("expected callSyntaxError, got %T: %v", err, err)
 	}
 	// A structural container error must NOT be a callSyntaxError (it
