@@ -20,7 +20,26 @@ const (
 	ExprFallback
 	// ExprExec is a command substitution `$(cmd)`; Text holds the command.
 	ExprExec
+	// ExprCall is a function call `name(args)` (WP E1S6); Name holds the
+	// function name, Args the (possibly nested) argument expressions.
+	// Named arguments (`key=value`) are represented as single-entry
+	// ExprObject values inside Args — see ParseValueExpr (literal.go).
+	ExprCall
+	// ExprObject is an object literal `{key=value, …}` (WP E1S6); Entries
+	// holds the parsed key/value pairs.
+	ExprObject
+	// ExprArray is an array literal `[v1, v2, …]` (WP E1S6); Elements
+	// holds the parsed element expressions.
+	ExprArray
 )
+
+// ExprEntry is one key/value pair of an ExprObject (WP E1S6). Key is a
+// plain identifier (`=`-syntax, not JSON `:`); Value is a full
+// expression (parsed recursively).
+type ExprEntry struct {
+	Key   string
+	Value Expr
+}
 
 // Expr is a parsed expansion expression (WP E1S4).
 //
@@ -48,6 +67,20 @@ type Expr struct {
 	// default exists but is empty); a manually-built Fallback with
 	// nil Default means "empty default" to the E2 resolver.
 	Default *Expr
+	// Name holds the function name of an ExprCall (WP E1S6, additive —
+	// unused by all E1S4 kinds).
+	Name string
+	// Args holds the argument expressions of an ExprCall (WP E1S6,
+	// additive — unused by all E1S4 kinds). Positional and named
+	// arguments may be mixed; a named argument (`key=value`) is a
+	// single-entry ExprObject (see literal.go).
+	Args []Expr
+	// Entries holds the key/value pairs of an ExprObject (WP E1S6,
+	// additive — unused by all E1S4 kinds).
+	Entries []ExprEntry
+	// Elements holds the element expressions of an ExprArray (WP E1S6,
+	// additive — unused by all E1S4 kinds).
+	Elements []Expr
 }
 
 // Expand parses the expansion syntax of a raw value into an Expr AST
