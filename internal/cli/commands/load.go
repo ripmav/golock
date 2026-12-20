@@ -12,8 +12,10 @@ package commands
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/ripmav/golock/internal/cli"
+	"github.com/ripmav/golock/internal/filter"
 	"github.com/ripmav/golock/internal/load"
 	"github.com/ripmav/golock/internal/resolve"
 )
@@ -34,6 +36,14 @@ type LoadArgs struct {
 	// Env is the --env fallback for @currentEnv selection (E2S3);
 	// a @currentEnv decorator overrides it.
 	Env string `name:"env" placeholder:"ENV" help:"Current environment (fallback for @currentEnv)."`
+	// Filter holds repeated --filter selector expressions (WP E3S5):
+	// keys, globs (*/?), negation (!sel) and decorator/tag selectors
+	// (@name, #tag). Union-minus-negation semantics; applied to the
+	// merged config BEFORE resolution/validation, so only matching keys
+	// are resolved. No match → warning + success with empty output.
+	// shortcut: _VARLOCK_FILTER env fallback and @internal rules are
+	// deferred follow-ups (docs/tasks/E3S5.md out-of-scope list).
+	Filter []string `name:"filter" placeholder:"SELECTORS" help:"Select keys to load (keys, globs * ?, !negation, @decorator, #tag; repeatable, comma-separated)."`
 }
 
 // NewLoadCommand returns the load command (WP E3S2): it loads the
@@ -68,6 +78,10 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
+	cfg, err = applyLoadFilter(cfg, la.Filter, stderr)
+	if err != nil {
+		return err
+	}
 	res, err := resolve.NewEngine().Resolve(cfg)
 	if err != nil {
 		return err
@@ -81,6 +95,25 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
 	default: // formatJSON
 		return renderJSON(res, stdout)
 	}
+}
+
+// applyLoadFilter applies the --filter selector language to cfg
+// BEFORE resolution (WP E3S5 scope item 3: only matching items are
+// resolved/validated). A filter that matches nothing is a warning on
+// stderr, not an error (success with empty output).
+func applyLoadFilter(cfg *load.Config, exprs []string, stderr io.Writer) (*load.Config, error) {
+	if len(exprs) == 0 {
+		return cfg, nil
+	}
+	f, err := filter.ParseList(exprs)
+	if err != nil {
+		return nil, err
+	}
+	out := f.Apply(cfg)
+	if len(out.Items) == 0 {
+		_, _ = fmt.Fprintf(stderr, "warning: filter %q matched no items\n", strings.Join(exprs, ","))
+	}
+	return out, nil
 }
 
 // loadFormat resolves the effective output format: --agent implies
@@ -112,6 +145,7 @@ const (
 // follow-ups (docs/tasks/E3S2.md out-of-scope list); kong's enum
 // currently accepts only env and json.
 // shortcut: extra load flags (--compact, --show-all,
-// --include-internal, --summary-*, --defer-boot-required, --filter,
+// --include-internal, --summary-*,
 // --path multiple, cache flags) are deferred follow-ups; E3S2 wires
-// the minimal flag set (format/agent/env + optional PATH).
+// the minimal flag set (format/agent/env + optional PATH). E3S5 added
+// --filter (selector language).
