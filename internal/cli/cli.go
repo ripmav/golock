@@ -95,6 +95,16 @@ type root struct {
 	Version versionFlag `help:"Print the golock version and exit."`
 }
 
+// Run is a no-op marker method: its only purpose is to make the root
+// node "runnable" for kong's checkMissingChildren (E3S2
+// forward-compat decision, docs/tasks/E3S2.log.md): without it, kong
+// would reject a bare invocation with "expected one of <commands>"
+// while commands are registered, killing the friendly missing-command
+// hint below. App.Run never invokes this method (it dispatches via
+// findCommand itself); kong only calls Run methods through
+// kong.Context.Run, which this package does not use.
+func (r *root) Run() error { return nil }
+
 // Run parses args and dispatches to the selected command. It returns the
 // process exit code: 0 on success, 1 on any error. Errors and usage hints
 // are written to stderr; help/version output goes to stdout. Run never

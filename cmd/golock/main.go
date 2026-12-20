@@ -11,11 +11,13 @@ import (
 	"os"
 
 	"github.com/ripmav/golock/internal/cli"
+	"github.com/ripmav/golock/internal/cli/commands"
 )
 
 func main() {
 	registry := cli.NewRegistry()
-	// E3S2-E3S6 register functional commands here (load, run,
-	// printenv, explain, init); E3S1 registers none.
+	// WP E3S2: the load command (lazy registration via the E3S1
+	// registry). E3S3-E3S6 register run/printenv/explain/init here.
+	registry.Register(commands.NewLoadCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }

@@ -1,0 +1,117 @@
+// Package commands provides the functional golock CLI commands
+// (WP E3S2+).
+//
+// Each command is exposed as a *cli.Command for the E3S1 registry.
+// Command implementations capture their output streams at construction
+// time (see NewLoadCommand): the cli skeleton stays free of business
+// logic and keeps its existing dispatch contract (Command.Run takes
+// only the parsed args), while commands remain fully testable by
+// injecting buffers.
+package commands
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/ripmav/golock/internal/cli"
+	"github.com/ripmav/golock/internal/load"
+	"github.com/ripmav/golock/internal/resolve"
+)
+
+// LoadArgs are the flags of the load command (WP E3S2).
+type LoadArgs struct {
+	// Path is the data-source path: a directory (base auto-load) or a
+	// single file. Empty selects the working directory.
+	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
+	// Format selects the output format (env or json). Empty selects
+	// the default (env); --agent forces json. Validated in loadFormat
+	// (kong's enum tag requires a default, which would erase the
+	// "explicitly set" distinction the --agent conflict check needs).
+	// shortcut: pretty/shell/json-full are deferred follow-ups.
+	Format string `name:"format" placeholder:"FORMAT" help:"Output format: env or json (default: env)."`
+	// Agent redacts sensitive values and implies json output.
+	Agent bool `name:"agent" help:"Redact sensitive (@sensitive) values; implies JSON output."`
+	// Env is the --env fallback for @currentEnv selection (E2S3);
+	// a @currentEnv decorator overrides it.
+	Env string `name:"env" placeholder:"ENV" help:"Current environment (fallback for @currentEnv)."`
+}
+
+// NewLoadCommand returns the load command (WP E3S2): it loads the
+// env-spec config via load.Load, resolves values via resolve.Resolve
+// and renders them to stdout in the selected format. Non-fatal load
+// warnings are written to stderr.
+func NewLoadCommand(stdout, stderr io.Writer) *cli.Command {
+	return &cli.Command{
+		Name: "load",
+		Help: "Load the env-spec config, resolve its values and print them.",
+		Args: &LoadArgs{},
+		Run: func(args any) error {
+			return runLoad(args.(*LoadArgs), stdout, stderr)
+		},
+	}
+}
+
+// runLoad is the load command implementation.
+func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
+	format, err := loadFormat(la)
+	if err != nil {
+		return err
+	}
+	path := la.Path
+	if path == "" {
+		path = "."
+	}
+	cfg, err := load.Load(path, load.LoadOptions{Env: la.Env})
+	if err != nil {
+		return err
+	}
+	for _, warning := range cfg.Warnings {
+		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+	}
+	res, err := resolve.NewEngine().Resolve(cfg)
+	if err != nil {
+		return err
+	}
+	if la.Agent {
+		res = redactSecrets(cfg, res)
+	}
+	switch format {
+	case formatEnv:
+		return renderEnv(res, stdout)
+	default: // formatJSON
+		return renderJSON(res, stdout)
+	}
+}
+
+// loadFormat resolves the effective output format: --agent implies
+// json (and conflicts with an explicit non-json --format); without
+// --agent the --format flag applies, defaulting to env.
+func loadFormat(la *LoadArgs) (string, error) {
+	if la.Format != "" && la.Format != formatEnv && la.Format != formatJSON {
+		return "", fmt.Errorf("unknown format %q (want %s or %s)", la.Format, formatEnv, formatJSON)
+	}
+	switch {
+	case la.Agent && la.Format != "" && la.Format != formatJSON:
+		return "", fmt.Errorf("--agent implies JSON output; --format %q conflicts", la.Format)
+	case la.Agent:
+		return formatJSON, nil
+	case la.Format != "":
+		return la.Format, nil
+	default:
+		return formatEnv, nil
+	}
+}
+
+// Output format names (WP E3S2 scope item 3).
+const (
+	formatEnv  = "env"
+	formatJSON = "json"
+)
+
+// shortcut: pretty, shell and json-full formats are deferred
+// follow-ups (docs/tasks/E3S2.md out-of-scope list); kong's enum
+// currently accepts only env and json.
+// shortcut: extra load flags (--compact, --show-all,
+// --include-internal, --summary-*, --defer-boot-required, --filter,
+// --path multiple, cache flags) are deferred follow-ups; E3S2 wires
+// the minimal flag set (format/agent/env + optional PATH).
