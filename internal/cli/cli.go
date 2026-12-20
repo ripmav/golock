@@ -82,8 +82,8 @@ type versionFlag bool
 
 // BeforeReset is a kong hook invoked when --version is present.
 func (v versionFlag) BeforeReset(ctx *kong.Context) error {
-	fmt.Fprintf(ctx.Stdout, "%s %s\n", AppName, Version)
-	ctx.Kong.Exit(0)
+	_, _ = fmt.Fprintf(ctx.Stdout, "%s %s\n", AppName, Version)
+	ctx.Exit(0)
 	return nil
 }
 
@@ -100,7 +100,7 @@ type root struct {
 func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 	k, err := a.build(stdout, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
 		return 1
 	}
 	res := parse(k, args)
@@ -109,24 +109,24 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 		return *res.exit
 	}
 	if res.err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", AppName, res.err)
-		fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", AppName)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, res.err)
+		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", AppName)
 		return 1
 	}
 	cmd := a.findCommand(res.ctx)
 	if cmd == nil {
 		// No command given: show usage as a hint, no crash.
 		k.Stdout = stderr
-		parse(k, []string{"--help"})
-		fmt.Fprintf(stderr, "%s: missing command\n", AppName)
+		_ = parse(k, []string{"--help"})
+		_, _ = fmt.Fprintf(stderr, "%s: missing command\n", AppName)
 		return 1
 	}
 	if cmd.Run == nil {
-		fmt.Fprintf(stderr, "%s: command %q is not implemented\n", AppName, cmd.Name)
+		_, _ = fmt.Fprintf(stderr, "%s: command %q is not implemented\n", AppName, cmd.Name)
 		return 1
 	}
 	if err := cmd.Run(cmd.Args); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
 		return 1
 	}
 	return 0
