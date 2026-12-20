@@ -170,7 +170,7 @@ func TestRunChildNotFound(t *testing.T) {
 	}
 }
 
-func TestRunOverridesAmbient(t *testing.T) {
+func TestRunResolvePrecedenceAmbientWins(t *testing.T) {
 	// Not parallel: t.Setenv is incompatible with t.Parallel.
 	// resolve treats process.env as the highest precedence layer, so a
 	// colliding ambient value wins — the injection must faithfully
