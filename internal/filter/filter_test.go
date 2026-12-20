@@ -237,6 +237,48 @@ func TestDecoratorMatchesComputedState(t *testing.T) {
 	}
 }
 
+func TestHasTagQuotedSegments(t *testing.T) {
+	t.Parallel()
+	// envspec keeps the surrounding quotes verbatim in Decorator.Raw
+	// (spec §4.2/§4.3 allow quoted tag arguments). hasTag must strip
+	// a matching surrounding quote pair per segment before comparing.
+	tests := []struct {
+		name string
+		deco string
+		tag  string
+		want bool
+	}{
+		// double-quoted single segment (call form)
+		{name: "double-quoted call", deco: `@tag("admin")`, tag: "admin", want: true},
+		// single-quoted multi-segment
+		{name: "single-quoted multi a", deco: `@tag('a', 'b')`, tag: "a", want: true},
+		{name: "single-quoted multi b", deco: `@tag('a', 'b')`, tag: "b", want: true},
+		{name: "single-quoted multi miss", deco: `@tag('a', 'b')`, tag: "c", want: false},
+		// value form, quoted
+		{name: "value-form quoted", deco: `@tag="admin"`, tag: "admin", want: true},
+		// backtick-quoted
+		{name: "backtick-quoted call", deco: "@tag(`admin`)", tag: "admin", want: true},
+		// unquoted still works
+		{name: "unquoted call", deco: `@tag(admin, prod)`, tag: "admin", want: true},
+		{name: "unquoted value", deco: `@tag=admin`, tag: "admin", want: true},
+		// asymmetrical quotes are NOT stripped
+		{name: "asymmetric quote", deco: `@tag("admin)`, tag: "admin", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			it := item(t, "K", tt.deco)
+			f, err := ParseList([]string{"#" + tt.tag})
+			if err != nil {
+				t.Fatalf("ParseList: %v", err)
+			}
+			if got := f.Matches(it); got != tt.want {
+				t.Errorf("selector #%s on %s matched=%v, want %v", tt.tag, tt.deco, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestApplyFiltersItems(t *testing.T) {
 	t.Parallel()
 	cfg := &load.Config{

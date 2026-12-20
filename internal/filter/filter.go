@@ -207,19 +207,37 @@ func hasDecorator(item *load.Item, name string) bool {
 }
 
 // hasTag reports whether the item carries an @tag(...) decorator whose
-// arguments list the given tag (comma-separated, trimmed).
+// arguments list the given tag (comma-separated, trimmed). envspec keeps
+// quoted arguments verbatim in Decorator.Raw (spec §4.2/§4.3 allow
+// quoted tag arguments), so a surrounding quote pair (`"…"`, `'…'`,
+// backtick) is stripped per segment before comparing — only when both
+// ends carry the SAME quote character (asymmetric quotes stay verbatim).
 func hasTag(item *load.Item, tag string) bool {
 	for _, d := range item.Decorators {
 		if d == nil || d.Name != "tag" {
 			continue
 		}
 		for t := range strings.SplitSeq(d.Raw, ",") {
-			if strings.TrimSpace(t) == tag {
+			if unquoteTag(strings.TrimSpace(t)) == tag {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// unquoteTag strips one surrounding quote pair (`"…"`, `'…'`, backtick
+// `…`) from s and trims the result. s is returned unchanged unless both
+// ends carry the same quote character and the content is at least one
+// byte long.
+func unquoteTag(s string) string {
+	if len(s) >= 2 {
+		q := s[0]
+		if (q == '"' || q == '\'' || q == '`') && s[len(s)-1] == q {
+			return strings.TrimSpace(s[1 : len(s)-1])
+		}
+	}
+	return s
 }
 
 // Apply returns a copy of cfg whose Items contain only the items that
