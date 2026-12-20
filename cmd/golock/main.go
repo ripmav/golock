@@ -21,5 +21,8 @@ func main() {
 	registry.Register(commands.NewLoadCommand(os.Stdout, os.Stderr))
 	// WP E3S3: the run command (child process with injected variables).
 	registry.Register(commands.NewRunCommand(os.Stdout, os.Stderr))
+	// WP E3S4: the printenv and explain diagnostic commands.
+	registry.Register(commands.NewPrintenvCommand(os.Stdout, os.Stderr))
+	registry.Register(commands.NewExplainCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }

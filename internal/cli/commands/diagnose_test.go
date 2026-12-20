@@ -1,0 +1,193 @@
+package commands
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ripmav/golock/internal/cli"
+)
+
+// diagnoseFixture is the .env input of the printenv/explain tests.
+// Keys are prefixed (DIAG_*) so process.env overrides in resolve
+// (highest precedence layer) cannot collide with the fixture;
+// DIAG_OVERRIDE is overridden via t.Setenv in the override test.
+const diagnoseFixture = `# golock E3S4 diagnose fixture
+DIAG_PLAIN=visible
+DIAG_BASE=base-value
+DIAG_MID=$DIAG_BASE-mid
+DIAG_TOP=$DIAG_MID-top
+DIAG_FALLBACK=${DIAG_MISSING:-fallback-value}
+DIAG_EXTREF=${DIAG_EXTVALUE:-fallback-ext}
+DIAG_OVERRIDE=config-value
+`
+
+// runDiagnose executes the printenv or explain command through the
+// full CLI stack (registry + kong + command) against a temp dir
+// holding the diagnose fixture, and returns exit code, stdout,
+// stderr and the fixture directory.
+func runDiagnose(t *testing.T, cmd string, extraArgs ...string) (code int, stdout, stderr, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(diagnoseFixture), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	var outBuf, errBuf bytes.Buffer
+	reg := cli.NewRegistry()
+	reg.Register(NewPrintenvCommand(&outBuf, &errBuf))
+	reg.Register(NewExplainCommand(&outBuf, &errBuf))
+	args := append([]string{cmd, "--path", dir}, extraArgs...)
+	code = cli.New(reg).Run(args, &outBuf, &errBuf)
+	return code, outBuf.String(), errBuf.String(), dir
+}
+
+func TestPrintenvExistingKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "plain value", key: "DIAG_PLAIN", want: "visible\n"},
+		{name: "ref value resolves", key: "DIAG_MID", want: "base-value-mid\n"},
+		{name: "nested ref chain resolves", key: "DIAG_TOP", want: "base-value-mid-top\n"},
+		{name: "fallback default wins over unknown ref", key: "DIAG_FALLBACK", want: "fallback-value\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			code, stdout, stderr, _ := runDiagnose(t, "printenv", tt.key)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+			}
+			if stdout != tt.want {
+				t.Errorf("stdout = %q, want %q", stdout, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrintenvProcessEnvOnlyKey(t *testing.T) {
+	// Not parallel: t.Setenv is incompatible with t.Parallel.
+	t.Setenv("DIAG_ENV_ONLY", "from-env")
+	code, stdout, stderr, _ := runDiagnose(t, "printenv", "DIAG_ENV_ONLY")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if stdout != "from-env\n" {
+		t.Errorf("stdout = %q, want %q", stdout, "from-env\n")
+	}
+}
+
+func TestPrintenvMissingKey(t *testing.T) {
+	t.Parallel()
+	code, stdout, stderr, _ := runDiagnose(t, "printenv", "DIAG_NOPE")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, `DIAG_NOPE`) || !strings.Contains(stderr, "not found") {
+		t.Errorf("stderr = %q, want a not-found error naming the key", stderr)
+	}
+}
+
+func TestExplainRefChain(t *testing.T) {
+	// Not parallel: the process.env ref step needs t.Setenv.
+	t.Setenv("DIAG_EXTVALUE", "external")
+	code, stdout, stderr, dir := runDiagnose(t, "explain", "DIAG_TOP")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	for _, want := range []string{
+		"KEY: DIAG_TOP",
+		"source: " + filepath.Join(dir, ".env"),
+		"raw value: $DIAG_MID-top",
+		"resolution:",
+		"$DIAG_MID → " + filepath.Join(dir, ".env"),
+		"$DIAG_BASE → " + filepath.Join(dir, ".env"),
+		"resolved: base-value-mid-top",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q (got:\n%s)", want, stdout)
+		}
+	}
+	// The ref chain must be nested: DIAG_MID's own step ($DIAG_BASE)
+	// is indented below it.
+	if !strings.Contains(stdout, "    - $DIAG_BASE") {
+		t.Errorf("stdout missing nested $DIAG_BASE step (got:\n%s)", stdout)
+	}
+}
+
+func TestExplainProcessEnvRefStep(t *testing.T) {
+	// Not parallel: t.Setenv is incompatible with t.Parallel.
+	t.Setenv("DIAG_EXTVALUE", "external")
+	code, stdout, stderr, _ := runDiagnose(t, "explain", "DIAG_EXTREF")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "$DIAG_EXTVALUE → process.env") {
+		t.Errorf("stdout missing process.env ref step (got:\n%s)", stdout)
+	}
+}
+
+func TestExplainProcessEnvOverride(t *testing.T) {
+	// Not parallel: t.Setenv is incompatible with t.Parallel.
+	t.Setenv("DIAG_OVERRIDE", "env-value")
+	code, stdout, stderr, _ := runDiagnose(t, "explain", "DIAG_OVERRIDE")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "override: process.env overrides the resolved value") {
+		t.Errorf("stdout missing override note (got:\n%s)", stdout)
+	}
+	if !strings.Contains(stdout, "resolved: env-value") {
+		t.Errorf("stdout missing process.env value (got:\n%s)", stdout)
+	}
+}
+
+func TestExplainNoOverrideNote(t *testing.T) {
+	t.Parallel()
+	code, stdout, stderr, _ := runDiagnose(t, "explain", "DIAG_PLAIN")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if strings.Contains(stdout, "override:") {
+		t.Errorf("stdout must not contain an override note (got:\n%s)", stdout)
+	}
+	if !strings.Contains(stdout, "resolved: visible") {
+		t.Errorf("stdout missing resolved value (got:\n%s)", stdout)
+	}
+}
+
+func TestExplainMissingKey(t *testing.T) {
+	t.Parallel()
+	code, stdout, stderr, _ := runDiagnose(t, "explain", "DIAG_NOPE")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "not found") {
+		t.Errorf("stderr = %q, want a not-found error", stderr)
+	}
+}
+
+func TestExplainProcessEnvOnlyKey(t *testing.T) {
+	// Not parallel: t.Setenv is incompatible with t.Parallel.
+	t.Setenv("DIAG_ENV_ONLY", "from-env")
+	code, stdout, stderr, _ := runDiagnose(t, "explain", "DIAG_ENV_ONLY")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "source: process.env (no config item)") {
+		t.Errorf("stdout missing process.env origin (got:\n%s)", stdout)
+	}
+	if !strings.Contains(stdout, "resolved: from-env") {
+		t.Errorf("stdout missing resolved value (got:\n%s)", stdout)
+	}
+}
