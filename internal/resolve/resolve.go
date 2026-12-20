@@ -14,6 +14,7 @@ package resolve
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -82,9 +83,7 @@ func WithExecTimeout(d time.Duration) Option {
 // for follow-up utilities; later names win).
 func WithResolvers(r Registry) Option {
 	return func(e *Engine) {
-		for name, fn := range r {
-			e.registry[name] = fn
-		}
+		maps.Copy(e.registry, r)
 	}
 }
 
@@ -149,6 +148,7 @@ func (s *Scope) lookup(key string) (string, error) {
 // ExprObject/ExprArray have no base resolver (utility resolution is a
 // follow-up); they yield an error if reached.
 var kindResolverName = map[envspec.ExprKind]string{
+	envspec.ExprLiteral:  "literal",
 	envspec.ExprRef:      "ref",
 	envspec.ExprConcat:   "concat",
 	envspec.ExprFallback: "fallback",
@@ -158,6 +158,7 @@ var kindResolverName = map[envspec.ExprKind]string{
 // baseRegistry returns a fresh registry with the E2S4 base resolvers.
 func baseRegistry() Registry {
 	return Registry{
+		"literal":  literalResolver,
 		"ref":      refResolver,
 		"concat":   concatResolver,
 		"fallback": fallbackResolver,

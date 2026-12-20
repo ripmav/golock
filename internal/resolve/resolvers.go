@@ -10,6 +10,12 @@ import (
 	"github.com/ripmav/golock/internal/envspec"
 )
 
+// literalResolver returns the literal text verbatim (single-quoted
+// sections were already de-quoted by the parser; no further processing).
+func literalResolver(_ *Scope, ex envspec.Expr, _ int) (string, error) {
+	return ex.Text, nil
+}
+
 // refResolver resolves `$VAR`/`${VAR}`: process.env first (highest
 // layer), then the resolved config value; unknown keys yield
 // *UnknownRefError (WP E2S4 base resolver `ref`).
@@ -79,8 +85,7 @@ func execResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
 	out, err := cmd.Output()
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("resolve: exec %q: command exited with code %d", ex.Text, ee.ExitCode())
 		}
 		return "", fmt.Errorf("resolve: exec %q: %w", ex.Text, err)
