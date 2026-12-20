@@ -75,11 +75,22 @@ func (p *parser) parse() (*File, error) {
 		}
 	}
 
-	flushPending := func() {
+	flushPending := func() error {
 		if len(pending) > 0 {
-			record(&CommentBlock{Comments: pending, Position: pending[0].Position})
+			block := &CommentBlock{Comments: pending, Position: pending[0].Position}
+			record(block)
+			// Decorator blocks standing alone in the header (not bound to
+			// an item) become root decorators (WP E1S3).
+			if !firstItemSeen {
+				decos, err := parseDecoratorComments(pending)
+				if err != nil {
+					return err
+				}
+				file.RootDecorators = append(file.RootDecorators, decos...)
+			}
 			pending = nil
 		}
+		return nil
 	}
 
 	for p.pos < len(p.lines) {
@@ -89,14 +100,18 @@ func (p *parser) parse() (*File, error) {
 
 		switch {
 		case isBlank(text):
-			flushPending() // a blank line breaks comment binding
+			if err := flushPending(); err != nil { // a blank line breaks comment binding
+				return nil, err
+			}
 			record(&BlankLine{Position: p.position(p.pos, 0)})
 
 		case strings.HasPrefix(trimmed, "#"):
 			content := trimmed[1:]
 			comment := p.classifyComment(p.pos, 0, content)
 			if comment.kind == nodeDivider {
-				flushPending() // a divider breaks comment binding
+				if err := flushPending(); err != nil { // a divider breaks comment binding
+					return nil, err
+				}
 				record(&Divider{Raw: comment.raw, Position: p.position(p.pos, 0)})
 			} else {
 				pending = append(pending, comment.comment)
@@ -112,6 +127,13 @@ func (p *parser) parse() (*File, error) {
 				record(block)
 				// The same comments are also bound to the item.
 				item.PreComments = block.Comments
+				// Decorator lines among the pre-comments become item
+				// decorators (WP E1S3), in source order.
+				decos, err := parseDecoratorComments(pending)
+				if err != nil {
+					return nil, err
+				}
+				item.Decorators = decos
 				pending = nil
 			}
 			firstItemSeen = true
@@ -119,8 +141,35 @@ func (p *parser) parse() (*File, error) {
 		}
 		p.pos++
 	}
-	flushPending()
+	if err := flushPending(); err != nil {
+		return nil, err
+	}
 	return file, nil
+}
+
+// parseDecoratorComments parses the CommentDecorator lines among comments
+// into Decorator nodes, preserving source order; plain comments are
+// skipped. Comment.Raw may carry leading whitespace (E1S1) —
+// parseDecoratorAt trims it. Comment.Position points at the line start;
+// Raw starts right behind the `#`, hence the +1 (for indented lines the
+// indent is not recoverable from E1S1 data — documented deviation).
+func parseDecoratorComments(comments []*Comment) ([]*Decorator, error) {
+	var decos []*Decorator
+	for _, c := range comments {
+		if c.Kind != CommentDecorator {
+			continue
+		}
+		d, err := parseDecoratorAt(c.Raw, Position{
+			Line:   c.Position.Line,
+			Column: c.Position.Column + 1,
+			Offset: c.Position.Offset + 1,
+		})
+		if err != nil {
+			return nil, err
+		}
+		decos = append(decos, d)
+	}
+	return decos, nil
 }
 
 type commentNodeKind int
