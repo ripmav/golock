@@ -82,13 +82,17 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Override note FIRST: if process.env defines the key, it wins and
+	// the entire config resolution below is superseded — say so before
+	// showing the (then hypothetical) resolution trace, so the trace is
+	// not misread as the origin of the final value.
+	if _, ok := os.LookupEnv(ea.Key); ok {
+		fmt.Fprintf(&out, "override: process.env[%s] wins; the config resolution below is superseded\n", ea.Key)
+	}
 	refs := collectRefNames(ex)
 	if len(refs) > 0 {
 		fmt.Fprint(&out, "resolution:\n")
 		walkExplainRefs(&out, cfg, refs, 1, map[string]bool{ea.Key: true})
-	}
-	if _, ok := os.LookupEnv(ea.Key); ok {
-		fmt.Fprintf(&out, "override: process.env overrides the resolved value\n")
 	}
 	fmt.Fprintf(&out, "resolved: %s\n", res[ea.Key])
 	_, _ = fmt.Fprint(stdout, out.String())

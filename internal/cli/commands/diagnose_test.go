@@ -141,11 +141,51 @@ func TestExplainProcessEnvOverride(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
 	}
-	if !strings.Contains(stdout, "override: process.env overrides the resolved value") {
-		t.Errorf("stdout missing override note (got:\n%s)", stdout)
+	// Explicit override note: process.env wins and the config
+	// resolution is superseded (E3S4 bug round 1 wording).
+	wantNote := "override: process.env[DIAG_OVERRIDE] wins; the config resolution below is superseded"
+	if !strings.Contains(stdout, wantNote) {
+		t.Errorf("stdout missing override note %q (got:\n%s)", wantNote, stdout)
 	}
 	if !strings.Contains(stdout, "resolved: env-value") {
 		t.Errorf("stdout missing process.env value (got:\n%s)", stdout)
+	}
+}
+
+func TestExplainOverrideBeforeResolution(t *testing.T) {
+	// Bug round 1 pin: a key defined in config AND in process.env, with
+	// a differing config resolution — explain must state before the
+	// resolution trace that process.env wins, so the shown ref chain is
+	// not misread as the origin of the final value.
+	dir := t.TempDir()
+	fixture := "OV_KEY=${OV_REF:-config-default}\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(fixture), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	t.Setenv("OV_REF", "ref-value")
+	t.Setenv("OV_KEY", "env-value")
+	var outBuf, errBuf bytes.Buffer
+	reg := cli.NewRegistry()
+	reg.Register(NewExplainCommand(&outBuf, &errBuf))
+	code := cli.New(reg).Run([]string{"explain", "--path", dir, "OV_KEY"}, &outBuf, &errBuf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, errBuf.String())
+	}
+	stdout := outBuf.String()
+	if !strings.Contains(stdout, "resolved: env-value") {
+		t.Errorf("stdout missing process.env value (got:\n%s)", stdout)
+	}
+	noteIdx := strings.Index(stdout, "override: process.env[OV_KEY] wins")
+	resIdx := strings.Index(stdout, "resolution:")
+	resolvedIdx := strings.Index(stdout, "resolved:")
+	if noteIdx < 0 || resIdx < 0 || resolvedIdx < 0 {
+		t.Fatalf("stdout missing override note or resolution lines (got:\n%s)", stdout)
+	}
+	if noteIdx > resIdx {
+		t.Errorf("override note must precede the resolution trace (got:\n%s)", stdout)
+	}
+	if noteIdx > resolvedIdx {
+		t.Errorf("override note must precede the resolved line (got:\n%s)", stdout)
 	}
 }
 

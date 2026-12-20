@@ -60,9 +60,9 @@ func runPrintenv(pa *PrintenvArgs, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintln(stdout, value)
 		return nil
 	}
-	// Fallback: the key is not a config item but may exist in the
-	// process environment (resolve overrides config items from
-	// process.env; a process.env-only key resolves to itself).
+	// Fallback: resolve does not include process.env-only keys in its
+	// result (its step 4 iterates only over config items); this
+	// LookupEnv fallback covers them.
 	if value, ok := os.LookupEnv(pa.Key); ok {
 		_, _ = fmt.Fprintln(stdout, value)
 		return nil
