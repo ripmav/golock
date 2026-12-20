@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ripmav/golock/internal/envspec"
@@ -39,9 +40,9 @@ type importDecorator struct {
 	allowMissing bool
 	// pick keeps only these keys of the imported content; omit drops
 	// these keys. They cannot be combined (§5.7 inspiration).
-	pick   []string
+	pick    []string
 	hasPick bool
-	omit   []string
+	omit    []string
 	hasOmit bool
 	// enabled gates the import (simple form, see enabledSpec).
 	enabled enabledSpec
@@ -436,12 +437,7 @@ func intersectFilters(a, b importFilter) importFilter {
 }
 
 func containsKey(keys []string, key string) bool {
-	for _, k := range keys {
-		if k == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(keys, key)
 }
 
 func intersectKeys(a, b []string) []string {
@@ -662,7 +658,7 @@ func appendKeys(keys []string, val string) []string {
 	if val == "" {
 		return keys
 	}
-	for _, k := range strings.Split(val, ",") {
+	for k := range strings.SplitSeq(val, ",") {
 		if k = strings.TrimSpace(k); k != "" {
 			keys = append(keys, k)
 		}
