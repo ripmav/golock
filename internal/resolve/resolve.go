@@ -1,0 +1,333 @@
+// Package resolve implements the resolution engine (WP E2S4): raw item
+// values of a merged load.Config are parsed into envspec.Expr ASTs and
+// resolved to final string values via a resolver registry (ref, concat,
+// exec, fallback), in topological order over the reference dependency
+// graph with cycle detection. process.env values override resolved
+// values as the highest precedence layer; a recursion depth cap guards
+// against endless nested expansion.
+//
+// Import direction: resolve → load → envspec (no cycles). Utility
+// resolvers (ifs/eq/if/…, random generators) are a documented follow-up
+// and plug into the open Registry without engine changes.
+package resolve
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ripmav/golock/internal/envspec"
+	"github.com/ripmav/golock/internal/load"
+)
+
+// DefaultMaxDepth is the default recursion depth cap for nested
+// expressions (nested refs/defaults/parts).
+const DefaultMaxDepth = 64
+
+// DefaultExecTimeout is the default timeout for exec resolvers.
+const DefaultExecTimeout = 30 * time.Second
+
+// ResolverFunc resolves one expression node to its string value.
+//
+// depth counts expression recursion (root = 0); resolvers must pass
+// depth+1 when evaluating sub-expressions (via Scope.eval) so the
+// engine's recursion cap applies uniformly.
+type ResolverFunc func(s *Scope, ex envspec.Expr, depth int) (string, error)
+
+// Registry maps resolver names to resolver functions. It is an open
+// schema (WP E2S4 design note): the engine ships the base resolvers
+// (ref/concat/exec/fallback); follow-up utilities register additively
+// under new names without engine changes.
+type Registry map[string]ResolverFunc
+
+// Engine resolves configs with a resolver registry and options. An
+// Engine is safe for repeated Resolve calls; per-resolve state lives on
+// Scope, not on the Engine.
+type Engine struct {
+	registry    Registry
+	envLookup   func(string) (string, bool)
+	maxDepth    int
+	execTimeout time.Duration
+}
+
+// Option customizes an Engine.
+type Option func(*Engine)
+
+// WithEnvLookup replaces the process-environment lookup (testing).
+// The default is os.LookupEnv.
+func WithEnvLookup(f func(string) (string, bool)) Option {
+	return func(e *Engine) { e.envLookup = f }
+}
+
+// WithMaxDepth sets the recursion depth cap; values <= 0 keep the
+// default (DefaultMaxDepth).
+func WithMaxDepth(n int) Option {
+	return func(e *Engine) {
+		if n > 0 {
+			e.maxDepth = n
+		}
+	}
+}
+
+// WithExecTimeout sets the timeout for exec resolvers (DefaultExecTimeout
+// unless set; 0 or a negative duration disables the timeout).
+func WithExecTimeout(d time.Duration) Option {
+	return func(e *Engine) { e.execTimeout = d }
+}
+
+// WithResolvers adds resolvers to the registry (additive plug-in point
+// for follow-up utilities; later names win).
+func WithResolvers(r Registry) Option {
+	return func(e *Engine) {
+		maps.Copy(e.registry, r)
+	}
+}
+
+// NewEngine returns an Engine with the base resolver registry
+// (ref/concat/exec/fallback) and default options.
+func NewEngine(opts ...Option) *Engine {
+	e := &Engine{
+		registry:    baseRegistry(),
+		envLookup:   os.LookupEnv,
+		maxDepth:    DefaultMaxDepth,
+		execTimeout: DefaultExecTimeout,
+	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
+}
+
+// Register adds or replaces a resolver under name (open registry).
+func (e *Engine) Register(name string, fn ResolverFunc) { e.registry[name] = fn }
+
+// Result maps config item keys to their resolved string values.
+type Result map[string]string
+
+// Scope carries the per-resolve state (the values resolved so far)
+// through the resolver calls.
+type Scope struct {
+	eng    *Engine
+	values Result
+}
+
+// eval resolves one expression through the registry at the given depth.
+func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
+	if depth > s.eng.maxDepth {
+		return "", fmt.Errorf("resolve: recursion depth cap (%d) exceeded", s.eng.maxDepth)
+	}
+	name, ok := kindResolverName[ex.Kind]
+	if !ok {
+		return "", fmt.Errorf("resolve: expression kind %d is not supported by the base resolvers (utility resolution is a follow-up)", ex.Kind)
+	}
+	fn, ok := s.eng.registry[name]
+	if !ok {
+		return "", fmt.Errorf("resolve: resolver %q is not registered", name)
+	}
+	return fn(s, ex, depth)
+}
+
+// lookup resolves a referenced key: process.env first (highest layer),
+// then the resolved config value; unknown keys yield *UnknownRefError
+// (fallback resolvers react to it, plain refs propagate it).
+func (s *Scope) lookup(key string) (string, error) {
+	if v, ok := s.eng.envLookup(key); ok {
+		return v, nil
+	}
+	if v, ok := s.values[key]; ok {
+		return v, nil
+	}
+	return "", &UnknownRefError{Key: key}
+}
+
+// kindResolverName maps Expr kinds to base resolver names. ExprCall/
+// ExprObject/ExprArray have no base resolver (utility resolution is a
+// follow-up); they yield an error if reached.
+var kindResolverName = map[envspec.ExprKind]string{
+	envspec.ExprLiteral:  "literal",
+	envspec.ExprRef:      "ref",
+	envspec.ExprConcat:   "concat",
+	envspec.ExprFallback: "fallback",
+	envspec.ExprExec:     "exec",
+}
+
+// baseRegistry returns a fresh registry with the E2S4 base resolvers.
+func baseRegistry() Registry {
+	return Registry{
+		"literal":  literalResolver,
+		"ref":      refResolver,
+		"concat":   concatResolver,
+		"fallback": fallbackResolver,
+		"exec":     execResolver,
+	}
+}
+
+// Resolve resolves all items of cfg (WP E2S4 scope items 1–4):
+//
+//  1. every raw value is parsed via envspec.ParseValueExpr;
+//  2. a dependency graph over ExprRef targets is built and
+//     topologically ordered (deterministic: keys visited in sorted
+//     order); a reference cycle is an error carrying the chain
+//     (analogous to E2S2 import cycles);
+//  3. items are resolved in that order via the resolver registry;
+//  4. process.env (highest layer) overrides resolved values in the
+//     result — and ref lookups consult the environment first, so refs
+//     see the overridden value.
+//
+// The input Config is treated as read-only.
+func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
+	if cfg == nil {
+		return Result{}, nil
+	}
+	keys := sortedKeys(cfg.Items)
+
+	// Step 1: parse every raw value.
+	exprs := make(map[string]envspec.Expr, len(keys))
+	for _, key := range keys {
+		ex, err := envspec.ParseValueExpr(cfg.Items[key].RawValue)
+		if err != nil {
+			return nil, fmt.Errorf("resolve: item %q: parse raw value %q: %w", key, cfg.Items[key].RawValue, err)
+		}
+		exprs[key] = ex
+	}
+
+	// Step 2: topological order over the dependency graph.
+	order, err := topoOrder(keys, exprs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 3: resolve in dependency order.
+	s := &Scope{eng: e, values: make(Result, len(keys))}
+	for _, key := range order {
+		v, err := s.eval(exprs[key], 0)
+		if err != nil {
+			return nil, fmt.Errorf("resolve: item %q: %w", key, err)
+		}
+		s.values[key] = v
+	}
+
+	// Step 4: process.env is the highest layer and overrides the
+	// resolved values of config items.
+	for _, key := range keys {
+		if v, ok := e.envLookup(key); ok {
+			s.values[key] = v
+		}
+	}
+	return s.values, nil
+}
+
+// UnknownRefError reports a reference to a key that exists neither in
+// process.env nor in the resolved config.
+type UnknownRefError struct{ Key string }
+
+func (e *UnknownRefError) Error() string {
+	return fmt.Sprintf("resolve: unknown reference %q", e.Key)
+}
+
+// IsUnknownRef reports whether err is (or wraps) an *UnknownRefError.
+func IsUnknownRef(err error) bool {
+	var target *UnknownRefError
+	return errors.As(err, &target)
+}
+
+// collectRefs appends the ExprRef names of ex (recursively, including
+// fallback refs and nested parts) to out. Exec commands do not create
+// config dependencies (command text is opaque to the graph).
+func collectRefs(ex envspec.Expr, out []string) []string {
+	switch ex.Kind {
+	case envspec.ExprRef:
+		out = append(out, ex.Text)
+	case envspec.ExprConcat:
+		for _, p := range ex.Parts {
+			out = collectRefs(p, out)
+		}
+	case envspec.ExprFallback:
+		if ex.Ref != nil {
+			out = collectRefs(*ex.Ref, out)
+		}
+		if ex.Default != nil {
+			out = collectRefs(*ex.Default, out)
+		}
+	}
+	return out
+}
+
+// topoOrder returns the config keys in an order where every referenced
+// key precedes its referrers, detecting cycles with a DFS stack; the
+// cycle error carries the chain (analogous to E2S2 import cycles).
+func topoOrder(keys []string, exprs map[string]envspec.Expr) ([]string, error) {
+	const (
+		unvisited = 0
+		onStack   = 1
+		done      = 2
+	)
+	state := make(map[string]int, len(keys))
+	deps := make(map[string][]string, len(keys))
+	for _, key := range keys {
+		seen := map[string]bool{}
+		var list []string
+		for _, ref := range collectRefs(exprs[key], nil) {
+			if seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			list = append(list, ref)
+		}
+		deps[key] = list
+	}
+
+	var order []string
+	var stack []string
+	var visit func(key string) error
+	visit = func(key string) error {
+		switch state[key] {
+		case onStack:
+			// Cycle: chain from the first stack occurrence of key.
+			for i, k := range stack {
+				if k == key {
+					chain := append(append([]string{}, stack[i:]...), key)
+					return fmt.Errorf("resolve: resolution cycle: %s", strings.Join(chain, " -> "))
+				}
+			}
+		case done:
+			return nil
+		}
+		state[key] = onStack
+		stack = append(stack, key)
+		for _, dep := range deps[key] {
+			// Only keys that exist in the config create graph edges;
+			// unknown refs resolve via process.env or fail at eval.
+			if _, ok := exprs[dep]; !ok {
+				continue
+			}
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		stack = stack[:len(stack)-1]
+		state[key] = done
+		order = append(order, key)
+		return nil
+	}
+	for _, key := range keys {
+		if err := visit(key); err != nil {
+			return nil, err
+		}
+	}
+	return order, nil
+}
+
+// sortedKeys returns the map keys in deterministic (sorted) order.
+func sortedKeys(items map[string]*load.Item) []string {
+	keys := make([]string, 0, len(items))
+	for k := range items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
