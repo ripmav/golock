@@ -143,7 +143,7 @@ func ParseSpec(s string) (Spec, error) {
 		if strings.HasSuffix(spec, ")") {
 			return Spec{}, fmt.Errorf("typeconv: unbalanced parentheses in type spec %q", s)
 		}
-		if strings.ContainsAny(spec, "())") {
+		if strings.ContainsAny(spec, "())") || strings.Contains(spec, " ") {
 			return Spec{}, fmt.Errorf("typeconv: invalid type spec %q", s)
 		}
 		return Spec{Name: spec}, nil
@@ -155,10 +155,15 @@ func ParseSpec(s string) (Spec, error) {
 	if name == "" {
 		return Spec{}, fmt.Errorf("typeconv: missing type name in type spec %q", s)
 	}
-	if strings.ContainsAny(name, "())") {
+	if strings.ContainsAny(name, "()") || strings.Contains(name, " ") {
 		return Spec{}, fmt.Errorf("typeconv: invalid type spec %q", s)
 	}
 	body := spec[open+1 : len(spec)-1]
+	if strings.ContainsAny(body, "()") {
+		// Nested parentheses are a documented limitation; a future
+		// full option syntax may revisit this.
+		return Spec{}, fmt.Errorf("typeconv: nested parentheses not supported in type spec %q", s)
+	}
 	args := []string{}
 	if strings.TrimSpace(body) != "" {
 		for _, a := range strings.Split(body, ",") {
