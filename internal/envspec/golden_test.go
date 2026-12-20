@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ripmav/golock/internal/envspec"
 )
@@ -312,9 +313,23 @@ func commentDesc(c *envspec.Comment) string {
 }
 
 func valueDesc(v envspec.Value) string {
-	s := fmt.Sprintf("text=%q int=%d float=%g bool=%t", v.Text, v.Int, v.Float, v.Bool)
-	if !v.Time.IsZero() {
-		s += " time=" + v.Time.Format("2006-01-02T15:04:05Z07:00")
+	var i int64
+	var f float64
+	var b bool
+	var ts time.Time
+	switch tv := v.(type) {
+	case envspec.IntValue:
+		i = tv.Int()
+	case envspec.FloatValue:
+		f = tv.Float()
+	case envspec.BoolValue:
+		b = tv.Bool()
+	case envspec.TimeValue:
+		ts = tv.Time()
+	}
+	s := fmt.Sprintf("text=%q int=%d float=%g bool=%t", v.Text(), i, f, b)
+	if !ts.IsZero() {
+		s += " time=" + ts.Format("2006-01-02T15:04:05Z07:00")
 	}
 	return s
 }

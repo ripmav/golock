@@ -456,8 +456,8 @@ func TestParseMultilineValueIsString(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseValue: %v", err)
 	}
-	if v.Text != raw {
-		t.Errorf("value text = %q, want %q", v.Text, raw)
+	if v.Text() != raw {
+		t.Errorf("value text = %q, want %q", v.Text(), raw)
 	}
 }
 
