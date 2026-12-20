@@ -71,17 +71,23 @@ func (s *Scrubber) Scrub(text string) string {
 }
 
 // ScrubErr returns err with all sensitive values redacted from its
-// message. The five errs diagnostic types are returned as copies of
-// their concrete type (class, location and cause preserved); any other
-// error is returned as a class-less error carrying only the scrubbed
-// message. err == nil returns nil.
+// message and, recursively, from its entire cause chain (each errs
+// diagnostic cause becomes a scrubbed copy of its concrete type; any
+// other wrapped error becomes a class-less error carrying only its
+// scrubbed message). The five errs diagnostic types are returned as
+// copies of their concrete type (class and location preserved); any
+// other error is returned as a class-less error carrying only the
+// scrubbed message. err == nil returns nil.
+//
+// Location metadata (File, Item) is not scrubbed: item keys are not
+// secrets.
 func (s *Scrubber) ScrubErr(err error) error {
 	if err == nil || s == nil || len(s.secrets) == 0 {
 		return err
 	}
 	scrubbed := func(d diagnostic) error {
 		d.msg = s.Scrub(d.msg)
-		d.loc.Item = s.Scrub(d.loc.Item)
+		d.cause = s.ScrubErr(d.cause)
 		switch d.class {
 		case ClassSchema:
 			return &SchemaError{d}

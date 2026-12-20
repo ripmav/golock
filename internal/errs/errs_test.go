@@ -292,6 +292,76 @@ func TestScrubErrForeignError(t *testing.T) {
 	}
 }
 
+// Regression test for bug round 1 (HIGH): ScrubErr must scrub the
+// entire cause chain, not just the top-level message, so neither the
+// errors.Unwrap path nor errors.As-recovered inner diagnostics can
+// leak a secret into error output.
+func TestScrubErrScrubbedCauseChainNoLeak(t *testing.T) {
+	t.Parallel()
+	secret := "sk-live-abc123"
+	s := NewScrubber(secret)
+	inner := NewValidationError(`invalid "`+secret+`"`, Location{File: ".env", Line: 3})
+	outer := WrapSchema(inner, "parse failed", Location{File: ".env", Line: 2})
+	got := s.ScrubErr(outer)
+
+	if strings.Contains(got.Error(), secret) {
+		t.Errorf("top-level message still contains secret: %q", got.Error())
+	}
+	// Unwrap path: the cause of the scrubbed error must be scrubbed too.
+	var target *ValidationError
+	if !errors.As(got, &target) {
+		t.Fatalf("errors.As lost the inner *ValidationError: %v", got)
+	}
+	unwrapped := errors.Unwrap(got)
+	if unwrapped == nil {
+		t.Fatal("scrubbed error lost its cause")
+	}
+	if strings.Contains(unwrapped.Error(), secret) {
+		t.Errorf("secret leaked via errors.Unwrap: %q", unwrapped.Error())
+	}
+	if strings.Contains(target.Error(), secret) {
+		t.Errorf("secret leaked via errors.As-recovered diagnostic: %q", target.Error())
+	}
+	// Deeper chain: cause of the inner diagnostic must be scrubbed as well.
+	root := NewResolutionError("root cause "+secret, Location{})
+	mid := WrapValidation(root, "mid", Location{})
+	top := WrapSchema(mid, "top", Location{})
+	gotTop := s.ScrubErr(top)
+	if strings.Contains(gotTop.Error(), secret) {
+		t.Errorf("top leaked: %q", gotTop.Error())
+	}
+	if strings.Contains(errors.Unwrap(gotTop).Error(), secret) {
+		t.Errorf("mid leaked: %q", errors.Unwrap(gotTop).Error())
+	}
+	var resTarget *ResolutionError
+	if !errors.As(gotTop, &resTarget) {
+		t.Fatal("errors.As lost the innermost *ResolutionError")
+	}
+	if strings.Contains(resTarget.Error(), secret) {
+		t.Errorf("innermost leaked via errors.As: %q", resTarget.Error())
+	}
+	// Copy semantics: the original chain is untouched (still leaks pre-scrub).
+	if !strings.Contains(inner.Error(), secret) || !strings.Contains(errors.Unwrap(outer).Error(), secret) {
+		t.Error("original chain was mutated")
+	}
+}
+
+// Bug round 1 (LOW): Location.Item is metadata, not a secret, and must
+// not be scrubbed (consistent with Location.File).
+func TestScrubErrKeepsLocationItemUnscrubbed(t *testing.T) {
+	t.Parallel()
+	s := NewScrubber("API_KEY")
+	loc := Location{File: ".env", Line: 1, Item: "API_KEY"}
+	got := s.ScrubErr(NewValidationError("value rejected", loc))
+	var d interface{ Location() Location }
+	if !errors.As(got, &d) {
+		t.Fatalf("errors.As lost location accessor: %v", got)
+	}
+	if d.Location() != loc {
+		t.Errorf("location mutated: %+v, want %+v", d.Location(), loc)
+	}
+}
+
 func TestSensitiveSecretsFromEnvspec(t *testing.T) {
 	t.Parallel()
 	src := "# @type=string\n" +
