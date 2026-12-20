@@ -57,6 +57,16 @@ type Config struct {
 	// is a root decorator; the map also serves E2S3's @currentEnv).
 	// Files without root decorators have no entry. Zero value: nil.
 	RootDecorators map[string][]*envspec.Decorator
+	// CurrentEnv is the selected current environment (WP E2S3): the
+	// value resolved from `@currentEnv=$FLAG` (process.env > flag item
+	// > VARLOCK_ENV auto-detect), the `--env` fallback, or empty when
+	// no env was selected. If `.env.<env>`/`.env.<env>.local` exist,
+	// they have been loaded; the selection is recorded regardless.
+	CurrentEnv string
+	// CurrentEnvFlag is the flag key of the `@currentEnv=$FLAG`
+	// decorator that selected CurrentEnv ("" when the env came from
+	// the --env fallback or no env was selected).
+	CurrentEnvFlag string
 }
 
 // Get returns the item for key, or nil if absent.
