@@ -39,11 +39,13 @@ type Item struct {
 type Config struct {
 	// Items maps keys to the winning items, in no particular order.
 	Items map[string]*Item
-	// Files holds the paths of the merged files in merge order (lowest
-	// precedence first); used for observability and tests. Files pulled
-	// in via @import (WP E2S2) are appended after the files that
-	// triggered them and appear only once (diamond dedup); their
-	// precedence position is below the importing files.
+	// Files holds the paths of the merged files in processing order
+	// (the order files were merged in); used for observability and
+	// tests. NOTE: this is NOT a precedence order: files pulled in via
+	// @import (WP E2S2) are appended after the files that triggered
+	// them and appear only once (diamond dedup), although their items
+	// have LOWER precedence than the importing files'. Item precedence
+	// is decided per item at merge time, not by this list.
 	Files []string
 	// Warnings collects non-fatal load warnings (WP E2S2: imports
 	// skipped because the path is missing but allowMissing is set).
