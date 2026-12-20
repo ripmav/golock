@@ -477,8 +477,13 @@ func containsKey(keys []string, key string) bool {
 	return slices.Contains(keys, key)
 }
 
+// intersectKeys returns the keys of a that are also in b. Both inputs
+// are assumed non-nil (see intersectFilters); an empty result is
+// returned as a non-nil empty slice so callers can distinguish
+// "empty intersection" (filters everything out) from "no pick" (nil =
+// all keys).
 func intersectKeys(a, b []string) []string {
-	var out []string
+	out := []string{}
 	for _, k := range a {
 		if containsKey(b, k) {
 			out = append(out, k)

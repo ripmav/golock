@@ -344,6 +344,26 @@ func TestLoadImportPickOmitIntersection(t *testing.T) {
 	if cfg3.Get("DK1") != nil || cfg3.Get("BK") != nil {
 		t.Error("DK1/BK must be omitted by the union of chain omits")
 	}
+
+	// Disjoint picks along a chain: the outer edge imports b.env with
+	// pick=BK, the inner edge imports d.env with pick=DK1. The
+	// intersection {BK} ∩ {DK1} = ∅, so NO key of d.env may leak in
+	// (empty intersection ≠ "no pick" = "all keys").
+	dir4 := t.TempDir()
+	writeFile(t, dir4, "d.env", "DK1=1\nDK2=2\n")
+	writeFile(t, dir4, "b.env", "# @import(\"./d.env\", pick=DK1)\n\nBK=3\n")
+	main4 := writeFile(t, dir4, ".env", "# @import(\"./b.env\", pick=BK)\n\nMAIN=m\n")
+	cfg4, err := Load(main4, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load error = %v", err)
+	}
+	if cfg4.Get("BK") == nil {
+		t.Error("outer pick=BK: BK missing, want present")
+	}
+	if cfg4.Get("DK1") != nil || cfg4.Get("DK2") != nil {
+		t.Errorf("empty pick intersection must drop all d.env keys: DK1=%v DK2=%v",
+			cfg4.Get("DK1"), cfg4.Get("DK2"))
+	}
 }
 
 func TestLoadImportEnabled(t *testing.T) {
