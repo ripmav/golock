@@ -11,25 +11,26 @@ func TestConvertByType(t *testing.T) {
 		name  string // type spec
 		valid []string
 		want  map[string]string // valid input -> canonical output (missing: input itself)
-		// invalid lists inputs that must fail; invalidFor lists inputs
-		// that must fail only with the given spec (shared base cases).
+		// invalid lists inputs that must fail.
 		invalid     []string
-		invalidFor  map[string][]string
 		errContains map[string]string // invalid input -> substring of error
 	}{
 		{
-			name:    "string",
-			valid:   []string{"hello", "  spaced  ", "a=b&c", "0", "true"},
-			want:    map[string]string{"  spaced  ": "spaced"},
+			name:  "string",
+			valid: []string{"hello", "  spaced  ", "a=b&c", "0", "true"},
+			// §4.4: string does not trim — "  spaced  " stays verbatim.
 			invalid: []string{},
 		},
 		{
-			name:    "number",
-			valid:   []string{"0", "42", "-7", "3.14", "1e3", "0.5"},
-			want:    map[string]string{"1e3": "1000", "42.0": "42", "-0.0": "-0"},
-			invalid: []string{"abc", "12abc", "1.2.3", "--1", "0x10"},
+			name:  "number",
+			valid: []string{"0", "42", "-7", "3.14", "1e3", "0.5"},
+			want:  map[string]string{"1e3": "1000", "42.0": "42", "-0.0": "-0"},
+			// NaN/±Inf spellings must fail: canonical forms break JSON export.
+			invalid: []string{"abc", "12abc", "1.2.3", "--1", "0x10", "NaN", "Inf", "-Inf", "+Inf", "Infinity"},
 			errContains: map[string]string{
-				"abc": `typeconv: invalid number value "abc"`,
+				"abc":  `typeconv: invalid number value "abc"`,
+				"NaN":  "not a finite number",
+				"-Inf": "not a finite number",
 			},
 		},
 		{

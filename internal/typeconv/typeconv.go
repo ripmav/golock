@@ -8,7 +8,9 @@
 // from it (no cycle possible by construction).
 //
 // Pipeline per §4.4: raw string -> trim -> Coercion -> Validation.
-// Empty (or whitespace-only) values skip type validation entirely; the
+// §4.4: "Alle Typen außer string trimmen" — every type except string
+// trims leading/trailing whitespace before coercion. Empty (or
+// whitespace-only) values skip type validation entirely; the
 // required/optional policy is decided elsewhere.
 package typeconv
 
@@ -30,7 +32,8 @@ type Converter interface {
 	// TypeName reports the builtin type name (e.g. "port").
 	TypeName() string
 	// Convert coerces and validates raw; raw is guaranteed non-empty
-	// after trimming (the empty-value rule is handled by the registry).
+	// (the empty-value rule is handled by the registry). Non-string
+	// types receive pre-trimmed input (§4.4); string sees raw verbatim.
 	Convert(raw string) (string, error)
 }
 

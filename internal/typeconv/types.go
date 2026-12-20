@@ -2,6 +2,7 @@ package typeconv
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -10,8 +11,9 @@ import (
 
 // builtinFactories are the ten core scalar types of WP E2S5. Factories
 // receive positional option arguments; Convert receives already
-// non-empty-after-trim values (the empty-value rule lives in the
-// registry wrapper), but still trims defensively.
+// non-empty values (the empty-value rule lives in the registry wrapper).
+// Per §4.4 all types except string trim leading/trailing whitespace
+// before coercion; the string converter passes the value through as-is.
 var builtinFactories = map[string]Factory{
 	"string":  stringFactory,
 	"number":  numberFactory,
@@ -26,27 +28,39 @@ var builtinFactories = map[string]Factory{
 }
 
 // simple is a Converter with a fixed name and a validate function.
+// noTrim disables the §4.4 leading/trailing whitespace trim (only the
+// string type keeps raw values verbatim).
 type simple struct {
-	name string
-	fn   func(raw string) (string, error)
+	name   string
+	noTrim bool
+	fn     func(raw string) (string, error)
 }
 
 func (s *simple) TypeName() string { return s.name }
 func (s *simple) Convert(raw string) (string, error) {
-	return s.fn(strings.TrimSpace(raw))
+	if !s.noTrim {
+		raw = strings.TrimSpace(raw)
+	}
+	return s.fn(raw)
 }
 
-// stringFactory: identity; the value is kept as-is (already unquoted and
-// trimmed by the upstream value layer).
+// stringFactory: identity, and the one type that does NOT trim —
+// §4.4: "Alle Typen außer string trimmen". The value is kept verbatim
+// (whitespace included); whitespace-only values are still handled as
+// empty by the registry wrapper before reaching here.
 func stringFactory(args []string) (Converter, error) {
 	if err := noArgs("string", args); err != nil {
 		return nil, err
 	}
-	return &simple{name: "string", fn: func(raw string) (string, error) { return raw, nil }}, nil
+	return &simple{name: "string", noTrim: true, fn: func(raw string) (string, error) { return raw, nil }}, nil
 }
 
 // numberFactory: base-10 integer or float via strconv.ParseFloat;
 // canonical form round-trips through FormatFloat('g', -1, 64).
+// NaN and ±Inf are rejected: ParseFloat accepts the "NaN"/"Inf"
+// spellings, but their canonical forms break JSON export (§4.4 expects
+// finite numbers). Unlike E1S2's parseTyped TypeFloat (which accepts
+// them at the parse level), E2S5 validates strictly here.
 func numberFactory(args []string) (Converter, error) {
 	if err := noArgs("number", args); err != nil {
 		return nil, err
@@ -55,6 +69,9 @@ func numberFactory(args []string) (Converter, error) {
 		f, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
 			return "", fmt.Errorf("typeconv: invalid number value %q: %w", raw, err)
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("typeconv: invalid number value %q: not a finite number", raw)
 		}
 		return strconv.FormatFloat(f, 'g', -1, 64), nil
 	}}, nil
