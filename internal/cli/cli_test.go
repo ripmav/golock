@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/alecthomas/kong"
 )
 
 // runApp executes the CLI with the given registry and args, returning
@@ -127,6 +129,39 @@ func TestRun(t *testing.T) {
 			noStdout:   true,
 		},
 		{
+			name: "panicking command run is reported as error, not a crash",
+			args: []string{"boom"},
+			register: func(r *Registry) {
+				r.Register(&Command{
+					Name: "boom",
+					Help: "Panics when run.",
+					Run: func(any) error {
+						var fn func() // deliberately nil: calling it panics,
+						fn()          // simulating a bug in a command implementation
+						return nil
+					},
+				})
+			},
+			wantCode:   1,
+			wantStderr: `command "boom" panicked`,
+			noStdout:   true,
+		},
+		{
+			name: "panic during parse is reported as error, not a crash",
+			args: []string{"hooked"},
+			register: func(r *Registry) {
+				r.Register(&Command{
+					Name: "hooked",
+					Help: "Panics while kong applies the grammar.",
+					Args: &panickingArgs{},
+					Run:  func(any) error { return nil },
+				})
+			},
+			wantCode:   1,
+			wantStderr: "parse panicked",
+			noStdout:   true,
+		},
+		{
 			name: "registered command appears in help",
 			args: []string{"--help"},
 			register: func(r *Registry) {
@@ -171,6 +206,15 @@ func TestRun(t *testing.T) {
 		})
 	}
 }
+
+// panickingArgs is a command args struct whose BeforeApply hook panics
+// during k.Parse with a non-exitSignal value, simulating a panic inside
+// kong parsing (e.g. a broken mapper or hook in a future command).
+type panickingArgs struct{}
+
+// BeforeApply panics while kong applies the grammar. The *kong.Context
+// parameter is a bindable hook parameter (see kong callbacks).
+func (panickingArgs) BeforeApply(*kong.Context) error { panic("parse boom") }
 
 type fakeError struct{}
 

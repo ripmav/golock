@@ -45,7 +45,9 @@ type Command struct {
 	// without arguments leave it nil.
 	Args any
 	// Run executes the command with its parsed Args (nil if unset).
-	// A non-nil error is reported on stderr with exit code 1.
+	// A non-nil error is reported on stderr with exit code 1; a panic
+	// inside Run is converted to an error the same way, so a buggy
+	// command implementation never crashes the CLI.
 	Run func(args any) error
 }
 
@@ -125,11 +127,24 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "%s: command %q is not implemented\n", AppName, cmd.Name)
 		return 1
 	}
-	if err := cmd.Run(cmd.Args); err != nil {
+	if err := safeRun(cmd); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
 		return 1
 	}
 	return 0
+}
+
+// safeRun executes cmd.Run, converting a panic inside the command
+// implementation into an error. This upholds App.Run's "never panics"
+// contract: a buggy registered command is reported like any other
+// error (stderr, exit code 1) instead of crashing with a stack trace.
+func safeRun(cmd *Command) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("command %q panicked: %v", cmd.Name, r)
+		}
+	}()
+	return cmd.Run(cmd.Args)
 }
 
 // build creates the kong parser: strict flags (kong default rejects
@@ -184,13 +199,16 @@ type parseResult struct {
 }
 
 // parse runs k.Parse, converting kong.Exit panics (see exitSignal) into
-// a recorded exit code. Real panics are re-raised.
+// a recorded exit code. Non-signal panics (e.g. from a broken hook or
+// mapper) are converted into a parse error rather than re-raised, so
+// that App.Run's "never panics" contract also holds for the parse path.
 func parse(k *kong.Kong, args []string) (res parseResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			sig, ok := r.(exitSignal)
 			if !ok {
-				panic(r)
+				res.err = fmt.Errorf("parse panicked: %v", r)
+				return
 			}
 			code := sig.code
 			res.exit = &code
