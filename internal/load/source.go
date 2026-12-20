@@ -72,6 +72,12 @@ func NewSource(path string) (*Source, error) {
 //     non-matching entries (`.envrc`, `.environment`, subdirectories)
 //     are skipped.
 //   - KindFile: returns the single file path.
+//
+// Symlink rule: symlinks are followed, consistent with Load's file
+// existence check (os.Stat). A candidate counts iff stat-ing its path
+// yields a regular file; symlink → regular file is kept, broken
+// symlinks, symlinked directories and other non-regular targets are
+// skipped.
 func (s *Source) Files() ([]string, error) {
 	if s.Kind == KindFile {
 		return []string{s.Path}, nil
@@ -82,12 +88,15 @@ func (s *Source) Files() ([]string, error) {
 	}
 	var files []string
 	for _, e := range entries {
-		if !e.Type().IsRegular() {
+		if _, _, ok := ClassifyFile(e.Name()); !ok {
 			continue
 		}
-		if _, _, ok := ClassifyFile(e.Name()); ok {
-			files = append(files, filepath.Join(s.Path, e.Name()))
+		p := filepath.Join(s.Path, e.Name())
+		info, err := os.Stat(p) // follows symlinks, like Load's fileExists
+		if err != nil || !info.Mode().IsRegular() {
+			continue
 		}
+		files = append(files, p)
 	}
 	sort.Strings(files)
 	return files, nil

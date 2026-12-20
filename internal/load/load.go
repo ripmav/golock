@@ -59,6 +59,14 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 			return nil, err
 		}
 	case KindDir:
+		// NOTE (E2S1): dir loading deliberately uses baseFileOrder BY
+		// NAME, not Source.Files(). The base order is a name-based
+		// precedence order (.env.schema → .env → .env.local — .env.local
+		// is ClassOverrides, but it is a base load file), not a class
+		// filter; Files() is discovery/observability (classification of
+		// ALL candidate files, incl. example/defaults/env-specific), and
+		// E2S2/E2S3 will wire it into the load path (currentEnv files,
+		// imports) without changing base semantics here.
 		for _, name := range baseFileOrder {
 			p := filepath.Join(src.Path, name)
 			if !fileExists(p) {

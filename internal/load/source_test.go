@@ -97,6 +97,76 @@ func TestSourceFilesDir(t *testing.T) {
 	}
 }
 
+// Regression test (bug review round 1, bug 2): Files() must follow
+// symlinks, consistent with Load's file existence check (os.Stat).
+// A symlinked `.env.local -> <regular file>` must be included; broken
+// symlinks and symlinked directories must be skipped.
+func TestSourceFilesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	// Regular target file outside the source dir (e.g. a secrets
+	// directory symlink): must be included.
+	target := filepath.Join(t.TempDir(), "secrets.env")
+	if err := os.WriteFile(target, []byte("B=2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".env.local")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks not supported on this system: %v", err)
+	}
+	// Broken symlink: must be skipped.
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, ".env.sample")); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked directory: must be skipped.
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, ".env"), []byte("A=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(srcDir, filepath.Join(dir, ".env.d")); err != nil {
+		t.Fatal(err)
+	}
+	// Plain file to make the expected set explicit.
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("A=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := NewSource(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := src.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, filepath.Base(f))
+	}
+	want := []string{".env", ".env.local"}
+	if len(names) != len(want) {
+		t.Fatalf("Files() = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Errorf("Files()[%d] = %q, want %q", i, names[i], want[i])
+		}
+	}
+
+	// Consistency invariant (bug 2): Load loads the same directory;
+	// the symlinked .env.local must actually be loaded.
+	cfg, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := cfg.Get("B")
+	if it == nil {
+		t.Fatal("Load() did not load symlinked .env.local (key B missing)")
+	}
+	if it.RawValue != "2" {
+		t.Errorf("B = %q, want %q", it.RawValue, "2")
+	}
+}
+
 func TestSourceFilesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env.custom")
 	if err := os.WriteFile(path, []byte("A=1\n"), 0o644); err != nil {
