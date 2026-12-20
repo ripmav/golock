@@ -91,7 +91,8 @@ func execResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 
 // splitCommand splits raw command text into fields, honoring single and
 // double quotes (quotes removed; inside double quotes `\$`, `\"`, `\\`
-// and `` \` `` unescape; a backslash outside quotes escapes one byte).
+// and a backtick escape unescape; a backslash outside quotes escapes
+// one byte).
 // No shell semantics beyond quoting — this is the deliberate no-shell
 // boundary (no pipes, globs, redirects or variable expansion inside the
 // command text; those would require a shell, which is forbidden).
