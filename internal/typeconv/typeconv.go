@@ -14,6 +14,7 @@ package typeconv
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -51,9 +52,7 @@ type Registry struct {
 // string, number, boolean, port, enum, url, domain, email, ip, uuid.
 func NewRegistry() *Registry {
 	r := &Registry{factories: make(map[string]Factory)}
-	for name, f := range builtinFactories {
-		r.factories[name] = f
-	}
+	maps.Copy(r.factories, builtinFactories)
 	return r
 }
 
@@ -166,7 +165,7 @@ func ParseSpec(s string) (Spec, error) {
 	}
 	args := []string{}
 	if strings.TrimSpace(body) != "" {
-		for _, a := range strings.Split(body, ",") {
+		for a := range strings.SplitSeq(body, ",") {
 			args = append(args, strings.TrimSpace(a))
 		}
 	}

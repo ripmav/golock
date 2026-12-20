@@ -83,8 +83,8 @@ func TestConvertByType(t *testing.T) {
 			valid:   []string{"https://example.com", "http://localhost:8080/x?y=1#f", "ftp://files.example.org", "https://10.0.0.1"},
 			invalid: []string{"example.com", "/just/a/path", "https://", "http://exa mple.com", "https://exam\tple.com"},
 			errContains: map[string]string{
-				"example.com":    "missing scheme",
-				"https://":       "missing host",
+				"example.com":         "missing scheme",
+				"https://":            "missing host",
 				"http://exa mple.com": "whitespace or control characters",
 			},
 		},
@@ -103,8 +103,8 @@ func TestConvertByType(t *testing.T) {
 			valid:   []string{"user@example.com", "a.b+c@sub.example.org", "x@localhost", "user@xn--n3h.com"},
 			invalid: []string{"user", "@example.com", "user@", "a@b@c.com", "us er@example.com", "user@exam ple.com", "user@-bad.com", "user@bad-.com"},
 			errContains: map[string]string{
-				"user":           "exactly one @",
-				"a@b@c.com":      "exactly one @",
+				"user":              "exactly one @",
+				"a@b@c.com":         "exactly one @",
 				"user@exam ple.com": "whitespace or control characters",
 			},
 		},

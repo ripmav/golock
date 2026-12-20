@@ -284,12 +284,17 @@ func checkHostname(host string, allowSingle bool) error {
 		}
 		for i := 0; i < len(l); i++ {
 			c := l[i]
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			if !isHostLabelChar(c) {
 				return fmt.Errorf("label %q has invalid character %q", l, c)
 			}
 		}
 	}
 	return nil
+}
+
+// isHostLabelChar reports whether c is allowed inside a DNS label.
+func isHostLabelChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
 }
 
 func isHexDigit(c byte) bool {
