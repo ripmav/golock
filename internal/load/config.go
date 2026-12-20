@@ -1,6 +1,10 @@
 package load
 
-import "github.com/ripmav/golock/internal/envspec"
+import (
+	"fmt"
+
+	"github.com/ripmav/golock/internal/envspec"
+)
 
 // Item is one merged configuration item (WP E2S1 scope items 4/5).
 //
@@ -18,6 +22,12 @@ type Item struct {
 	Decorators []*envspec.Decorator
 	// Source is the path of the file the item came from.
 	Source string
+	// Imported marks items that entered the config via @import
+	// resolution (WP E2S2). Imported items lose to a file's own items
+	// with the same key (importierende Datei > importierte Dateien);
+	// among imported items, the later merge wins. Zero value: false
+	// (E2S1 base-file items).
+	Imported bool
 }
 
 // Config is the merged configuration of a load (WP E2S1 scope item 5).
@@ -30,8 +40,21 @@ type Config struct {
 	// Items maps keys to the winning items, in no particular order.
 	Items map[string]*Item
 	// Files holds the paths of the merged files in merge order (lowest
-	// precedence first); used for observability and tests.
+	// precedence first); used for observability and tests. Files pulled
+	// in via @import (WP E2S2) are appended after the files that
+	// triggered them and appear only once (diamond dedup); their
+	// precedence position is below the importing files.
 	Files []string
+	// Warnings collects non-fatal load warnings (WP E2S2: imports
+	// skipped because the path is missing but allowMissing is set).
+	// Append-only during load; zero value: nil.
+	Warnings []string
+	// RootDecorators maps loaded file paths to the root decorators
+	// parsed from their header comment blocks (envspec.File.
+	// RootDecorators), in source order (WP E2S2 investigation: @import
+	// is a root decorator; the map also serves E2S3's @currentEnv).
+	// Files without root decorators have no entry. Zero value: nil.
+	RootDecorators map[string][]*envspec.Decorator
 }
 
 // Get returns the item for key, or nil if absent.
@@ -51,4 +74,21 @@ func (c *Config) Set(item *Item) {
 // recordFile appends path to the merge-order file list.
 func (c *Config) recordFile(path string) {
 	c.Files = append(c.Files, path)
+}
+
+// recordRootDecorators stores the root decorators parsed from the file
+// at path (WP E2S2; called by loadFile for every loaded file).
+func (c *Config) recordRootDecorators(path string, decs []*envspec.Decorator) {
+	if len(decs) == 0 {
+		return
+	}
+	if c.RootDecorators == nil {
+		c.RootDecorators = make(map[string][]*envspec.Decorator)
+	}
+	c.RootDecorators[path] = decs
+}
+
+// warnf appends a formatted warning to Config.Warnings.
+func (c *Config) warnf(format string, args ...any) {
+	c.Warnings = append(c.Warnings, fmt.Sprintf(format, args...))
 }

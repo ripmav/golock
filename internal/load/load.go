@@ -2,10 +2,11 @@
 // data-source resolution, file discovery/classification, base auto-load
 // order and the precedence merge into a merged Config.
 //
-// E2S1 covers the base files only: `.env.schema` → `.env` → `.env.local`
+// E2S1 covers the base files: `.env.schema` → `.env` → `.env.local`
 // with precedence `.env.schema` < `.env` < `.env.local` (§5.3
-// inspiration). currentEnv files (E2S3) and imports (E2S2) are clearly
-// marked extension points, not logic. Values stay unresolved (E2S4).
+// inspiration). currentEnv files (E2S3) remain a marked extension
+// point; imports (WP E2S2) are implemented in import.go and wired in
+// below. Values stay unresolved (E2S4).
 //
 // The parser is reused unmodified from internal/envspec (import
 // direction: load → envspec).
@@ -58,6 +59,12 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 		if err := loadFile(cfg, src.Path); err != nil {
 			return nil, err
 		}
+		// Imports of an explicit file are processed too (WP E2S2):
+		// the file's @import decorators resolve against its own
+		// directory.
+		if err := processImports(cfg); err != nil {
+			return nil, err
+		}
 	case KindDir:
 		// NOTE (E2S1): dir loading deliberately uses baseFileOrder BY
 		// NAME, not Source.Files(). The base order is a name-based
@@ -82,10 +89,10 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 		if err := applyCurrentEnvStep(cfg); err != nil {
 			return nil, err
 		}
-		// HOOK (E2S2 — imports): after the env files, all collected
-		// imports would be processed in reverse order (oldest first);
-		// the importing file keeps higher precedence than imported
-		// files. Not implemented in E2S1.
+		// HOOK (E2S2 — imports, WP E2S2): after the env files, all
+		// collected imports are processed oldest file first; the
+		// importing file keeps higher precedence than imported files
+		// (see import.go).
 		if err := processImports(cfg); err != nil {
 			return nil, err
 		}
@@ -97,9 +104,12 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 // Intentionally empty in E2S1: no currentEnv handling exists yet.
 func applyCurrentEnvStep(cfg *Config) error { return nil }
 
-// processImports is the imports extension point (WP E2S2). Intentionally
-// empty in E2S1: no @import handling exists yet.
-func processImports(cfg *Config) error { return nil }
+// processImports resolves the @import root decorators of all loaded
+// files (WP E2S2; implementation in import.go): oldest file first,
+// imported content merged under the importing files' items.
+func processImports(cfg *Config) error {
+	return resolveAllImports(cfg)
+}
 
 // loadFile parses one file via envspec.Parse and merges its items into
 // cfg (later files win per key; within a file later items win).
@@ -124,6 +134,7 @@ func loadFile(cfg *Config, path string) error {
 			Source:     path,
 		})
 	}
+	cfg.recordRootDecorators(path, file.RootDecorators)
 	cfg.recordFile(path)
 	return nil
 }
