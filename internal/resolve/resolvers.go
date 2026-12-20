@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ripmav/golock/internal/envspec"
 )
@@ -86,7 +87,7 @@ func execResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			return "", fmt.Errorf("resolve: exec %q: command exited with code %d", ex.Text, ee.ExitCode())
+			return "", fmt.Errorf("resolve: exec %q: command exited with code %d: %s", ex.Text, ee.ExitCode(), clipStderr(ee.Stderr))
 		}
 		return "", fmt.Errorf("resolve: exec %q: %w", ex.Text, err)
 	}
@@ -101,6 +102,26 @@ func execResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 // No shell semantics beyond quoting — this is the deliberate no-shell
 // boundary (no pipes, globs, redirects or variable expansion inside the
 // command text; those would require a shell, which is forbidden).
+// clipStderr shortens command stderr for error messages: at most ~200
+// bytes, cut at a UTF-8 rune boundary (never mid-rune), with a
+// trailing ellipsis when truncated. Empty input yields an empty string.
+func clipStderr(stderr []byte) string {
+	const maxLen = 200
+	if len(stderr) == 0 {
+		return ""
+	}
+	s := string(stderr)
+	if len(s) <= maxLen {
+		return s
+	}
+	// Cut at maxLen, then walk back to a rune boundary.
+	cut := maxLen
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
 func splitCommand(text string) ([]string, error) {
 	var fields []string
 	var cur strings.Builder

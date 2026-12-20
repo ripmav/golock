@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
@@ -243,6 +244,7 @@ func TestResolveExec(t *testing.T) {
 		{name: "no trailing newline kept", raw: "$(printf 'x')", want: "x"},
 		{name: "concat with exec", raw: "v=$(echo 42)", want: "v=42"},
 		{name: "exit code", raw: "$(false)", wantErr: "exited with code"},
+		{name: "stderr appended on failure", raw: "$(sh -c 'echo oops >&2; exit 7')", wantErr: "code 7: oops"},
 		{name: "unknown command", raw: "$(golock-no-such-cmd)", wantErr: "golock-no-such-cmd"},
 	}
 	for _, tt := range tests {
@@ -264,6 +266,36 @@ func TestResolveExec(t *testing.T) {
 				t.Errorf("got %q, want %q", got["A"], tt.want)
 			}
 		})
+	}
+}
+
+func TestClipStderr(t *testing.T) {
+	if got := clipStderr(nil); got != "" {
+		t.Errorf("nil: got %q", got)
+	}
+	if got := clipStderr([]byte("boom")); got != "boom" {
+		t.Errorf("short: got %q", got)
+	}
+	long := strings.Repeat("a", 500)
+	got := clipStderr([]byte(long))
+	if got != strings.Repeat("a", 200)+"…" {
+		t.Errorf("long: got len %d", len(got))
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("long: missing ellipsis suffix: %q", got)
+	}
+	// Multi-byte runes must not be cut mid-rune: place a 2-byte rune
+	// spanning the 200-byte boundary.
+	spanning := strings.Repeat("a", 199) + "ä" + strings.Repeat("b", 300)
+	got = clipStderr([]byte(spanning))
+	if strings.HasPrefix(got, strings.Repeat("a", 199)+"ä"[0:1]) {
+		t.Errorf("mid-rune truncation: %q", got)
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("invalid UTF-8 after clip: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("missing ellipsis suffix: %q", got)
 	}
 }
 

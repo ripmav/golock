@@ -74,7 +74,7 @@ func WithMaxDepth(n int) Option {
 }
 
 // WithExecTimeout sets the timeout for exec resolvers (DefaultExecTimeout
-// unless set; 0 disables the timeout).
+// unless set; 0 or a negative duration disables the timeout).
 func WithExecTimeout(d time.Duration) Option {
 	return func(e *Engine) { e.execTimeout = d }
 }
