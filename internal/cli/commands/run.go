@@ -75,9 +75,11 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer) error {
 	}
 	res, err := resolve.NewEngine().Resolve(cfg)
 	if err != nil {
-		return err
+		// WP E4S2: resolve errors can quote raw values (§6.2 error
+		// scrubbing); secrets are removed with the *** placeholder.
+		return scrubbedError(cfg, nil, err)
 	}
-	scrubber := errs.NewScrubber(collectSecrets(cfg, res)...)
+	scrubber := errs.NewScrubber(decoratedSecrets(cfg, res)...)
 	// shortcut: context.Background — no timeout/cancellation wiring;
 	// signal forwarding to the child (SIGTERM/INT/...) is a documented
 	// follow-up (docs/tasks/E3S3.md out-of-scope list). Only the exit

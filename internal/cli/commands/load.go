@@ -31,8 +31,11 @@ type LoadArgs struct {
 	// "explicitly set" distinction the --agent conflict check needs).
 	// shortcut: pretty/shell/json-full are deferred follow-ups.
 	Format string `name:"format" placeholder:"FORMAT" help:"Output format: env or json (default: env)."`
-	// Agent redacts sensitive values and implies json output.
-	Agent bool `name:"agent" help:"Redact sensitive (@sensitive) values; implies JSON output."`
+	// Agent redacts sensitive values with the §6.2 mask and implies
+	// json output. WP E4S2: sensitivity follows the E4S1 determination
+	// model — items are sensitive by default unless @public /
+	// @sensitive=false / prefix inference says otherwise.
+	Agent bool `name:"agent" help:"Redact sensitive values (sensitive by default); implies JSON output."`
 	// Env is the --env fallback for @currentEnv selection (E2S3);
 	// a @currentEnv decorator overrides it.
 	Env string `name:"env" placeholder:"ENV" help:"Current environment (fallback for @currentEnv)."`
@@ -84,7 +87,9 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
 	}
 	res, err := resolve.NewEngine().Resolve(cfg)
 	if err != nil {
-		return err
+		// WP E4S2: resolve errors can quote raw values (§6.2 error
+		// scrubbing); secrets are removed with the *** placeholder.
+		return scrubbedError(cfg, nil, err)
 	}
 	if la.Agent {
 		res = redactSecrets(cfg, res)

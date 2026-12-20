@@ -1,5 +1,6 @@
 // Package sensitivity implements the sensitivity determination model
-// (WP E4S1, Funktionsanalyse §6.1).
+// (WP E4S1, Funktionsanalyse §6.1) and the §6.2 redaction mask
+// (WP E4S2, see redact.go).
 //
 // Determination order — first matching rule wins:
 //
