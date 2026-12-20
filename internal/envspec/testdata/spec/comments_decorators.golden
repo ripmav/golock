@@ -1,0 +1,85 @@
+# first
+# second
+
+# third
+ITEM=1
+# @type=string
+# @docs(a)
+# @flag
+BOUND=2
+===DOC===
+# commented-out:
+# OLD=1
+NEW=2
+===DOC===
+# @call(no-paren
+===DOC===
+# @type=string(minLength=3)
+# @sensitive
+STRICT=1
+===DOC===
+# @first @second ignored
+X=1
+===RENDER===
+nodes:
+  commentblock @1:1 [2 comment(s)]
+    plain " first"
+    plain " second"
+  blank @3:1
+  commentblock @4:1 [1 comment(s)]
+    plain " third"
+  item ITEM="1" @5:1
+    pre: plain " third"
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")
+  commentblock @6:1 [3 comment(s)]
+    decorator " @type=string"
+    decorator " @docs(a)"
+    decorator " @flag"
+  item BOUND="2" @9:1
+    pre: decorator " @type=string" | decorator " @docs(a)" | decorator " @flag"
+    decor type value raw="string"
+    decor docs call raw="a"
+    decor flag bare raw=""
+    infer: int
+    typed: text="2" int=2 float=0 bool=false
+    expr: lit("2")
+
+===DOC===
+nodes:
+  commentblock @1:1 [2 comment(s)]
+    plain " commented-out:"
+    plain " OLD=1" commented-item
+  item NEW="2" @3:1
+    pre: plain " commented-out:" | plain " OLD=1" commented-item
+    infer: int
+    typed: text="2" int=2 float=0 bool=false
+    expr: lit("2")
+
+===DOC===
+parse-error: envspec: line 1, column 8: unbalanced '(': decorator call has no closing ')'
+
+===DOC===
+nodes:
+  commentblock @1:1 [2 comment(s)]
+    decorator " @type=string(minLength=3)"
+    decorator " @sensitive"
+  item STRICT="1" @3:1
+    pre: decorator " @type=string(minLength=3)" | decorator " @sensitive"
+    decor type value raw="string(minLength=3)"
+    decor sensitive bare raw=""
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")
+
+===DOC===
+nodes:
+  commentblock @1:1 [1 comment(s)]
+    decorator " @first @second ignored"
+  item X="1" @2:1
+    pre: decorator " @first @second ignored"
+    decor first bare raw=""
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")

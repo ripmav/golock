@@ -1,0 +1,52 @@
+===TYPES===
+string	hello
+string	
+int	42
+int	-7
+int	01
+int	9223372036854775808
+float	1.5
+float	x
+bool	true
+bool	yes
+bool	0
+bool	maybe
+url	https://example.com
+url	example.com
+timestamp	2024-01-02T03:04:05Z
+timestamp	not-a-time
+path	/var/run/app.sock
+integer	42
+number	1.5
+boolean	true
+datetime	2024-01-02T03:04:05Z
+text	hello
+bogus	x
+int	  8080  
+bool	
+===RESULT===
+string "hello" -> text="hello" int=0 float=0 bool=false
+string "" -> text="" int=0 float=0 bool=false
+int "42" -> text="42" int=42 float=0 bool=false
+int "-7" -> text="-7" int=-7 float=0 bool=false
+int "01" -> text="1" int=1 float=0 bool=false
+int "9223372036854775808" -> ERROR envspec: invalid int value "9223372036854775808": strconv.ParseInt: parsing "9223372036854775808": value out of range
+float "1.5" -> text="1.5" int=0 float=1.5 bool=false
+float "x" -> ERROR envspec: invalid float value "x": strconv.ParseFloat: parsing "x": invalid syntax
+bool "true" -> text="true" int=0 float=0 bool=true
+bool "yes" -> text="true" int=0 float=0 bool=true
+bool "0" -> text="false" int=0 float=0 bool=false
+bool "maybe" -> ERROR envspec: invalid bool value "maybe"
+url "https://example.com" -> text="https://example.com" int=0 float=0 bool=false
+url "example.com" -> ERROR envspec: invalid url value "example.com": missing scheme
+timestamp "2024-01-02T03:04:05Z" -> text="2024-01-02T03:04:05Z" int=0 float=0 bool=false time=2024-01-02T03:04:05Z
+timestamp "not-a-time" -> ERROR envspec: invalid timestamp value "not-a-time": parsing time "not-a-time" as "2006-01-02T15:04:05Z07:00": cannot parse "not-a-time" as "2006"
+path "/var/run/app.sock" -> text="/var/run/app.sock" int=0 float=0 bool=false
+integer "42" -> text="42" int=42 float=0 bool=false
+number "1.5" -> text="1.5" int=0 float=1.5 bool=false
+boolean "true" -> text="true" int=0 float=0 bool=true
+datetime "2024-01-02T03:04:05Z" -> text="2024-01-02T03:04:05Z" int=0 float=0 bool=false time=2024-01-02T03:04:05Z
+text "hello" -> text="hello" int=0 float=0 bool=false
+bogus "x" -> ERROR unknown type
+int "  8080  " -> text="8080" int=8080 float=0 bool=false
+bool "" -> text="" int=0 float=0 bool=false

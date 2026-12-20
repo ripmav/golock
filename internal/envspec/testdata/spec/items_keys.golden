@@ -1,0 +1,52 @@
+SIMPLE=value
+export EXPORTED=1
+  INDENTED=2
+_EMPTY_OK=
+===DOC===
+HASHED="a#b" # real comment
+DOLLARED=cost\$5
+===DOC===
+FOO
+===DOC===
+BAD-KEY=1
+===DOC===
+1BAD=x
+===RENDER===
+nodes:
+  item SIMPLE="value" @1:1
+    infer: string
+    typed: text="value" int=0 float=0 bool=false
+    expr: lit("value")
+  item EXPORTED="1" @2:8
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")
+  item INDENTED="2" @3:3
+    infer: int
+    typed: text="2" int=2 float=0 bool=false
+    expr: lit("2")
+  item _EMPTY_OK="" @4:1
+    infer: string
+    typed: text="" int=0 float=0 bool=false
+    expr: lit("")
+
+===DOC===
+nodes:
+  item HASHED="\"a#b\"" @1:1
+    post: plain " real comment" @1:14
+    infer: string
+    typed: text="a#b" int=0 float=0 bool=false
+    expr: lit("\"a#b\"")
+  item DOLLARED="cost\\$5" @2:1
+    infer: string
+    typed: text="cost\\$5" int=0 float=0 bool=false
+    expr: lit("cost$5")
+
+===DOC===
+parse-error: envspec: line 1, column 4: expected '=' after key "FOO"
+
+===DOC===
+parse-error: envspec: line 1, column 4: expected '=' after key "BAD"
+
+===DOC===
+parse-error: envspec: line 1, column 1: expected KEY=value, found "1BAD=x"

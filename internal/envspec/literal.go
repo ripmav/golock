@@ -42,10 +42,13 @@ import (
 //     unterminated single-quoted section) propagate as errors, per
 //     Expand's E1S4 contract.
 //
-// shortcut: single-line only — literals/calls must fit on one line.
-// Multi-line literals (spanning lines, with `#` comments inside) are
-// deferred to E1S5/Follow-up (see docs/tasks/E1S6.md); they do not
-// affect the M2 critical path (function calls).
+// Multi-line literals (WP E1S5): object/array/call values may span
+// multiple lines with `#` comments inside. The line-joining and
+// comment-stripping happen in the document parser (parser.go
+// scanLiteral); by the time a raw value reaches ParseValueExpr it is a
+// single string with LF-joined continuation lines and no comments, which
+// this parser handles directly (bracket scanning and part trimming are
+// newline-agnostic). Single-line literals/calls parse exactly as before.
 func ParseValueExpr(raw string) (Expr, error) {
 	s := strings.TrimSpace(raw)
 	switch {

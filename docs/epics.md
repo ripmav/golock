@@ -46,7 +46,7 @@ zeitlich nicht fixiert.
 | **E1S2** Werte parsen | Wertformen: unquoted/quoted (drei Stile)/mehrzeilig (`"""`, Triple-Backticks), Auto-Coercion (JS-kompatibel: `true`/`false`, Zahlen-Round-Trip, Safe-Integer) — Objekt-/Array-Literale + Funktionsaufrufe siehe E1S6 | Tabellen-Tests pro Regel aus Funktionsanalyse §4.3; `null` wird nicht gecoercet; `'`-Quotes expandieren nicht; Auto-Coercion-Grenzfälle (`.5`, `-0`, `1.50`, `1e5`, `01`) bleiben Strings | in progress ([PR #4](https://github.com/ripmav/golock/pull/4)) |
 | **E1S3** Decorators parsen | `@name`, `@name=value`, `@func(args)`, Wiederholbarkeit (bare Calls akkumulieren), Anbindung an Items (preComments/postComment, Leerzeile/Divider bricht ab), Header-Zuordnung für Root-Decorators | Tests je Dekorator-Form; Namensvalidierung (`[a-zA-Z][a-zA-Z0-9_]*`, sonst Warnung); Mehrfach-`@docs(...)` akkumuliert; gem. Funktionsanalyse §4.2 | in progress ([PR #5](https://github.com/ripmav/golock/pull/5)) |
 | **E1S4** Expansion implementieren | `$VAR`, `${VAR}`, `:-default`/`-default`, `$(cmd)`, `\$`-Escaping → Expression-AST (Ref/Concat/Fallback/Exec); keine Expansion in single-quoted Strings | Tests je Transform aus Funktionsanalyse §4.8; der bekannte Defekt `${FOO:-$BAR}` wird **clean-room korrekt geparst** (Single-Pass-AST statt varlocks 3-Pass — kein Defekt repliziert; siehe WP E1S4 Abweichung 1) | in progress ([PR #6](https://github.com/ripmav/golock/pull/6)) |
-| **E1S5** Spezifikations-Suite | die eigene Format-Spezifikation (Grammatik + Semantik) vollständig abdecken | eigene Spec als Doku (`docs/spec/`); Golden-Test-Suite covering alle Grammatik-/Wert-/Decorator-Regeln (inkl. E1S6) sowie alle in der Funktionsanalyse §4 dokumentierten Edge-Cases (als Verhaltens-Inspiration, **keine** Kompatibilitäts-Anspruch gem. [ADR 0002](./adr/0002-clean-room-formate.md)); Suite grün in CI | open |
+| **E1S5** Spezifikations-Suite | die eigene Format-Spezifikation (Grammatik + Semantik) vollständig abdecken | eigene Spec als Doku (`docs/spec/`); Golden-Test-Suite covering alle Grammatik-/Wert-/Decorator-Regeln (inkl. E1S6) sowie alle in der Funktionsanalyse §4 dokumentierten Edge-Cases (als Verhaltens-Inspiration, **keine** Kompatibilitäts-Anspruch gem. [ADR 0002](./adr/0002-clean-room-formate.md)); Suite grün in CI. *Scope-Notiz: E1S5 = Kern (Spec `docs/spec/env-spec.md` 10 Kapitel + 8 Goldens + mehrzeilige Literale via `scanLiteral`; Bug-Fix-Round: document-killer-Regression single-line `#`, `\#`-Escape, Fehlermeldung); nach E3S6 nachgeholt (im Stapel übersprungen); `Config.Items`-Sorting + E1S2-Backslash-Unescape sind separate Follow-ups.* | in progress ([PR #20](https://github.com/ripmav/golock/pull/20)) |
 | **E1S6** Objekt-/Array-Literale + Funktionsaufrufe parsen | die Wertformen aus §4.3, die über Simple-Values hinausgehen: `{key=value, …}`/`[v1, v2, …]` (nestelbar, Trailing-Comma erlaubt, Fallback auf String bei nicht-parsebaren Literalen) und Funktionsaufrufe (positional + named, gemischt) als AST-Knoten — Auflösung erst in E2 | Tests pro Literal-/Call-Regel aus §4.3 (eintelig); Funktionsaufrufe sind Critical Path für die M2-Resolvers (`exec()`, `varlock()`, `keychain()`); E1S5-Suite deckt diese Regeln mit ab. *Scope-Notiz: mehrzeilige Literale (über Zeilen + `#`-Kommentare) als `shortcut:` vertagt → E1S5/Follow-up* | in progress ([PR #7](https://github.com/ripmav/golock/pull/7)) |
 
 ### Epic E2 — Load-Pipeline
@@ -202,6 +202,18 @@ Datei-Backend; Hybridisierung später mit nativen Helfern (TPM, Secure Enclave, 
 | Story | I want | Acceptance | Status |
 |---|---|---|---|
 | **E14S1** Hybrid-Backends (native Helfer) | varlocks Rust-/Swift-Helfer-Binaries (Linux/Windows TPM, macOS Secure Enclave) als Auto-Detect-Encryption-Backends **auf** dem Datei-Backend integrieren | Envelope trägt Backend-Kennung (kein Formatbruch durch Hybridisierung, s. [ADR 0005](./adr/0005-encryption-backend.md)); Daemon-Client in Tests gemockt; Backend-Auto-Detect mit Datei-Fallback; Biometrie-Flows dokumentiert | open |
+
+### Epic E15 — Internationalisierte Domains (IDNA, Backlog)
+**Why:** Aus [PR #12](https://github.com/ripmav/golock/pull/12) (CR3, 2026-12-20):
+`golang.org/x/net/idna` wurde für den `domain`-Typ bewusst nicht adoptiert — die M1-Spec
+verlangt keine internationalisierten Domains, es wäre eine weitere Third-Party-Dependency
+(T1, [ADR 0004](./adr/0004-cli-framework-kong.md)) und `ToASCII` normalisiert/rewritet
+Werte statt nur zu validieren. Falls internationalisierte Domains tatsächlich gewünscht
+werden, hinter explizitem Opt-in hier nachziehen.
+
+| Story | I want | Acceptance | Status |
+|---|---|---|---|
+| **E15S1** IDNA-Unterstützung für den `domain`-Typ | internationalisierte Domains (Unicode → Punycode) im `domain`-Typ, hinter explizitem Opt-in (Default bleibt ASCII, Wert wird roh durchgereicht) | `golang.org/x/net/idna` per ADR als T1-Ausnahme begründet; IDNA-Profil-Entscheidung (IDNA2003 vs. 2008) in der Spec festgehalten; Opt-in-Flag; Tests für Opt-in + Default | open |
 
 ---
 

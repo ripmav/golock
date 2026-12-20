@@ -272,6 +272,57 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 		postHas = postComment != ""
 		p.pos = endLine // the main loop's p.pos++ advances past the closing line
 
+	case opensMultiLineLiteral(vtrim):
+		// Multi-line literals (WP E1S5): a `{`/`[`/call value whose opener
+		// does not close on the opening line consumes following lines until
+		// the bracket nest closes. `#` comments outside quotes are stripped
+		// (to end of line); continuation lines join with LF. A value that
+		// closes on the opening line keeps the single-line path unchanged
+		// (raw capture, splitPostComment). An opener that never closes is a
+		// *ParseError at the opener (like unterminated triple quotes).
+		openIdx := keyStart + valueStart + lead // line index/col of the opener
+		value, endLine, endRel, closedFirst, ok := p.scanLiteral(lineIdx, openIdx)
+		switch {
+		case !ok:
+			// Document-killer guard (E1S5 bug-fix round): when a `#`
+			// comment was stripped on the opening line but the literal
+			// never closes, fall back to the unchanged pre-E1S5 single-
+			// line path (raw capture + post-comment split) instead of
+			// failing the whole document: `A=fn(a#b)`, `COLORS=[#fff,#000]`
+			// and `A=fetch(https://x/p#anchor)` parse as single-line items
+			// with a post comment, exactly as before E1S5.
+			if _, com, _ := splitPostComment(vraw); com != "" {
+				valueRaw, postComment, postCol = splitPostComment(vraw)
+				postLine, postHas = lineIdx, postComment != ""
+				postCol += keyStart + valueStart
+			} else if endLine > lineIdx {
+				return nil, p.errf(lineIdx, openIdx, "unterminated multi-line value")
+			} else {
+				// Never left the opening line (e.g. an unterminated quote
+				// inside the literal): do not claim "multi-line".
+				return nil, p.errf(lineIdx, openIdx, "unterminated value")
+			}
+		case closedFirst:
+			// Single-line literal: unchanged behavior (regression-safe).
+			valueRaw, postComment, postCol = splitPostComment(vraw)
+			postLine, postHas = lineIdx, postComment != ""
+			postCol += keyStart + valueStart
+		default:
+			valueRaw = value
+			// After the closing bracket only whitespace or a `#` comment is
+			// allowed (same rule as triple-quote closings).
+			after := p.lines[endLine].text[endRel:]
+			afterVal, afterCom, afterCol := splitPostComment(after)
+			if afterVal != "" {
+				afterLead := len(after) - len(strings.TrimLeft(after, " \t"))
+				return nil, p.errf(endLine, endRel+afterLead, "unexpected content after closing bracket")
+			}
+			postComment, postCol = afterCom, endRel+afterCol
+			postLine = endLine
+			postHas = postComment != ""
+			p.pos = endLine // the main loop's p.pos++ advances past the closing line
+		}
+
 	default:
 		valueRaw, postComment, postCol = splitPostComment(vraw)
 		postLine, postHas = lineIdx, postComment != ""
@@ -301,6 +352,105 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 
 // isQuoteByte reports whether c opens a quoted value (`'`, `"`, backtick).
 func isQuoteByte(c byte) bool { return c == '\'' || c == '"' || c == '`' }
+
+// opensMultiLineLiteral reports whether vtrim starts a `{`/`[`/call
+// literal — the value forms that may span multiple lines (WP E1S5):
+// `{`, `[`, or an identifier immediately followed by `(` (splitCallName
+// semantics, no space before the `(`).
+func opensMultiLineLiteral(vtrim string) bool {
+	if vtrim == "" {
+		return false
+	}
+	if vtrim[0] == '{' || vtrim[0] == '[' {
+		return true
+	}
+	_, _, ok := splitCallName(vtrim)
+	return ok
+}
+
+// scanLiteral scans the bracket/call literal that opens at line lineIdx,
+// absolute column openIdx (the opener itself; for calls this is the start
+// of the function name). It returns the raw value text from the opener
+// through the matching closing bracket, with `#` comments outside quotes
+// stripped (to end of line) and continuation lines joined with LF.
+//
+// Scanning rules mirror findBracketClose/splitTopLevel (literal.go): `{`,
+// `[` and `(` nest together; `'`, `"` and backtick quotes are skipped
+// whole (`\X` escapes the next byte); a quote left open at a line end
+// continues on the next line. `#` outside quotes at nesting depth > 0
+// starts a comment to end of line and is NOT part of the value.
+//
+// closedFirst reports that the literal closes on the opening line — the
+// caller then applies the unchanged single-line path. ok is false when
+// the opener never closes (unterminated); endLine/endRel locate the
+// closing bracket (index just behind it on that line). When ok is false,
+// endLine is the last document line scanned, so the caller can tell a
+// line-local unclosed value from one that spanned lines.
+func (p *parser) scanLiteral(lineIdx, openIdx int) (value string, endLine, endRel int, closedFirst, ok bool) {
+	var b strings.Builder
+	depth := 0
+	var quote byte
+	for li := lineIdx; li < len(p.lines); li++ {
+		text := p.lines[li].text
+		i := 0
+		if li == lineIdx {
+			i = openIdx
+		}
+		var frag strings.Builder
+		comment := false
+		for ; i < len(text); i++ {
+			c := text[i]
+			switch {
+			case quote != 0:
+				frag.WriteByte(c)
+				if c == '\\' && i+1 < len(text) {
+					i++
+					frag.WriteByte(text[i])
+				} else if c == quote {
+					quote = 0
+				}
+			case c == '\\' && i+1 < len(text):
+				// Escaped byte: literal content, cannot open/close/comment.
+				frag.WriteByte(c)
+				frag.WriteByte(text[i+1])
+				i++
+			case c == '#' && depth > 0:
+				// `#` comment: skip to end of line (E1S5); not part of the
+				// value. A lone `\` at line end falls through to default.
+				comment = true
+				i = len(text)
+			case c == '\'' || c == '"' || c == '`':
+				quote = c
+				frag.WriteByte(c)
+			case c == '{' || c == '[' || c == '(':
+				depth++
+				frag.WriteByte(c)
+			case c == '}' || c == ']' || c == ')':
+				depth--
+				frag.WriteByte(c)
+				if depth == 0 {
+					return b.String() + frag.String(), li, i + 1, li == lineIdx, true
+				}
+			default:
+				frag.WriteByte(c)
+			}
+		}
+		fragStr := frag.String()
+		if comment {
+			// Whitespace between the content and the stripped comment is
+			// comment separator, not value content.
+			fragStr = strings.TrimRight(fragStr, " \t")
+		}
+		// The fragment did not close the literal: join the next line with
+		// LF. (If the document ends here, the value is unterminated and
+		// the accumulated text is discarded by the caller.)
+		b.WriteString(fragStr)
+		b.WriteByte('\n')
+	}
+	// Unterminated: report the last document line scanned so the caller
+	// can distinguish line-local from multi-line unterminated values.
+	return "", len(p.lines) - 1, 0, false, false // unterminated
+}
 
 // quotedTerminated reports whether s (which starts with an opening quote)
 // has its matching closing quote on the same line. `\<char>` escapes the
@@ -381,7 +531,9 @@ func isKeyChar(c byte) bool { return isKeyStart(c) || (c >= '0' && c <= '9') }
 // splitPostComment splits a raw value from a trailing `# comment`. The `#`
 // only counts when outside quoted regions; the returned value has no
 // trailing whitespace. postCol is the 0-based column of the `#` within the
-// scanned text.
+// scanned text. A `\X` outside quotes escapes the next byte (spec §5:
+// `\#` does not start a comment, the backslash stays in the value),
+// mirroring scanLiteral — comment detection is line-break independent.
 func splitPostComment(s string) (value, comment string, commentCol int) {
 	var quote byte
 	for i := 0; i < len(s); i++ {
@@ -398,6 +550,10 @@ func splitPostComment(s string) (value, comment string, commentCol int) {
 			if c == quote {
 				quote = 0
 			}
+		case c == '\\' && i+1 < len(s):
+			// Escaped byte outside quotes: cannot open a quote region or
+			// a comment (spec §5 `\#`); the backslash stays in the value.
+			i++
 		case c == '\'' || c == '"' || c == '`':
 			quote = c
 		case c == '#':
