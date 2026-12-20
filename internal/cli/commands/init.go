@@ -78,14 +78,14 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 	}
 	sort.Strings(found)
 	for _, name := range found {
-		fmt.Fprintf(stdout, "found %s\n", name)
+		_, _ = fmt.Fprintf(stdout, "found %s\n", name)
 	}
 
 	// Never overwrite: an existing .env.schema is left untouched.
 	// Warning + exit 0 (docs/tasks/E3S6.log.md): init must stay
 	// re-runnable; an existing schema is a normal state, not a failure.
 	if slices.Contains(found, initSchemaFile) {
-		fmt.Fprintf(stderr, "warning: %s already exists; leaving it untouched\n", initSchemaFile)
+		_, _ = fmt.Fprintf(stderr, "warning: %s already exists; leaving it untouched\n", initSchemaFile)
 		return nil
 	}
 
@@ -98,9 +98,9 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		}
 	}
 	if source == "" {
-		fmt.Fprintln(stdout, "no .env.example or .env.sample found; nothing to generate")
+		_, _ = fmt.Fprintln(stdout, "no .env.example or .env.sample found; nothing to generate")
 		if !ia.Agent {
-			fmt.Fprintln(stdout, "next: create .env.example with your keys, then run init again")
+			_, _ = fmt.Fprintln(stdout, "next: create .env.example with your keys, then run init again")
 		}
 		return nil
 	}
@@ -134,9 +134,9 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		return fmt.Errorf("init: close %s: %w", initSchemaFile, err)
 	}
 	n := strings.Count(content, "\n# @type=")
-	fmt.Fprintf(stdout, "created %s from %s (%d keys)\n", initSchemaFile, source, n)
+	_, _ = fmt.Fprintf(stdout, "created %s from %s (%d keys)\n", initSchemaFile, source, n)
 	if !ia.Agent {
-		fmt.Fprintf(stdout, "next: review %s and add real values to .env\n", initSchemaFile)
+		_, _ = fmt.Fprintf(stdout, "next: review %s and add real values to .env\n", initSchemaFile)
 	}
 	return nil
 }
