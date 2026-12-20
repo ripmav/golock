@@ -19,5 +19,7 @@ func main() {
 	// WP E3S2: the load command (lazy registration via the E3S1
 	// registry). E3S3-E3S6 register run/printenv/explain/init here.
 	registry.Register(commands.NewLoadCommand(os.Stdout, os.Stderr))
+	// WP E3S3: the run command (child process with injected variables).
+	registry.Register(commands.NewRunCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }

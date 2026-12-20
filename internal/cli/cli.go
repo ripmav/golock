@@ -12,6 +12,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -69,6 +70,21 @@ func (r *Registry) Register(cmd *Command) {
 
 // Commands returns the registered commands in registration order.
 func (r *Registry) Commands() []*Command { return r.commands }
+
+// ExitError lets a command request a specific process exit code
+// (WP E3S3: run propagates the child process exit code, including the
+// 128+N convention for signal kills). App.Run returns the code without
+// printing an error message: a non-zero child exit is a result, not a
+// golock failure.
+type ExitError struct {
+	// Code is the desired process exit code.
+	Code int
+}
+
+// Error implements the error interface.
+func (e *ExitError) Error() string {
+	return fmt.Sprintf("exit status %d", e.Code)
+}
 
 // App is a built golock CLI bound to a command registry.
 type App struct {
@@ -138,6 +154,11 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 		return 1
 	}
 	if err := safeRun(cmd); err != nil {
+		if exitErr, ok := errors.AsType[*ExitError](err); ok {
+			// Command-requested exit code (WP E3S3 run): a
+			// non-zero child exit is a result, reported silently.
+			return exitErr.Code
+		}
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
 		return 1
 	}
