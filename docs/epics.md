@@ -203,6 +203,18 @@ Datei-Backend; Hybridisierung später mit nativen Helfern (TPM, Secure Enclave, 
 |---|---|---|---|
 | **E14S1** Hybrid-Backends (native Helfer) | varlocks Rust-/Swift-Helfer-Binaries (Linux/Windows TPM, macOS Secure Enclave) als Auto-Detect-Encryption-Backends **auf** dem Datei-Backend integrieren | Envelope trägt Backend-Kennung (kein Formatbruch durch Hybridisierung, s. [ADR 0005](./adr/0005-encryption-backend.md)); Daemon-Client in Tests gemockt; Backend-Auto-Detect mit Datei-Fallback; Biometrie-Flows dokumentiert | open |
 
+### Epic E15 — Internationalisierte Domains (IDNA, Backlog)
+**Why:** Aus [PR #12](https://github.com/ripmav/golock/pull/12) (CR3, 2026-12-20):
+`golang.org/x/net/idna` wurde für den `domain`-Typ bewusst nicht adoptiert — die M1-Spec
+verlangt keine internationalisierten Domains, es wäre eine weitere Third-Party-Dependency
+(T1, [ADR 0004](./adr/0004-cli-framework-kong.md)) und `ToASCII` normalisiert/rewritet
+Werte statt nur zu validieren. Falls internationalisierte Domains tatsächlich gewünscht
+werden, hinter explizitem Opt-in hier nachziehen.
+
+| Story | I want | Acceptance | Status |
+|---|---|---|---|
+| **E15S1** IDNA-Unterstützung für den `domain`-Typ | internationalisierte Domains (Unicode → Punycode) im `domain`-Typ, hinter explizitem Opt-in (Default bleibt ASCII, Wert wird roh durchgereicht) | `golang.org/x/net/idna` per ADR als T1-Ausnahme begründet; IDNA-Profil-Entscheidung (IDNA2003 vs. 2008) in der Spec festgehalten; Opt-in-Flag; Tests für Opt-in + Default | open |
+
 ---
 
 ## Cross-cutting
