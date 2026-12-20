@@ -24,5 +24,7 @@ func main() {
 	// WP E3S4: the printenv and explain diagnostic commands.
 	registry.Register(commands.NewPrintenvCommand(os.Stdout, os.Stderr))
 	registry.Register(commands.NewExplainCommand(os.Stdout, os.Stderr))
+	// WP E3S6: the init command (onboarding + .env.schema generation).
+	registry.Register(commands.NewInitCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
