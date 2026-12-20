@@ -1,0 +1,5 @@
+# golangci-lint v2 — minimale Repo-Config für reproduzierbare Gates.
+# Ohne linters-Block gelten die v2-Defaults (errcheck, govet, ineffassign,
+# staticcheck, unused). Bewusst schlank halten (T1: wenig Oberfläche);
+# Erweiterungen nur mit Begründung im PR.
+version: "2"

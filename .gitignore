@@ -1,0 +1,15 @@
+# Binaries
+/golock
+/dist/
+*.test
+*.out
+
+# Test-Artefakte
+coverage.*
+*.coverprofile
+
+# Lokale Env-Dateien (go-guidelines: .env nur lokal; Schema/Beispiele werden committet)
+.env
+.env.local
+.env.*.local
+!.env.example
