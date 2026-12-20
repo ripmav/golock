@@ -1,0 +1,130 @@
+SQ='raw $X \n stays'
+DQ="esc \" \$ \n end"
+BT=`back $X`
+PLAIN=plain text here
+EMPTY=
+WS="  spaced  "
+===DOC===
+TRI="""
+line one
+line two
+"""
+===DOC===
+T=true
+F=false
+I=42
+NEG=-7
+F1=1.5
+STRNUM=01
+EXP=1e5
+DOT=.5
+NEGZERO=-0
+NULLISH=null
+BIG=9007199254740991
+TOOBIG=9007199254740992
+QUOTEDNUM="42"
+===DOC===
+BAD="unterminated
+===DOC===
+BAD="""
+open
+===DOC===
+BAD="""x""" y
+
+===RENDER===
+nodes:
+  item SQ="'raw $X \\n stays'" @1:1
+    infer: string
+    typed: text="raw $X \\n stays" int=0 float=0 bool=false
+    expr: lit("raw $X \\n stays")
+  item DQ="\"esc \\\" \\$ \\n end\"" @2:1
+    infer: string
+    typed: text="esc \" $ \n end" int=0 float=0 bool=false
+    expr: lit("\"esc \\\" $ \\n end\"")
+  item BT="`back $X`" @3:1
+    infer: string
+    typed: text="back $X" int=0 float=0 bool=false
+    expr: concat(lit("`back "), ref(X), lit("`"))
+  item PLAIN="plain text here" @4:1
+    infer: string
+    typed: text="plain text here" int=0 float=0 bool=false
+    expr: lit("plain text here")
+  item EMPTY="" @5:1
+    infer: string
+    typed: text="" int=0 float=0 bool=false
+    expr: lit("")
+  item WS="\"  spaced  \"" @6:1
+    infer: string
+    typed: text="  spaced  " int=0 float=0 bool=false
+    expr: lit("\"  spaced  \"")
+
+===DOC===
+nodes:
+  item TRI="\"\"\"\nline one\nline two\n\"\"\"" @1:1
+    infer: string
+    typed: text="\nline one\nline two\n" int=0 float=0 bool=false
+    expr: lit("\"\"\"\nline one\nline two\n\"\"\"")
+
+===DOC===
+nodes:
+  item T="true" @1:1
+    infer: bool
+    typed: text="true" int=0 float=0 bool=true
+    expr: lit("true")
+  item F="false" @2:1
+    infer: bool
+    typed: text="false" int=0 float=0 bool=false
+    expr: lit("false")
+  item I="42" @3:1
+    infer: int
+    typed: text="42" int=42 float=0 bool=false
+    expr: lit("42")
+  item NEG="-7" @4:1
+    infer: int
+    typed: text="-7" int=-7 float=0 bool=false
+    expr: lit("-7")
+  item F1="1.5" @5:1
+    infer: float
+    typed: text="1.5" int=0 float=1.5 bool=false
+    expr: lit("1.5")
+  item STRNUM="01" @6:1
+    infer: string
+    typed: text="01" int=0 float=0 bool=false
+    expr: lit("01")
+  item EXP="1e5" @7:1
+    infer: string
+    typed: text="1e5" int=0 float=0 bool=false
+    expr: lit("1e5")
+  item DOT=".5" @8:1
+    infer: string
+    typed: text=".5" int=0 float=0 bool=false
+    expr: lit(".5")
+  item NEGZERO="-0" @9:1
+    infer: string
+    typed: text="-0" int=0 float=0 bool=false
+    expr: lit("-0")
+  item NULLISH="null" @10:1
+    infer: string
+    typed: text="null" int=0 float=0 bool=false
+    expr: lit("null")
+  item BIG="9007199254740991" @11:1
+    infer: int
+    typed: text="9007199254740991" int=9007199254740991 float=0 bool=false
+    expr: lit("9007199254740991")
+  item TOOBIG="9007199254740992" @12:1
+    infer: string
+    typed: text="9007199254740992" int=0 float=0 bool=false
+    expr: lit("9007199254740992")
+  item QUOTEDNUM="\"42\"" @13:1
+    infer: string
+    typed: text="42" int=0 float=0 bool=false
+    expr: lit("\"42\"")
+
+===DOC===
+parse-error: envspec: line 1, column 5: unterminated quoted value
+
+===DOC===
+parse-error: envspec: line 1, column 5: unterminated triple-quoted value
+
+===DOC===
+parse-error: envspec: line 1, column 13: unexpected content after closing """

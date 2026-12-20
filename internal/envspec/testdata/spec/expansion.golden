@@ -1,0 +1,76 @@
+REF=$FOO
+BRACED=${FOO}
+DOTTED=${a.b.c}
+FALLBACK=${FOO:-def}
+FALLBACK2=${FOO-def}
+NESTED=${FOO:-$BAR}
+EMPTYDEF=${FOO:-}
+CMD=$(git rev-parse HEAD)
+ESCAPED=\$literal
+MIXED=pre${FOO}post
+QUOTED='no $EXPANSION here'
+LONE=$
+===DOC===
+BAD='unterminated
+===DOC===
+BAD=$(unclosed
+===RENDER===
+nodes:
+  item REF="$FOO" @1:1
+    infer: string
+    typed: text="$FOO" int=0 float=0 bool=false
+    expr: ref(FOO)
+  item BRACED="${FOO}" @2:1
+    infer: string
+    typed: text="${FOO}" int=0 float=0 bool=false
+    expr: ref(FOO)
+  item DOTTED="${a.b.c}" @3:1
+    infer: string
+    typed: text="${a.b.c}" int=0 float=0 bool=false
+    expr: ref(a.b.c)
+  item FALLBACK="${FOO:-def}" @4:1
+    infer: string
+    typed: text="${FOO:-def}" int=0 float=0 bool=false
+    expr: fallback(ref(FOO), lit("def"))
+  item FALLBACK2="${FOO-def}" @5:1
+    infer: string
+    typed: text="${FOO-def}" int=0 float=0 bool=false
+    expr: fallback(ref(FOO), lit("def"))
+  item NESTED="${FOO:-$BAR}" @6:1
+    infer: string
+    typed: text="${FOO:-$BAR}" int=0 float=0 bool=false
+    expr: fallback(ref(FOO), ref(BAR))
+  item EMPTYDEF="${FOO:-}" @7:1
+    infer: string
+    typed: text="${FOO:-}" int=0 float=0 bool=false
+    expr: fallback(ref(FOO), lit(""))
+  item CMD="$(git rev-parse HEAD)" @8:1
+    infer: string
+    typed: text="$(git rev-parse HEAD)" int=0 float=0 bool=false
+    expr: exec("git rev-parse HEAD")
+  item ESCAPED="\\$literal" @9:1
+    infer: string
+    typed: text="\\$literal" int=0 float=0 bool=false
+    expr: lit("$literal")
+  item MIXED="pre${FOO}post" @10:1
+    infer: string
+    typed: text="pre${FOO}post" int=0 float=0 bool=false
+    expr: concat(lit("pre"), ref(FOO), lit("post"))
+  item QUOTED="'no $EXPANSION here'" @11:1
+    infer: string
+    typed: text="no $EXPANSION here" int=0 float=0 bool=false
+    expr: lit("no $EXPANSION here")
+  item LONE="$" @12:1
+    infer: string
+    typed: text="$" int=0 float=0 bool=false
+    expr: lit("$")
+
+===DOC===
+parse-error: envspec: line 1, column 5: unterminated quoted value
+
+===DOC===
+nodes:
+  item BAD="$(unclosed" @1:1
+    infer: string
+    typed: text="$(unclosed" int=0 float=0 bool=false
+    expr: ERROR envspec: unbalanced $(…) expression in "$(unclosed"

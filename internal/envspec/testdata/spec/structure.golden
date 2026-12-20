@@ -1,0 +1,47 @@
+# header one
+# @sensitive
+
+# === divider ===
+# description of FOO
+FOO=bar # post comment
+
+AFTER=blank-line-breaks-binding
+===DOC===
+   # indented comment
+  # @docs(two, three)
+  # OLD_KEY=old
+  export INDENTED=1
+===RENDER===
+root-decorator sensitive bare raw="" @2:3
+nodes:
+  commentblock @1:1 [2 comment(s)]
+    plain " header one"
+    decorator " @sensitive"
+  blank @3:1
+  divider " === divider ===" @4:1
+  commentblock @5:1 [1 comment(s)]
+    plain " description of FOO"
+  item FOO="bar" @6:1
+    pre: plain " description of FOO"
+    post: plain " post comment" @6:9
+    infer: string
+    typed: text="bar" int=0 float=0 bool=false
+    expr: lit("bar")
+  blank @7:1
+  item AFTER="blank-line-breaks-binding" @8:1
+    infer: string
+    typed: text="blank-line-breaks-binding" int=0 float=0 bool=false
+    expr: lit("blank-line-breaks-binding")
+
+===DOC===
+nodes:
+  commentblock @1:1 [3 comment(s)]
+    plain " indented comment"
+    decorator " @docs(two, three)"
+    plain " OLD_KEY=old" commented-item
+  item INDENTED="1" @4:10
+    pre: plain " indented comment" | decorator " @docs(two, three)" | plain " OLD_KEY=old" commented-item
+    decor docs call raw="two, three"
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")

@@ -1,0 +1,83 @@
+DB={
+  host=localhost, # comment
+  port=5432
+} # done
+NEXT=1
+===DOC===
+LIST=[
+  1,
+  2,
+]
+CFG=render(
+  name=app,
+  debug=false,
+)
+===DOC===
+NEST={
+  # leading comment
+  inner=[
+    fn(1,
+       2) # trailing
+  ],
+  q='a#b'
+}
+===DOC===
+A={a=1} tail
+B=2
+===DOC===
+BAD={
+x=1
+===DOC===
+BAD={a=1
+} x
+===DOC===
+BAD=fn(1,
+===RENDER===
+nodes:
+  item DB="{\n  host=localhost,\n  port=5432\n}" @1:1
+    post: plain " done" @4:3
+    infer: string
+    typed: text="{\n  host=localhost,\n  port=5432\n}" int=0 float=0 bool=false
+    expr: {host=lit("localhost"), port=lit("5432")}
+  item NEXT="1" @5:1
+    infer: int
+    typed: text="1" int=1 float=0 bool=false
+    expr: lit("1")
+
+===DOC===
+nodes:
+  item LIST="[\n  1,\n  2,\n]" @1:1
+    infer: string
+    typed: text="[\n  1,\n  2,\n]" int=0 float=0 bool=false
+    expr: [lit("1"), lit("2")]
+  item CFG="render(\n  name=app,\n  debug=false,\n)" @5:1
+    infer: string
+    typed: text="render(\n  name=app,\n  debug=false,\n)" int=0 float=0 bool=false
+    expr: render({name=lit("app")}, {debug=lit("false")})
+
+===DOC===
+nodes:
+  item NEST="{\n\n  inner=[\n    fn(1,\n       2)\n  ],\n  q='a#b'\n}" @1:1
+    infer: string
+    typed: text="{\n\n  inner=[\n    fn(1,\n       2)\n  ],\n  q='a#b'\n}" int=0 float=0 bool=false
+    expr: {inner=[fn(lit("1"), lit("2"))], q=lit("a#b")}
+
+===DOC===
+nodes:
+  item A="{a=1} tail" @1:1
+    infer: string
+    typed: text="{a=1} tail" int=0 float=0 bool=false
+    expr: lit("{a=1} tail")
+  item B="2" @2:1
+    infer: int
+    typed: text="2" int=2 float=0 bool=false
+    expr: lit("2")
+
+===DOC===
+parse-error: envspec: line 1, column 5: unterminated multi-line value
+
+===DOC===
+parse-error: envspec: line 2, column 3: unexpected content after closing bracket
+
+===DOC===
+parse-error: envspec: line 1, column 5: unterminated multi-line value

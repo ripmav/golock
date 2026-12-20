@@ -1,0 +1,83 @@
+OBJ={a=1, b=2}
+OBJEMPTY={}
+OBJTRAIL={a=1,}
+ARR=[1, 2, 3]
+ARREMPTY=[]
+NESTED={a=[1, {b=fn(c)}]}
+CALL=fn()
+CALLNAMED=fn(x=1, y=2)
+CALLMIXED=fn(1, name=x)
+===DOC===
+ARRBAD=[1,2}
+===DOC===
+OBJBAD={a=1]
+===DOC===
+CALLBAD=fn(foo bar)
+===DOC===
+CALLBAD2=fn(a b=1)
+===RENDER===
+nodes:
+  item OBJ="{a=1, b=2}" @1:1
+    infer: string
+    typed: text="{a=1, b=2}" int=0 float=0 bool=false
+    expr: {a=lit("1"), b=lit("2")}
+  item OBJEMPTY="{}" @2:1
+    infer: string
+    typed: text="{}" int=0 float=0 bool=false
+    expr: {}
+  item OBJTRAIL="{a=1,}" @3:1
+    infer: string
+    typed: text="{a=1,}" int=0 float=0 bool=false
+    expr: {a=lit("1")}
+  item ARR="[1, 2, 3]" @4:1
+    infer: string
+    typed: text="[1, 2, 3]" int=0 float=0 bool=false
+    expr: [lit("1"), lit("2"), lit("3")]
+  item ARREMPTY="[]" @5:1
+    infer: string
+    typed: text="[]" int=0 float=0 bool=false
+    expr: []
+  item NESTED="{a=[1, {b=fn(c)}]}" @6:1
+    infer: string
+    typed: text="{a=[1, {b=fn(c)}]}" int=0 float=0 bool=false
+    expr: {a=[lit("1"), {b=fn(lit("c"))}]}
+  item CALL="fn()" @7:1
+    infer: string
+    typed: text="fn()" int=0 float=0 bool=false
+    expr: fn()
+  item CALLNAMED="fn(x=1, y=2)" @8:1
+    infer: string
+    typed: text="fn(x=1, y=2)" int=0 float=0 bool=false
+    expr: fn({x=lit("1")}, {y=lit("2")})
+  item CALLMIXED="fn(1, name=x)" @9:1
+    infer: string
+    typed: text="fn(1, name=x)" int=0 float=0 bool=false
+    expr: fn(lit("1"), {name=lit("x")})
+
+===DOC===
+nodes:
+  item ARRBAD="[1,2}" @1:1
+    infer: string
+    typed: text="[1,2}" int=0 float=0 bool=false
+    expr: lit("[1,2}")
+
+===DOC===
+nodes:
+  item OBJBAD="{a=1]" @1:1
+    infer: string
+    typed: text="{a=1]" int=0 float=0 bool=false
+    expr: lit("{a=1]")
+
+===DOC===
+nodes:
+  item CALLBAD="fn(foo bar)" @1:1
+    infer: string
+    typed: text="fn(foo bar)" int=0 float=0 bool=false
+    expr: ERROR envspec: argument "foo bar" contains unquoted whitespace in call "fn(foo bar)"
+
+===DOC===
+nodes:
+  item CALLBAD2="fn(a b=1)" @1:1
+    infer: string
+    typed: text="fn(a b=1)" int=0 float=0 bool=false
+    expr: ERROR envspec: argument "a b=1" contains unquoted whitespace in call "fn(a b=1)"
