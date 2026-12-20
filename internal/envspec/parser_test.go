@@ -360,3 +360,153 @@ func equalComment(got, want *envspec.Comment) bool {
 		got.Raw == want.Raw && got.Position == want.Position &&
 		got.CommentedItem == want.CommentedItem
 }
+
+func TestParseMultilineGolden(t *testing.T) {
+	// Golden test for the triple-quote forms (WP E1S2): both `"""…"""`
+	// and ``` ```…``` ``` multi-line, a single-line triple with a
+	// post comment, and a regular item afterwards.
+	src := "A=\"\"\"\nfirst\nsecond\"\"\"\n" +
+		"B=```\ncode\n```\n" +
+		"C=\"\"\"single-line\"\"\" # post\n" +
+		"D=tail\n"
+
+	want := &envspec.File{Nodes: []envspec.Node{
+		&envspec.ConfigItem{Key: "A", Value: "\"\"\"\nfirst\nsecond\"\"\"",
+			Position: envspec.Position{Line: 1, Column: 1, Offset: 0}},
+		&envspec.ConfigItem{Key: "B", Value: "```\ncode\n```",
+			Position: envspec.Position{Line: 4, Column: 1, Offset: 22}},
+		&envspec.ConfigItem{Key: "C", Value: "\"\"\"single-line\"\"\"",
+			PostComment: &envspec.Comment{Raw: " post", Position: envspec.Position{Line: 7, Column: 21, Offset: 57}},
+			Position:    envspec.Position{Line: 7, Column: 1, Offset: 37}},
+		&envspec.ConfigItem{Key: "D", Value: "tail",
+			Position: envspec.Position{Line: 8, Column: 1, Offset: 64}},
+	}}
+
+	got, err := envspec.Parse(src)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !equalFiles(got, want) {
+		t.Errorf("golden mismatch:\ngot  %#v\nwant %#v", got, want)
+	}
+}
+
+func TestParseMultiline(t *testing.T) {
+	tests := []struct {
+		name  string
+		src   string
+		check func(t *testing.T, f *envspec.File)
+	}{
+		{
+			name: "hash in triple content is content",
+			src:  "A=\"\"\"\n# not a comment\n\"\"\"\nB=1\n",
+			check: func(t *testing.T, f *envspec.File) {
+				if len(f.Nodes) != 2 {
+					t.Fatalf("nodes = %d, want 2", len(f.Nodes))
+				}
+				a := f.Nodes[0].(*envspec.ConfigItem)
+				if a.Value != "\"\"\"\n# not a comment\n\"\"\"" {
+					t.Errorf("A value = %q", a.Value)
+				}
+				if a.PostComment != nil {
+					t.Errorf("A post comment = %#v, want nil", a.PostComment)
+				}
+				b := f.Nodes[1].(*envspec.ConfigItem)
+				if b.Key != "B" || b.Value != "1" {
+					t.Errorf("B = %#v", b)
+				}
+			},
+		},
+		{
+			name: "blank line inside triple is content",
+			src:  "A=\"\"\"\n\n\"\"\"\n",
+			check: func(t *testing.T, f *envspec.File) {
+				if len(f.Nodes) != 1 {
+					t.Fatalf("nodes = %d, want 1", len(f.Nodes))
+				}
+				a := f.Nodes[0].(*envspec.ConfigItem)
+				if a.Value != "\"\"\"\n\n\"\"\"" {
+					t.Errorf("A value = %q", a.Value)
+				}
+			},
+		},
+		{
+			// First-occurrence rule: the closing triple may sit anywhere
+			// in a line; everything before it (indentation included) is
+			// content.
+			name: "indented triple closer keeps indentation as content",
+			src:  "A=\"\"\"\nx\n  \"\"\"\n",
+			check: func(t *testing.T, f *envspec.File) {
+				a := f.Nodes[0].(*envspec.ConfigItem)
+				if a.Value != "\"\"\"\nx\n  \"\"\"" {
+					t.Errorf("A value = %q", a.Value)
+				}
+			},
+		},
+		{
+			name: "triple content CRLF normalized to LF",
+			src:  "A=\"\"\"\nx\r\ny\"\"\"\n",
+			check: func(t *testing.T, f *envspec.File) {
+				a := f.Nodes[0].(*envspec.ConfigItem)
+				if a.Value != "\"\"\"\nx\ny\"\"\"" {
+					t.Errorf("A value = %q", a.Value)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := envspec.Parse(tt.src)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			tt.check(t, f)
+		})
+	}
+}
+
+func TestParseQuoteAndMultilineErrors(t *testing.T) {
+	tests := []struct {
+		name         string
+		src          string
+		wantLine     int
+		wantColumn   int
+		wantOffset   int
+		wantContains string
+	}{
+		{name: "unterminated double triple", src: "A=\"\"\"\nabc\n",
+			wantLine: 1, wantColumn: 3, wantOffset: 2, wantContains: "unterminated triple-quoted value"},
+		{name: "unterminated backtick triple", src: "A=```\n",
+			wantLine: 1, wantColumn: 3, wantOffset: 2, wantContains: "unterminated triple-quoted value"},
+		{name: "unterminated triple at EOF", src: "A=\"\"\"\nabc",
+			wantLine: 1, wantColumn: 3, wantOffset: 2, wantContains: "unterminated triple-quoted value"},
+		{name: "unterminated double quote", src: "FOO=\"abc\n",
+			wantLine: 1, wantColumn: 5, wantOffset: 4, wantContains: "unterminated quoted value"},
+		{name: "unterminated single quote crlf", src: "FOO='abc\r\n",
+			wantLine: 1, wantColumn: 5, wantOffset: 4, wantContains: "unterminated quoted value"},
+		{name: "unterminated quote with hash", src: "FOO=\"abc # c\n",
+			wantLine: 1, wantColumn: 5, wantOffset: 4, wantContains: "unterminated quoted value"},
+		{name: "escaped quote does not terminate", src: "FOO=\"a\\\"\n",
+			wantLine: 1, wantColumn: 5, wantOffset: 4, wantContains: "unterminated quoted value"},
+		{name: "content after closing triple", src: "A=\"\"\"x\"\"\" junk\n",
+			wantLine: 1, wantColumn: 11, wantOffset: 10, wantContains: "unexpected content after closing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := envspec.Parse(tt.src)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			var pe *envspec.ParseError
+			if !errors.As(err, &pe) {
+				t.Fatalf("error type %T, want *ParseError", err)
+			}
+			if pe.Line != tt.wantLine || pe.Column != tt.wantColumn || pe.Offset != tt.wantOffset {
+				t.Errorf("pos = (%d,%d,%d), want (%d,%d,%d)", pe.Line, pe.Column, pe.Offset, tt.wantLine, tt.wantColumn, tt.wantOffset)
+			}
+			if !strings.Contains(pe.Message, tt.wantContains) {
+				t.Errorf("message = %q, want substring %q", pe.Message, tt.wantContains)
+			}
+		})
+	}
+}
