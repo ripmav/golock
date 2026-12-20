@@ -140,9 +140,14 @@ func (a *App) build(stdout, stderr io.Writer) (*kong.Kong, error) {
 		kong.Exit(func(code int) { panic(exitSignal{code: code}) }),
 	}
 	for _, cmd := range a.registry.commands {
-		var args any = struct{}{}
+		// kong requires an addressable struct target: always pass a
+		// pointer (empty struct for commands without arguments).
+		var args any
 		if cmd.Args != nil {
 			args = cmd.Args
+		} else {
+			empty := struct{}{}
+			args = &empty
 		}
 		options = append(options, kong.DynamicCommand(cmd.Name, cmd.Help, "", args))
 	}
