@@ -1,0 +1,7 @@
+GOLDEN_CONCAT="\"pregolockpost\""
+GOLDEN_DOLLARED="cost\$5"
+GOLDEN_EMPTY=
+GOLDEN_HASHED="\"a#b\""
+GOLDEN_LEAKED=x hunter2 y
+GOLDEN_SIMPLE=golock
+GOLDEN_TOKEN=hunter2
