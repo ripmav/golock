@@ -492,6 +492,81 @@ func TestLoadImportDiamondDedup(t *testing.T) {
 	}
 }
 
+// TestLoadImportDiamondDifferentPicks is the bug-round-1 regression:
+// a diamond with DIFFERING picks. A imports B(pick=X) + C(pick=Y); B
+// and C both import D (unfiltered); D carries keys X and Y. Each edge
+// must filter the UNFILTERED parse result of D, so X arrives via the B
+// edge and Y via the C edge — the buggy dedup cache stored the first
+// edge's filtered result and silently dropped Y.
+func TestLoadImportDiamondDifferentPicks(t *testing.T) {
+	dir := t.TempDir()
+	dPath := writeFile(t, dir, "d.env", "X=1\nY=2\n")
+	writeFile(t, dir, "b.env", "# @import(\"./d.env\")\n\nBK=b\n")
+	writeFile(t, dir, "c.env", "# @import(\"./d.env\")\n\nCK=c\n")
+	mainPath := writeFile(t, dir, ".env",
+		"# @import(\"./b.env\", pick=X)\n# @import(\"./c.env\", pick=Y)\n\nMAIN=m\n")
+
+	cfg, err := Load(mainPath, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load error = %v", err)
+	}
+	x := cfg.Get("X")
+	if x == nil || x.RawValue != "1" || x.Source != dPath || !x.Imported {
+		t.Errorf("X = %+v, want imported item 1 from %q (via the pick=X edge)", x, dPath)
+	}
+	y := cfg.Get("Y")
+	if y == nil || y.RawValue != "2" || y.Source != dPath || !y.Imported {
+		t.Errorf("Y = %+v, want imported item 2 from %q (via the pick=Y edge; "+
+			"the dedup cache must not leak the first edge's filter)", y, dPath)
+	}
+	// Chain semantics hold: each edge's pick cuts its own subtree's
+	// other keys (BK/CK do not survive their picks).
+	if cfg.Get("BK") != nil || cfg.Get("CK") != nil {
+		t.Errorf("BK/CK must be cut by their edges' picks: BK=%v CK=%v",
+			cfg.Get("BK"), cfg.Get("CK"))
+	}
+	if cfg.Get("MAIN") == nil {
+		t.Error("Get(MAIN) = nil, want own item")
+	}
+	// Dedup observability: d.env parsed once, recorded once.
+	if n := countOccurrences(cfg.Files, dPath); n != 1 {
+		t.Errorf("cfg.Files contains d.env %d times, want 1 (dedup): %v", n, cfg.Files)
+	}
+}
+
+// TestLoadImportUnfilteredEdgeGetsFullTarget is the sharpening of the
+// bug-round-1 finding: a filtered edge must not leak its filter to a
+// later sibling edge. Here B(pick=X) resolves D first; the direct
+// A→D edge WITHOUT filter must still see the FULL D (not D∩X) — filters
+// can never "widen" across sibling edges, and an unfiltered edge gets
+// everything.
+func TestLoadImportUnfilteredEdgeGetsFullTarget(t *testing.T) {
+	dir := t.TempDir()
+	dPath := writeFile(t, dir, "d.env", "X=1\nY=2\n")
+	writeFile(t, dir, "b.env", "# @import(\"./d.env\")\n\nBK=b\n")
+	mainPath := writeFile(t, dir, ".env",
+		"# @import(\"./b.env\", pick=X)\n# @import(\"./d.env\")\n\nMAIN=m\n")
+
+	cfg, err := Load(mainPath, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load error = %v", err)
+	}
+	if cfg.Get("X") == nil {
+		t.Error("Get(X) = nil, want present")
+	}
+	y := cfg.Get("Y")
+	if y == nil || y.RawValue != "2" || y.Source != dPath || !y.Imported {
+		t.Errorf("Y = %+v, want full D via the unfiltered direct edge "+
+			"(the pick=X edge must not filter a sibling edge)", y)
+	}
+	if cfg.Get("BK") != nil {
+		t.Error("BK must be cut by the pick=X edge")
+	}
+	if n := countOccurrences(cfg.Files, dPath); n != 1 {
+		t.Errorf("cfg.Files contains d.env %d times, want 1 (dedup): %v", n, cfg.Files)
+	}
+}
+
 func TestLoadImportRootDecoratorsExposed(t *testing.T) {
 	dir := t.TempDir()
 	// inc.env carries its own root decorator to check that imported

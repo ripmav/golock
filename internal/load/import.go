@@ -71,7 +71,7 @@ type enabledSpec struct {
 func resolveAllImports(cfg *Config) error {
 	r := &importResolver{
 		cfg:       cfg,
-		loaded:    make(map[string]*importResult),
+		loaded:    make(map[string]*loadedSource),
 		seenFiles: make(map[string]bool),
 	}
 	for _, f := range cfg.Files {
@@ -99,9 +99,15 @@ func resolveAllImports(cfg *Config) error {
 // importResolver carries the state of one resolveAllImports run.
 type importResolver struct {
 	cfg *Config
-	// loaded maps a canonical import-target path to its resolved
-	// result; it implements diamond dedup (same source loaded once).
-	loaded map[string]*importResult
+	// loaded maps a canonical import-target path to its UNFILTERED
+	// parsed content (own items + root decorators; file targets) or to
+	// its existing base-file list (directory targets). It implements
+	// diamond dedup: each source is parsed exactly once (§5.3 dedup
+	// covers the load). Edge pick/omit filters are applied fresh on
+	// every edge and never stored, so sibling edges cannot inherit each
+	// other's filter — filter intersection is only along one import
+	// chain, never between sibling edges of a diamond.
+	loaded map[string]*loadedSource
 	// stack holds the canonical paths of the files whose imports are
 	// currently being resolved (outermost importing file first); it
 	// implements cycle detection.
@@ -111,15 +117,39 @@ type importResolver struct {
 	seenFiles map[string]bool
 }
 
-// importResult is the resolved content of one import target (file or
-// directory): its own items plus the (recursively resolved) items of
-// its imports.
+// importResult is the resolved content of one import edge: the target's
+// own items (filtered by the edge's filter) plus the (recursively
+// resolved) items of its imports.
 type importResult struct {
 	// items are in merge order; a later item wins per key.
 	items []*Item
 	// files lists all parsed files of the subgraph, unique, in
 	// resolution order (dedup observability).
 	files []string
+}
+
+// loadedSource is the UNFILTERED parsed content of one import target
+// (file or directory), cached per canonical path in importResolver.
+// loaded. The edge pick/omit filter is applied fresh per edge on top of
+// it and never stored in it (diamond dedup with differing picks must
+// not lose keys across sibling edges).
+type loadedSource struct {
+	// dir is true for directory targets; items/decs are nil then.
+	dir bool
+	// path is the target path as first seen: for a file target it is
+	// the source path of the cached items and of the result's files
+	// list; for a directory target the directory path itself.
+	path string
+	// files lists the existing base files of a directory target in
+	// baseFileOrder (lowest precedence first); nil for file targets.
+	files []string
+	// items are the file target's own items in source order, WITHOUT
+	// any filter applied; nil for directory targets.
+	items []*Item
+	// decs are the file target's root decorators (its own imports),
+	// resolved per edge with the inherited filter; nil for directory
+	// targets.
+	decs []*envspec.Decorator
 }
 
 // processFileImports resolves the @import decorators of one top-level
@@ -224,20 +254,51 @@ func checkImportTarget(target string, dirHint bool) (isDir, missing bool, err er
 	}
 }
 
-// resolveFile parses one import-target file (dedup + cycle checked),
-// merges its own items and the result of its own imports, and returns
-// the combined result. The file's own items win over its imports.
+// resolveFile resolves one import-target file (dedup + cycle checked)
+// for THIS edge: the edge filter is applied freshly to the file's own
+// items and inherited into the file's own imports (filter intersection
+// along the chain). The parse result itself is cached UNFILTERED per
+// canonical path (parse exactly once = §5.3 dedup), so a sibling edge
+// with a different filter starts from the full content. The file's own
+// items win over its imports.
 func (r *importResolver) resolveFile(path string, filter importFilter) (*importResult, error) {
 	canon := canonicalPath(path)
 	if i := stringIndex(r.stack, canon); i >= 0 {
 		return nil, cycleError(append(append([]string{}, r.stack[i:]...), canon))
 	}
-	if res, ok := r.loaded[canon]; ok {
-		// Diamond dedup: the source was already resolved (with the
-		// filter of the first edge); apply this edge's filter on top,
-		// which intersects along the chain.
-		return filterResult(res, filter), nil
+	src, ok := r.loaded[canon]
+	if !ok {
+		var err error
+		if src, err = r.parseFile(path); err != nil {
+			return nil, err
+		}
+		r.loaded[canon] = src
 	}
+
+	// The edge filter applies fresh to the own items; the cached parse
+	// result stays unfiltered for other edges.
+	own := &importResult{files: []string{src.path}}
+	for _, it := range src.items {
+		if filter.allows(it.Key) {
+			own.items = append(own.items, it)
+		}
+	}
+
+	r.stack = append(r.stack, canon)
+	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
+
+	sub, err := r.resolveImportsOf(src.decs, filter)
+	if err != nil {
+		return nil, err
+	}
+	// The importing file wins over its own imports.
+	return mergeImportResults(sub, own), nil
+}
+
+// parseFile reads and parses one import-target file for the first time
+// (per canonical path) and returns its unfiltered content. Later edges
+// reuse the cached result; the edge filter is never baked into it.
+func (r *importResolver) parseFile(path string) (*loadedSource, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load: %s: %w", path, err)
@@ -248,16 +309,13 @@ func (r *importResolver) resolveFile(path string, filter importFilter) (*importR
 	}
 	r.cfg.recordRootDecorators(path, file.RootDecorators)
 
-	r.stack = append(r.stack, canon)
-	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
-
-	own := &importResult{files: []string{path}}
+	src := &loadedSource{path: path, decs: file.RootDecorators}
 	for _, node := range file.Nodes {
 		ci, isItem := node.(*envspec.ConfigItem)
-		if !isItem || !filter.allows(ci.Key) {
+		if !isItem {
 			continue
 		}
-		own.items = append(own.items, &Item{
+		src.items = append(src.items, &Item{
 			Key:        ci.Key,
 			RawValue:   ci.Value,
 			Decorators: ci.Decorators,
@@ -265,44 +323,41 @@ func (r *importResolver) resolveFile(path string, filter importFilter) (*importR
 			Imported:   true,
 		})
 	}
-	sub, err := r.resolveImportsOf(file.RootDecorators, filter)
-	if err != nil {
-		return nil, err
-	}
-	// The importing file wins over its own imports.
-	res := mergeImportResults(sub, own)
-	r.loaded[canon] = res
-	return res, nil
+	return src, nil
 }
 
-// resolveDir resolves a directory import target: the base files of the
-// directory (baseFileOrder, lowest precedence first) are loaded like
-// file imports (including their own imports); the edge filter applies
-// to all of them.
+// resolveDir resolves a directory import target for THIS edge: the
+// base files of the directory (baseFileOrder, lowest precedence first)
+// are loaded like file imports (including their own imports); the edge
+// filter applies freshly to all of them. The directory's base-file list
+// is cached per canonical path (dedup), the filtered result is not.
 func (r *importResolver) resolveDir(path string, filter importFilter) (*importResult, error) {
 	canon := canonicalPath(path)
 	if i := stringIndex(r.stack, canon); i >= 0 {
 		return nil, cycleError(append(append([]string{}, r.stack[i:]...), canon))
 	}
-	if res, ok := r.loaded[canon]; ok {
-		return filterResult(res, filter), nil
+	src, ok := r.loaded[canon]
+	if !ok {
+		src = &loadedSource{dir: true, path: path}
+		for _, name := range baseFileOrder {
+			p := filepath.Join(path, name)
+			if fileExists(p) {
+				src.files = append(src.files, p)
+			}
+		}
+		r.loaded[canon] = src
 	}
 	r.stack = append(r.stack, canon)
 	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
 
 	res := &importResult{}
-	for _, name := range baseFileOrder {
-		p := filepath.Join(path, name)
-		if !fileExists(p) {
-			continue
-		}
+	for _, p := range src.files {
 		sub, err := r.resolveFile(p, filter)
 		if err != nil {
 			return nil, err
 		}
 		res = mergeImportResults(res, sub)
 	}
-	r.loaded[canon] = res
 	return res, nil
 }
 
@@ -382,22 +437,6 @@ out:
 	return out
 }
 
-// filterResult applies filter to a result (key selection), returning a
-// new result; the input is not modified (it may be a shared dedup
-// cache entry). An empty filter returns the input unchanged.
-func filterResult(res *importResult, filter importFilter) *importResult {
-	if filter.empty() {
-		return res
-	}
-	out := &importResult{files: res.files}
-	for _, it := range res.items {
-		if filter.allows(it.Key) {
-			out.items = append(out.items, it)
-		}
-	}
-	return out
-}
-
 // importFilter is the simple pick/omit key filter of one import edge
 // (WP E2S2 scope item 3).
 //
@@ -409,8 +448,6 @@ type importFilter struct {
 	// omit drops these keys.
 	omit []string
 }
-
-func (f importFilter) empty() bool { return f.pick == nil && len(f.omit) == 0 }
 
 func (f importFilter) allows(key string) bool {
 	if f.pick != nil && !containsKey(f.pick, key) {
