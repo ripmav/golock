@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // builtinFactories are the ten core scalar types of WP E2S5. Factories
@@ -239,9 +241,10 @@ func ipFactory(args []string) (Converter, error) {
 	}}, nil
 }
 
-// uuidFactory: canonical 8-4-4-4-12 hex form (RFC 9562 spelling);
-// version/variant nibbles are NOT enforced and the value is normalized to
-// lowercase (the version option is a follow-up).
+// uuidFactory: canonical 8-4-4-4-12 hex form (RFC 9562 spelling), validated
+// with github.com/google/uuid (ADR 0006) and normalized to lowercase. The
+// canonical form is enforced — urn:, brace and 32-hex spellings are rejected;
+// version/variant nibbles are NOT enforced (the version option is a follow-up).
 func uuidFactory(args []string) (Converter, error) {
 	if err := noArgs("uuid", args); err != nil {
 		return nil, err
@@ -250,15 +253,11 @@ func uuidFactory(args []string) (Converter, error) {
 		if len(raw) != 36 || raw[8] != '-' || raw[13] != '-' || raw[18] != '-' || raw[23] != '-' {
 			return "", fmt.Errorf("typeconv: invalid uuid value %q: not 8-4-4-4-12 hex", raw)
 		}
-		for i := 0; i < len(raw); i++ {
-			if i == 8 || i == 13 || i == 18 || i == 23 {
-				continue
-			}
-			if !isHexDigit(raw[i]) {
-				return "", fmt.Errorf("typeconv: invalid uuid value %q: not 8-4-4-4-12 hex", raw)
-			}
+		u, err := uuid.Parse(raw)
+		if err != nil {
+			return "", fmt.Errorf("typeconv: invalid uuid value %q: %w", raw, err)
 		}
-		return strings.ToLower(raw), nil
+		return u.String(), nil
 	}}, nil
 }
 
@@ -312,10 +311,6 @@ func checkHostname(host string, allowSingle bool) error {
 // isHostLabelChar reports whether c is allowed inside a DNS label.
 func isHostLabelChar(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
-}
-
-func isHexDigit(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // compile-time interface check
