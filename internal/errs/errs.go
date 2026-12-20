@@ -119,12 +119,6 @@ func (d diagnostic) Error() string {
 	return b.String()
 }
 
-// withMessage returns a copy of the diagnostic with a replaced message.
-func (d diagnostic) withMessage(msg string) diagnostic {
-	d.msg = msg
-	return d
-}
-
 // SchemaError reports a structural/format problem in the env-spec
 // document. Use errors.As to recover the concrete type.
 type SchemaError struct{ diagnostic }

@@ -125,8 +125,7 @@ func TestErrorsAsRecovery(t *testing.T) {
 	if target.Location().Item != "PORT" {
 		t.Errorf("recovered location = %+v", target.Location())
 	}
-	var warn *Warning
-	if !errors.As(error(NewWarning("w", Location{})), &warn) {
+	if _, ok := errors.AsType[*Warning](error(NewWarning("w", Location{}))); !ok {
 		t.Error("errors.As did not recover *Warning")
 	}
 }
@@ -247,7 +246,7 @@ func TestScrubErrPreservesConcreteTypeAndLocation(t *testing.T) {
 			func(e error) bool { var x *ResolutionError; return errors.As(e, &x) },
 		},
 		{
-			"warning", NewWarning(secret + " unused", loc),
+			"warning", NewWarning(secret+" unused", loc),
 			func(e error) bool { var x *Warning; return errors.As(e, &x) },
 		},
 	}
