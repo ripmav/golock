@@ -53,7 +53,6 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = opts // LoadOptions is empty in E2S1; kept for API stability.
 
 	cfg := &Config{}
 	switch src.Kind {

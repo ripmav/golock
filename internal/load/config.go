@@ -60,8 +60,8 @@ type Config struct {
 	// CurrentEnv is the selected current environment (WP E2S3): the
 	// value resolved from `@currentEnv=$FLAG` (process.env > flag item
 	// > VARLOCK_ENV auto-detect), the `--env` fallback, or empty when
-	// no env was selected. The `.env.<env>` files of this env were
-	// loaded when this is set.
+	// no env was selected. If `.env.<env>`/`.env.<env>.local` exist,
+	// they have been loaded; the selection is recorded regardless.
 	CurrentEnv string
 	// CurrentEnvFlag is the flag key of the `@currentEnv=$FLAG`
 	// decorator that selected CurrentEnv ("" when the env came from
