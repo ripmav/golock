@@ -69,12 +69,17 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		return fmt.Errorf("init: %s is not a directory", dir)
 	}
 
-	// Scan: report the known .env files present in dir, sorted.
+	// Scan: report the known .env files present in dir, sorted. os.Stat
+	// follows symlinks: a dangling symlink yields an error (not found),
+	// and directories are skipped — only regular file entries count as
+	// findings (bug review round 1, item 3).
 	var found []string
 	for _, name := range initScanFiles {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			found = append(found, name)
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			continue
 		}
+		found = append(found, name)
 	}
 	sort.Strings(found)
 	for _, name := range found {
@@ -109,9 +114,20 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("init: read %s: %w", source, err)
 	}
-	content, err := buildSchema(string(data), source)
+	content, nkeys, dups, err := buildSchema(string(data), source)
 	if err != nil {
 		return fmt.Errorf("init: %w", err)
+	}
+	// A keyless example (empty or comment-only) yields nothing to
+	// generate; no schema is written (bug review round 1, item 2).
+	if nkeys == 0 {
+		_, _ = fmt.Fprintf(stdout, "%s contains no keys; nothing to generate\n", source)
+		return nil
+	}
+	// Duplicate keys: the last value wins, but the override is
+	// surfaced instead of applied silently (bug review round 1, item 1).
+	for _, dup := range dups {
+		_, _ = fmt.Fprintf(stderr, "warning: %s\n", dup)
 	}
 	// Self-validation (WP E3S6 scope item 6): the generated schema must
 	// be parseable (E1S1) and every type must be a known builtin
@@ -133,8 +149,9 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("init: close %s: %w", initSchemaFile, err)
 	}
-	n := strings.Count(content, "\n# @type=")
-	_, _ = fmt.Fprintf(stdout, "created %s from %s (%d keys)\n", initSchemaFile, source, n)
+	// Key count comes from the parsed items, not a text rescan of the
+	// generated content (bug review round 1, item 4).
+	_, _ = fmt.Fprintf(stdout, "created %s from %s (%d keys)\n", initSchemaFile, source, nkeys)
 	if !ia.Agent {
 		_, _ = fmt.Fprintf(stdout, "next: review %s and add real values to .env\n", initSchemaFile)
 	}
@@ -148,17 +165,23 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 // validation). Types are derived from the example values via
 // envspec.InferType and mapped onto the typeconv builtin names
 // (docs/tasks/E3S6.log.md): bool→boolean, int/float→number,
-// everything else→string.
-func buildSchema(example, source string) (string, error) {
+// everything else→string. Duplicate keys resolve last-value-wins;
+// each override is reported as a warning string (caller prints it).
+// Returns the schema content, the derived key count, and duplicate
+// warnings.
+func buildSchema(example, source string) (content string, nkeys int, dups []string, err error) {
 	file, err := envspec.Parse(example)
 	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", source, err)
+		return "", 0, nil, fmt.Errorf("parse %s: %w", source, err)
 	}
 	types := map[string]string{}
 	for _, node := range file.Nodes {
 		item, ok := node.(*envspec.ConfigItem)
 		if !ok {
 			continue
+		}
+		if _, dup := types[item.Key]; dup {
+			dups = append(dups, fmt.Sprintf("duplicate key %s in %s; using last value", item.Key, source))
 		}
 		types[item.Key] = schemaTypeFor(item.Value)
 	}
@@ -174,7 +197,7 @@ func buildSchema(example, source string) (string, error) {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "\n# @type=%s\n%s=\n", types[k], k)
 	}
-	return b.String(), nil
+	return b.String(), len(keys), dups, nil
 }
 
 // schemaTypeFor maps an inferred envspec type onto a typeconv builtin

@@ -347,3 +347,90 @@ func TestInitScansAllKnownFiles(t *testing.T) {
 		t.Errorf("stderr missing overwrite warning: %q", stderr)
 	}
 }
+
+func TestInitDuplicateKeyWarns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mustWriteFile(t, dir, ".env.example", "FOO=abc\nFOO=123\n")
+
+	code, stdout, stderr := runInitCmd(t, "init", "--path", dir)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stderr, "duplicate key FOO") {
+		t.Errorf("stderr missing duplicate warning: %q", stderr)
+	}
+	if !strings.Contains(stdout, "created .env.schema from .env.example (1 keys)") {
+		t.Errorf("stdout=%q", stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".env.schema"))
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	// Last value wins (documented behavior), type derived from it.
+	if !strings.Contains(string(data), "# @type=number\nFOO=\n") {
+		t.Errorf("schema missing last-wins derivation:\n%s", data)
+	}
+	if strings.Contains(string(data), "abc") {
+		t.Errorf("example values must not leak into schema:\n%s", data)
+	}
+}
+
+func TestInitEmptyExampleNoSchema(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "empty example", content: ""},
+		{name: "comment-only example", content: "# just a comment\n\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mustWriteFile(t, dir, ".env.example", tt.content)
+
+			code, stdout, stderr := runInitCmd(t, "init", "--path", dir)
+			if code != 0 || stderr != "" {
+				t.Fatalf("exit=%d stderr=%q", code, stderr)
+			}
+			if !strings.Contains(stdout, "example contains no keys; nothing to generate") {
+				t.Errorf("stdout=%q missing no-keys message", stdout)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".env.schema")); err == nil {
+				t.Error(".env.schema must not be created for a keyless example")
+			}
+		})
+	}
+}
+
+func TestInitScanSkipsDirsAndDanglingSymlinks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// .env.example as a directory must not count as a found file and
+	// must not be read as a source (previously: ReadFile exit 1).
+	if err := os.Mkdir(filepath.Join(dir, ".env.example"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// .env as a dangling symlink must not count as found.
+	if err := os.Symlink(filepath.Join(dir, "nonexistent"), filepath.Join(dir, ".env")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	code, stdout, stderr := runInitCmd(t, "init", "--path", dir)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	for _, name := range []string{".env", ".env.example"} {
+		if strings.Contains(stdout, "found "+name) {
+			t.Errorf("stdout must not report %q as found: %q", name, stdout)
+		}
+	}
+	if !strings.Contains(stdout, "no .env.example or .env.sample found") {
+		t.Errorf("stdout missing no-source message: %q", stdout)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".env.schema")); err == nil {
+		t.Error(".env.schema must not be created")
+	}
+}
