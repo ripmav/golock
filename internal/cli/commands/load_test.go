@@ -67,8 +67,8 @@ func TestQuoteEnvValueRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseValue(%q): %v", got, err)
 			}
-			if v.Text != in {
-				t.Errorf("round-trip: ParseValue(%q).Text = %q, want %q", got, v.Text, in)
+			if v.Text() != in {
+				t.Errorf("round-trip: ParseValue(%q).Text = %q, want %q", got, v.Text(), in)
 			}
 		})
 	}
