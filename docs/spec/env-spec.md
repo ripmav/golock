@@ -112,7 +112,10 @@ hängt vom Kontext ab:
 | `ParseValueExpr` direkt (z. B. Funktionsargumente) | `#` ist **Content** (Funktionsargumente dürfen `#` enthalten) — Item-Werte erreichen `ParseValueExpr` jedoch schon comment-bereinigt |
 
 In quoted regions ist `#` immer Content. `\#`escaped das `#` (entfernt den Kommentar-Start),
-belässt aber den Backslash wörtlich im Wert.
+belässt aber den Backslash wörtlich im Wert. Das gilt **sowohl** für das Post-Comment-Splitten
+von Single-Line-Werten als auch für das Scannen mehrzeiliger Literale (§8.1) — die
+Kommentar-Erkennung ist damit newline-unabhängig; ein `\X` außerhalb Quotes escaped das
+folgende Byte (es öffnet weder Kommentar noch Quote).
 
 ## 6. Auto-Coercion und Typen
 
@@ -216,7 +219,14 @@ konsumiert Folgezeilen bis das Bracket-Nest schließt (Parser-Schicht, `scanLite
 - **Schließzeile:** hinter dem schließenden Bracket ist nur Whitespace oder ein
   `#`-Kommentar erlaubt (Post-Value-Kommentar, gleiche Regeln wie single-line);
   sonst `*ParseError` (`unexpected content after closing bracket`).
-- **Unterminated** bis EOF → `*ParseError` am Wert-Start (`unterminated multi-line value`).
+- **Unterminated** bis EOF:
+  - Wurde auf der Öffnungszeile ein `#`-Kommentar gestrippt (der Wert schließt aber nie),
+    gilt das **single-line-Verhalten wie vor E1S5**: Raw-Capture bis zum `#`, Rest ist
+    Post-Value-Kommentar (`A=fn(a#b)` → Wert `fn(a` + Kommentar `#b)`) — kein
+    Document-Killer.
+  - Sonst `*ParseError` am Wert-Start: bleibt der Wert auf der Öffnungszeile
+    (`A={"x": "b}`, `A={`), lautet die Message `unterminated value`; erstreckt sich das
+    Scannen über mehrere Zeilen (`BAD={\nx=1`), `unterminated multi-line value`.
   Damit gilt seit E1S5: ein geöffneter `{`/`[`/Call-Wert **muss** schließen
   (vorher blieb `FOO={` ein roher String-Wert).
 - **Single-line-Regression:** Schließt der Öffner auf der Öffnungszeile, gilt exakt die

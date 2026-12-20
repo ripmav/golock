@@ -80,4 +80,4 @@ parse-error: envspec: line 1, column 5: unterminated multi-line value
 parse-error: envspec: line 2, column 3: unexpected content after closing bracket
 
 ===DOC===
-parse-error: envspec: line 1, column 5: unterminated multi-line value
+parse-error: envspec: line 1, column 5: unterminated value

@@ -284,7 +284,24 @@ func (p *parser) parseItem(lineIdx, indent int) (*ConfigItem, error) {
 		value, endLine, endRel, closedFirst, ok := p.scanLiteral(lineIdx, openIdx)
 		switch {
 		case !ok:
-			return nil, p.errf(lineIdx, openIdx, "unterminated multi-line value")
+			// Document-killer guard (E1S5 bug-fix round): when a `#`
+			// comment was stripped on the opening line but the literal
+			// never closes, fall back to the unchanged pre-E1S5 single-
+			// line path (raw capture + post-comment split) instead of
+			// failing the whole document: `A=fn(a#b)`, `COLORS=[#fff,#000]`
+			// and `A=fetch(https://x/p#anchor)` parse as single-line items
+			// with a post comment, exactly as before E1S5.
+			if _, com, _ := splitPostComment(vraw); com != "" {
+				valueRaw, postComment, postCol = splitPostComment(vraw)
+				postLine, postHas = lineIdx, postComment != ""
+				postCol += keyStart + valueStart
+			} else if endLine > lineIdx {
+				return nil, p.errf(lineIdx, openIdx, "unterminated multi-line value")
+			} else {
+				// Never left the opening line (e.g. an unterminated quote
+				// inside the literal): do not claim "multi-line".
+				return nil, p.errf(lineIdx, openIdx, "unterminated value")
+			}
 		case closedFirst:
 			// Single-line literal: unchanged behavior (regression-safe).
 			valueRaw, postComment, postCol = splitPostComment(vraw)
@@ -366,7 +383,9 @@ func opensMultiLineLiteral(vtrim string) bool {
 // closedFirst reports that the literal closes on the opening line — the
 // caller then applies the unchanged single-line path. ok is false when
 // the opener never closes (unterminated); endLine/endRel locate the
-// closing bracket (index just behind it on that line).
+// closing bracket (index just behind it on that line). When ok is false,
+// endLine is the last document line scanned, so the caller can tell a
+// line-local unclosed value from one that spanned lines.
 func (p *parser) scanLiteral(lineIdx, openIdx int) (value string, endLine, endRel int, closedFirst, ok bool) {
 	var b strings.Builder
 	depth := 0
@@ -428,7 +447,9 @@ func (p *parser) scanLiteral(lineIdx, openIdx int) (value string, endLine, endRe
 		b.WriteString(fragStr)
 		b.WriteByte('\n')
 	}
-	return "", 0, 0, false, false // unterminated
+	// Unterminated: report the last document line scanned so the caller
+	// can distinguish line-local from multi-line unterminated values.
+	return "", len(p.lines) - 1, 0, false, false // unterminated
 }
 
 // quotedTerminated reports whether s (which starts with an opening quote)
@@ -510,7 +531,9 @@ func isKeyChar(c byte) bool { return isKeyStart(c) || (c >= '0' && c <= '9') }
 // splitPostComment splits a raw value from a trailing `# comment`. The `#`
 // only counts when outside quoted regions; the returned value has no
 // trailing whitespace. postCol is the 0-based column of the `#` within the
-// scanned text.
+// scanned text. A `\X` outside quotes escapes the next byte (spec §5:
+// `\#` does not start a comment, the backslash stays in the value),
+// mirroring scanLiteral — comment detection is line-break independent.
 func splitPostComment(s string) (value, comment string, commentCol int) {
 	var quote byte
 	for i := 0; i < len(s); i++ {
@@ -527,6 +550,10 @@ func splitPostComment(s string) (value, comment string, commentCol int) {
 			if c == quote {
 				quote = 0
 			}
+		case c == '\\' && i+1 < len(s):
+			// Escaped byte outside quotes: cannot open a quote region or
+			// a comment (spec §5 `\#`); the backslash stays in the value.
+			i++
 		case c == '\'' || c == '"' || c == '`':
 			quote = c
 		case c == '#':
