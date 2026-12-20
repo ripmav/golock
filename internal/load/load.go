@@ -25,12 +25,14 @@ import (
 // Missing files are skipped.
 var baseFileOrder = []string{".env.schema", ".env", ".env.local"}
 
-// LoadOptions carries load-time options (WP E2S1: none yet).
-//
-// The struct exists as the stable extension point for later stories
-// (E2S3 currentEnv handling, E2S2 imports, E3 path resolution) so those
-// can add fields without re-structuring the pipeline.
-type LoadOptions struct{}
+// LoadOptions carries load-time options.
+type LoadOptions struct {
+	// Env is the `--env` fallback (WP E2S3 scope item 5): the current
+	// environment used for `.env.<env>` + `.env.<env>.local` loading
+	// when no `@currentEnv=$FLAG` decorator resolves. A `@currentEnv`
+	// decorator OVERRIDES Env (§5.4). Zero value: no fallback.
+	Env string
+}
 
 // Load resolves path to a data source and loads it into a merged Config
 // (WP E2S1 scope items 1–5).
@@ -83,10 +85,12 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 				return nil, err
 			}
 		}
-		// HOOK (E2S3 — currentEnv): after the base files, the current env
-		// would be early-resolved and `.env.<env>` + `.env.<env>.local`
-		// merged here (before imports). Not implemented in E2S1.
-		if err := applyCurrentEnvStep(cfg); err != nil {
+		// HOOK (E2S3 — currentEnv, WP E2S3; §5.2 steps 2–3): the
+		// current env is early-resolved from `@currentEnv=$FLAG`
+		// (fallback: --env) and `.env.<env>` + `.env.<env>.local`
+		// merged here, BEFORE imports (implementation: currentenv.go).
+		cur := newCurrentEnvResolver(src.Path, cfg, opts)
+		if err := cur.applyCurrentEnvStep(); err != nil {
 			return nil, err
 		}
 		// HOOK (E2S2 — imports, WP E2S2): after the env files, all
@@ -96,13 +100,15 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 		if err := processImports(cfg); err != nil {
 			return nil, err
 		}
+		// HOOK (E2S3 — currentEnv, WP E2S3; §5.2 step 5): after imports
+		// the flag is re-checked (an import may deliver it); the env
+		// files are loaded again only when the env changed.
+		if err := cur.recheckAfterImports(); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
-
-// applyCurrentEnvStep is the currentEnv extension point (WP E2S3).
-// Intentionally empty in E2S1: no currentEnv handling exists yet.
-func applyCurrentEnvStep(cfg *Config) error { return nil }
 
 // processImports resolves the @import root decorators of all loaded
 // files (WP E2S2; implementation in import.go): oldest file first,
