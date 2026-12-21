@@ -34,5 +34,7 @@ func main() {
 	registry.Register(commands.NewEncryptCommand(os.Stdout, os.Stderr))
 	registry.Register(commands.NewRevealCommand(os.Stdout, os.Stderr))
 	registry.Register(commands.NewLockCommand(os.Stdout, os.Stderr))
+	// WP E6S2: the freeze command (build-time frozen env artifact).
+	registry.Register(commands.NewFreezeCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
