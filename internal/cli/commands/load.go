@@ -12,6 +12,7 @@ package commands
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/ripmav/golock/internal/cli"
@@ -45,8 +46,17 @@ type LoadArgs struct {
 	// merged config BEFORE resolution/validation, so only matching keys
 	// are resolved. No match → warning + success with empty output.
 	// shortcut: _GOLOCK_FILTER env fallback and @internal rules are
-	// deferred follow-ups (docs/tasks/E3S5.md out-of-scope list).
+	// deferred follow-ups (docs/tasks/E3S5.md out-of-scope list); E6S3
+	// rejects a set _GOLOCK_FILTER together with frozen loading.
 	Filter []string `name:"filter" placeholder:"SELECTORS" help:"Select keys to load (keys, globs * ?, !negation, @decorator, #tag; repeatable, comma-separated)."`
+	// Frozen activates frozen loading (WP E6S3, §7.1): the E6S2 frozen
+	// env artifact is loaded instead of resolving a data source at
+	// runtime (no schema/.env reading, no resolver credentials). The
+	// path value is optional (--frozen=PATH or --frozen PATH); the
+	// bare flag uses .golock-frozen-env. Also activatable via the
+	// _GOLOCK_USE_FROZEN_ENV env var (see resolveFrozen). With frozen
+	// loading the data-source PATH, --filter and --env are rejected.
+	Frozen frozenFlag `name:"frozen" placeholder:"PATH" help:"Load the frozen env artifact instead of a data source (optional path, default .golock-frozen-env; also _GOLOCK_USE_FROZEN_ENV)."`
 }
 
 // NewLoadCommand returns the load command (WP E3S2): it loads the
@@ -54,44 +64,82 @@ type LoadArgs struct {
 // and renders them to stdout in the selected format. Non-fatal load
 // warnings are written to stderr. Since E5S4 the golock() resolver is
 // wired in: golock("local:…") values are decrypted, golock(<prompt>)
-// placeholders prompt (stderr) and write back (E5S3 resolver).
+// placeholders prompt (stderr) and write back (E5S3 resolver). Since
+// E6S3 the command also supports frozen loading (--frozen /
+// _GOLOCK_USE_FROZEN_ENV): the E6S2 frozen env artifact is applied
+// instead of runtime resolution (no resolver is wired in frozen mode).
 func NewLoadCommand(stdout, stderr io.Writer) *cli.Command {
+	return newLoadCommand(stdout, stderr, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
+}
+
+// newLoadCommand builds the load command with the given dependencies
+// (see frozenEnv; tests inject their own environment).
+func newLoadCommand(stdout, stderr io.Writer, env frozenEnv) *cli.Command {
+	if env.getenv == nil {
+		env.getenv = os.Getenv
+	}
+	if env.lookup == nil {
+		env.lookup = os.LookupEnv
+	}
 	return &cli.Command{
 		Name: "load",
 		Help: "Load the env-spec config, resolve its values and print them.",
 		Args: &LoadArgs{},
 		Run: func(args any) error {
-			return runLoad(args.(*LoadArgs), stdout, stderr)
+			return runLoad(args.(*LoadArgs), stdout, stderr, env)
 		},
 	}
 }
 
-// runLoad is the load command implementation.
-func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
+// runLoad is the load command implementation. In frozen mode (WP
+// E6S3) the frozen artifact replaces the load+resolve pipeline:
+// freeze.Read + freeze.Apply produce the result directly (boot-key
+// overrides included) and a synthetic config feeds the redaction
+// routes; any frozen error is hard (no runtime fallback).
+func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 	format, err := loadFormat(la)
 	if err != nil {
 		return err
 	}
-	path := la.Path
-	if path == "" {
-		path = "."
-	}
-	cfg, err := load.Load(path, load.LoadOptions{Env: la.Env})
-	if err != nil {
-		return err
-	}
-	for _, warning := range cfg.Warnings {
-		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
-	}
-	cfg, err = applyLoadFilter(cfg, la.Filter, stderr)
-	if err != nil {
-		return err
-	}
-	res, err := resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
-	if err != nil {
-		// WP E4S2: resolve errors can quote raw values (§6.2 error
-		// scrubbing); secrets are removed with the *** placeholder.
-		return scrubbedError(cfg, nil, err)
+	frozenPath, frozenActive := resolveFrozen(la.Frozen, env)
+	var (
+		cfg *load.Config
+		res resolve.Result
+	)
+	if frozenActive {
+		if err := checkFrozenRejections("positional PATH", la.Path, la.Filter, la.Env, env); err != nil {
+			return err
+		}
+		var warnings []string
+		cfg, res, warnings, err = loadFrozen(frozenPath, env)
+		if err != nil {
+			return err
+		}
+		for _, warning := range warnings {
+			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+		}
+	} else {
+		path := la.Path
+		if path == "" {
+			path = "."
+		}
+		cfg, err = load.Load(path, load.LoadOptions{Env: la.Env})
+		if err != nil {
+			return err
+		}
+		for _, warning := range cfg.Warnings {
+			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+		}
+		cfg, err = applyLoadFilter(cfg, la.Filter, stderr)
+		if err != nil {
+			return err
+		}
+		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		if err != nil {
+			// WP E4S2: resolve errors can quote raw values (§6.2 error
+			// scrubbing); secrets are removed with the *** placeholder.
+			return scrubbedError(cfg, nil, err)
+		}
 	}
 	if la.Agent {
 		res = redactSecrets(cfg, res)

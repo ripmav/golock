@@ -45,6 +45,19 @@ type RunArgs struct {
 	// _GOLOCK_REDACT_STDOUT may override stdout), force (always
 	// scrub) or off (never scrub). Flags override the env var.
 	Redact string `name:"redact" placeholder:"MODE" default:"auto" enum:"auto,force,off" help:"Child-output redaction: auto (TTY raw, pipes scrubbed), force, or off."`
+	// Frozen activates frozen loading (WP E6S3, §7.1): the E6S2
+	// frozen env artifact is applied instead of loading and resolving
+	// a data source at runtime (no schema/.env reading, no resolver
+	// credentials); the child environment carries the frozen values
+	// (frozen wins over the ambient environment). The path value is
+	// optional (--frozen=PATH or --frozen PATH); the bare flag uses
+	// .golock-frozen-env. Also activatable via the
+	// _GOLOCK_USE_FROZEN_ENV env var (see resolveFrozen). With frozen
+	// loading --path and --env are rejected; because the space form of
+	// --frozen consumes the following plain token, place the flag as
+	// --frozen=PATH (or before the -- separator) when naming the child
+	// command directly after it.
+	Frozen frozenFlag `name:"frozen" placeholder:"PATH" help:"Apply the frozen env artifact instead of a data source (optional path, default .golock-frozen-env; use --frozen=PATH before a bare child command)."`
 	// Cmd is the child command with its arguments: everything after
 	// the command name (kong passthrough; a leading -- separator is
 	// stripped in runRun). Required.
@@ -57,7 +70,11 @@ type RunArgs struct {
 // ambient environment plus the resolved values (run values win), with
 // __GOLOCK_RUN=1 set. Since E5S4 the golock() resolver is wired in:
 // golock("local:…") values are decrypted, golock(<prompt>)
-// placeholders prompt (stderr) and write back (E5S3 resolver). The
+// placeholders prompt (stderr) and write back (E5S3 resolver). Since
+// E6S3 the command also supports frozen loading (--frozen /
+// _GOLOCK_USE_FROZEN_ENV): the E6S2 frozen env artifact is applied
+// instead of runtime resolution (no resolver is wired in frozen mode)
+// and the frozen values win over the ambient environment. The
 // child's stdout/stderr pass through
 // streamredaction pipes (WP E4S3, §6.2): per-stream auto policy (TTY
 // raw, pipe/redirect scrubbed, --redact and _GOLOCK_REDACT_STDOUT
@@ -67,40 +84,76 @@ type RunArgs struct {
 // route). The child exit code is propagated via cli.ExitError (signal
 // kills use the 128+N convention).
 func NewRunCommand(stdout, stderr io.Writer) *cli.Command {
+	return newRunCommand(stdout, stderr, defaultIsTTY, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
+}
+
+// newRunCommand builds the run command with the given dependencies
+// (see frozenEnv; tests inject their own environment).
+func newRunCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) *cli.Command {
+	if env.getenv == nil {
+		env.getenv = os.Getenv
+	}
+	if env.lookup == nil {
+		env.lookup = os.LookupEnv
+	}
 	return &cli.Command{
 		Name: "run",
 		Help: "Run a command with the resolved env-spec variables injected.",
 		Args: &RunArgs{},
 		Run: func(args any) error {
-			return runRun(args.(*RunArgs), stdout, stderr, defaultIsTTY)
+			return runRun(args.(*RunArgs), stdout, stderr, isTTY, env)
 		},
 	}
 }
 
 // runRun is the run command implementation. isTTY reports whether a
 // stream is a terminal device (injectable for tests; defaultIsTTY in
-// production).
-func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool) error {
+// production). In frozen mode (WP E6S3) the frozen artifact replaces
+// the load+resolve pipeline: freeze.Read + freeze.Apply produce the
+// result directly (boot-key overrides included) and a synthetic config
+// feeds the redaction routes; any frozen error is hard (no runtime
+// fallback).
+func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) error {
 	cmdArgs := childArgs(ra.Cmd)
 	if len(cmdArgs) == 0 {
 		return fmt.Errorf("no command given (usage: golock run [flags] -- <cmd> [args...])")
 	}
-	path := ra.Path
-	if path == "" {
-		path = "."
-	}
-	cfg, err := load.Load(path, load.LoadOptions{Env: ra.Env})
-	if err != nil {
-		return err
-	}
-	for _, warning := range cfg.Warnings {
-		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
-	}
-	res, err := resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
-	if err != nil {
-		// WP E4S2: resolve errors can quote raw values (§6.2 error
-		// scrubbing); secrets are removed with the *** placeholder.
-		return scrubbedError(cfg, nil, err)
+	frozenPath, frozenActive := resolveFrozen(ra.Frozen, env)
+	var (
+		cfg *load.Config
+		res resolve.Result
+		err error
+	)
+	if frozenActive {
+		if err := checkFrozenRejections("--path", ra.Path, nil, ra.Env, env); err != nil {
+			return err
+		}
+		var warnings []string
+		cfg, res, warnings, err = loadFrozen(frozenPath, env)
+		if err != nil {
+			return err
+		}
+		for _, warning := range warnings {
+			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+		}
+	} else {
+		path := ra.Path
+		if path == "" {
+			path = "."
+		}
+		cfg, err = load.Load(path, load.LoadOptions{Env: ra.Env})
+		if err != nil {
+			return err
+		}
+		for _, warning := range cfg.Warnings {
+			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+		}
+		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		if err != nil {
+			// WP E4S2: resolve errors can quote raw values (§6.2 error
+			// scrubbing); secrets are removed with the *** placeholder.
+			return scrubbedError(cfg, nil, err)
+		}
 	}
 	// WP E4S3: split warnings go to the raw stderr writer (bypassing
 	// the scrub pipe) and never quote the partial secret.

@@ -247,7 +247,8 @@ func TestRunRedactionEnvOverride(t *testing.T) {
 		}
 		var outBuf, errBuf bytes.Buffer
 		err := runRun(&RunArgs{Path: dir, Redact: "auto", Cmd: sh(`echo "$RUN_SECRET"`)},
-			&outBuf, &errBuf, func(io.Writer) bool { return true })
+			&outBuf, &errBuf, func(io.Writer) bool { return true },
+			frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
 		if err != nil {
 			t.Fatalf("run: %v", err)
 		}
@@ -310,7 +311,8 @@ func TestRunTTYStaysRaw(t *testing.T) {
 	}
 	var outBuf, errBuf bytes.Buffer
 	err := runRun(&RunArgs{Path: dir, Redact: "auto", Cmd: sh(`echo "$RUN_SECRET"`)},
-		&outBuf, &errBuf, func(io.Writer) bool { return true })
+		&outBuf, &errBuf, func(io.Writer) bool { return true },
+		frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
