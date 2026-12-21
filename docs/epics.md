@@ -4,7 +4,7 @@
 schemadatei-getriebene `.env`-Verwaltung (`.env.schema` als Single Source of Truth), mit
 Validierung/Coercion, Multi-Environment-Loading, Secrets (device-local Encryption, Redaction,
 Leak-Scanning) und `varlock run`-Artefakten (Frozen Env, injizierter Env-Blob). Grundlage ist
-die [Funktionsanalyse des Originals](./funktionsanalyse-varlock.md); designleitende Prinzipien:
+die [Funktionsanalyse des Originals](./varlock-functional-analysis.md); designleitende Prinzipien:
 [tenets.md](./tenets.md) (T1 stdlib-first, T2 latest stable Go); offene Entscheidungen:
 [decisions-open.md](./decisions-open.md).
 
@@ -232,7 +232,7 @@ werden, hinter explizitem Opt-in hier nachziehen.
   `_GOLOCK_*` / `__GOLOCK_*` (D9-Korrektur 2026-12-21: `GOLOCK` mit einem L — das vorherige
   `GOLLOCK` war ein Tippfehler; M1-Code `VARLOCK_*` → `GOLOCK_*`); Artefakt-Dateinamen (Frozen-File, Blob) neu gem.
   [ADR 0002](./adr/0002-clean-room-formate.md).
-- **Doku:** jede Story hält [funktionsanalyse-varlock.md](./funktionsanalyse-varlock.md)
+- **Doku:** jede Story hält [varlock-functional-analysis.md](./varlock-functional-analysis.md)
   und ihre Acceptance-Kriterien aktuell; nach erstem Code entsteht `docs/architecture.md`
   (po-Skill: architecture.md beschreibt den Ist-Zustand).
 

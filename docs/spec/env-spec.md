@@ -1,250 +1,250 @@
-# golock env-spec — Format-Spezifikation
+# golock env-spec — format specification
 
-**Status:** M1 (Core) — Parser-Sicht (`internal/envspec`). Diese Spezifikation beschreibt das
-golock-eigene Format und seine Parser-Semantik (clean-room gem.
-[ADR 0002](../adr/0002-clean-room-formate.md): keine Kompatibilitäts-Anspruch gegenüber
-varlock; die Funktionsanalyse §4 war Verhaltens-Inspiration).
-**Nicht Teil des Parsers** (downstream, E2+): Resolution, Ausführung, Coercion-Recursion,
-Validierungs-Optionen, Codegen.
+**Status:** M1 (core) — parser view (`internal/envspec`). This specification describes the
+golock-own format and its parser semantics (clean-room per
+[ADR 0002](../adr/0002-clean-room-formate.md): no compatibility claim toward varlock;
+the functional analysis §4 was behavioral inspiration).
+**Not part of the parser** (downstream, E2+): resolution, execution, coercion recursion,
+validation options, codegen.
 
-## 1. Dateistruktur
+## 1. File structure
 
-Eine env-spec-Datei ist eine Sequenz von genau fünf Knotentypen
+An env-spec file is a sequence of exactly five node types
 ([`ast.go`](../../internal/envspec/ast.go)):
 
-| Knot | Bedeutung |
+| Node | Meaning |
 |---|---|
-| `ConfigItem` | `KEY=value` (inkl. rohem Wert, Vor-/Nachkommentaren, Decorators, Position) |
-| `CommentBlock` | zusammenhängende Kommentarzeilen |
-| `Divider` | Kommentarzeile mit Inhalt `---…` oder `===…` (Rest ignoriert) |
-| `BlankLine` | leere / whitespace-only Zeile |
-| `Comment` (innerhalb Blöcke) | einzelne Kommentarzeile |
+| `ConfigItem` | `KEY=value` (incl. raw value, pre/post comments, decorators, position) |
+| `CommentBlock` | contiguous comment lines |
+| `Divider` | comment line whose content is `---…` or `===…` (rest ignored) |
+| `BlankLine` | empty / whitespace-only line |
+| `Comment` (inside blocks) | single comment line |
 
-- **Zeilenenden:** `\n` und `\r\n` gleichwertig; CRLF wird vor dem Parsen normalisiert.
-  Fehlerpositionen (`ParseError.Line/Column/Offset`) werden auf den **Originaltext**
-  zurückgemappt. Der Parser pannt nie: malformed Input ergibt `*ParseError`.
-- **Header:** Alle Knoten vor dem ersten `ConfigItem` bilden den Header (`File.Header`).
-  BlankLines/Dividers unterbrechen die Header-Sammlung nicht; nur das erste Item endet sie.
-  Decorator-Zeilen in Header-Blöcken werden zusätzlich zu `File.RootDecorators`
-  (Quellreihenfolge). Blöcke, die an ein Item gebunden sind (`PreComments`), sind
-  Item-Decorators, keine Root-Decorators.
-- **Anbindung:** Kommentarzeilen **direkt** über einem Item werden dessen `PreComments`;
-  eine **Leerzeile oder ein Divider bricht die Anbindung ab**. Post-Value-Kommentare
-  (`FOO=val # comment`) werden am Item gespeichert.
-- **Auskommentierte Items:** Kommentarzeilen im Muster `# KEY=value` (strikte Key-Grammatik,
-  dann `=`) tragen `CommentedItem=true` und gelten nicht als Item-Beschreibung.
+- **Line endings:** `\n` and `\r\n` are equivalent; CRLF is normalized before parsing.
+  Error positions (`ParseError.Line/Column/Offset`) are mapped back to the
+  **original text**. The parser never panics: malformed input yields `*ParseError`.
+- **Header:** all nodes before the first `ConfigItem` form the header (`File.Header`).
+  Blank lines/dividers do not interrupt header collection; only the first item ends it.
+  Decorator lines in header blocks additionally go to `File.RootDecorators`
+  (source order). Blocks bound to an item (`PreComments`) are item decorators, not root
+  decorators.
+- **Attachment:** comment lines **directly** above an item become its `PreComments`;
+  **a blank line or a divider breaks the attachment**. Post-value comments
+  (`FOO=val # comment`) are stored on the item.
+- **Commented-out items:** comment lines matching the pattern `# KEY=value` (strict key
+  grammar, then `=`) carry `CommentedItem=true` and do not count as an item description.
 
-## 2. Items und Keys
+## 2. Items and keys
 
 ```ebnf
 item      := [ indent ] [ "export" 1*space ] key "=" value [ post-comment ]
 key       := [A-Za-z_] [A-Za-z0-9_]*
-post-comment := "#" *[^\n]            (* nur außerhalb quoted regions; §5 *)
+post-comment := "#" *[^\n]            (* only outside quoted regions; §5 *)
 value     := …                        (* §4–§7 *)
 ```
 
-- **Keys sind strikt:** `[A-Za-z_][A-Za-z0-9_]*`. Kein `.`/`-` (golock-Entscheidung; die
-  permissive varlock-Grammatik war eine Diskrepanz §4.11.1).
-- **`export`-Präfix** wird toleriert und verworfen (fremde `.env`-Files lesbar;
-  Round-Trip-Wegschreiben beachtet das — Position/Key enthalten kein `export`).
-- **Items dürfen eingerückt sein.** Kommentarzeilen werden ebenfalls toleriert
-  (golock-Entscheidung abweichend von §4.11.3: eingerückte Kommentarzeilen sind **kein**
-  Syntaxfehler; der Einzug vor dem `#` wird beim Erfassen von `Comment.Raw` getrimmt).
-- Ein Key ohne `=` danach ist ein Parse-Fehler (`expected '=' after key …`).
+- **Keys are strict:** `[A-Za-z_][A-Za-z0-9_]*`. No `.`/`-` (golock decision; the
+  permissive varlock grammar was a discrepancy §4.11.1).
+- **The `export` prefix** is tolerated and discarded (foreign `.env` files stay
+  readable; round-trip writing accounts for that — position/key contain no `export`).
+- **Items may be indented.** Comment lines are tolerated as well (golock decision
+  deviating from §4.11.3: indented comment lines are **not** a syntax error; the indent
+  before the `#` is trimmed when capturing `Comment.Raw`).
+- A key without a following `=` is a parse error (`expected '=' after key …`).
 
-## 3. Kommentare und Decorators
+## 3. Comments and decorators
 
-- Kommentarzeile: `#`-eingeleitet (Einzug **vor** dem `#` erlaubt); `Comment.Raw` ist der
-  Inhalt hinter dem `#` — Whitespace **nach** dem `#` bleibt erhalten, der Einzug vor dem
-  `#` wird getrimmt.
-- **Divider:** Inhalt beginnt nach Trim mit `---` oder `===` (dokumentierte Zeichen;
-  golock folgt §4.11.2 = Doc-Verhalten, nicht der permissiven Grammatik). Divider sind
-  eigene Knoten, enden Comment-Runs und brechen die Item-Anbindung.
-- **Decorator-Zeile:** Kommentarzeile deren Inhalt (nach Trim) mit `@` beginnt
-  (`Comment.Kind = CommentDecorator`). Mehrere Decorator-Zeilen pro Item sind möglich
-  (Quellreihenfolge); mehrere Decorators **pro Zeile** gibt es **nicht** (golock-Deviation:
-  eine Zeile = ein Decorator — die varlock-Mehrfach-pro-Zeile-Regel wird nicht übernommen).
-- **Decorator-Syntax** ([`decorator.go`](../../internal/envspec/decorator.go)), permissiv:
+- Comment line: introduced by `#` (indent **before** the `#` allowed); `Comment.Raw` is
+  the content behind the `#` — whitespace **after** the `#` is preserved, the indent
+  before the `#` is trimmed.
+- **Divider:** content starts after trim with `---` or `===` (documented characters;
+  golock follows §4.11.2 = doc behavior, not the permissive grammar). Dividers are own
+  nodes, end comment runs and break the item attachment.
+- **Decorator line:** comment line whose content (after trim) starts with `@`
+  (`Comment.Kind = CommentDecorator`). Multiple decorator lines per item are possible
+  (source order); multiple decorators **per line** do **not** exist (golock deviation:
+  one line = one decorator — the varlock multiple-per-line rule is not adopted).
+- **Decorator syntax** ([`decorator.go`](../../internal/envspec/decorator.go)),
+  permissive:
 
-| Form | Bedeutung | Beispiel |
+| Form | Meaning | Example |
 |---|---|---|
-| `@name` | bare (≙ `name=true` in der Semantik-Schicht) | `# @sensitive` |
-| `@name=value` | Wert bis Zeilenende, **verbatim** (Expansion/Validierung E2) | `# @type=string(minLength=3)` |
-| `@name(args)` | Argumente bis zum **letzten** `)` der Zeile | `# @docs(zwei, drei)` |
+| `@name` | bare (≙ `name=true` in the semantics layer) | `# @sensitive` |
+| `@name=value` | value up to end of line, **verbatim** (expansion/validation E2) | `# @type=string(minLength=3)` |
+| `@name(args)` | arguments up to the **last** `)` of the line | `# @docs(two, three)` |
 
-  Name-Scan bis `=`, `(`, Whitespace oder Zeilenende; strikte Validierung
-  `[a-zA-Z][a-zA-Z0-9_]*` ist eine Downstream-Warnung (`ValidateDecoratorName`), kein
-  Parse-Fehler. `@name(` ohne beliebiges `)` in der Zeile ist ein `*ParseError` am `(`.
-  Decorator-Werte durchlaufen **keine** Expansion im Parser (E2).
+  Name scan up to `=`, `(`, whitespace or end of line; strict validation
+  `[a-zA-Z][a-zA-Z0-9_]*` is a downstream warning (`ValidateDecoratorName`), not a parse
+  error. `@name(` without any `)` in the line is a `*ParseError` at the `(`. Decorator
+  values do **not** undergo expansion in the parser (E2).
 
-## 4. Werte — Quotes und Rohtext
+## 4. Values — quotes and raw text
 
-Ein Item-Wert wird **raw** capturing gespeichert (`ConfigItem.Value`); Typisierung ist
-`ParseValue` (Schicht 2), Struktur- Parsing `ParseValueExpr` (Schicht 3, §7).
+An item value is stored **raw** (`ConfigItem.Value`); typing is `ParseValue` (layer 2),
+structural parsing `ParseValueExpr` (layer 3, §7).
 
-- **Trimmen:** Leading/Trailing-Whitespace eines unquoted Werts wird getrimmt
-  (`ParseValue`/`ParseValueExpr`); `ITEM=` (leer nach Trim) ist gültig und ergibt den
-  Zero-Value (required/optional-Policy ist E2).
-- **Single-line Quotes** (`'`, `"`, Backtick): immer String. Escapes (§4.3-Inspiration,
-  golock-Regel):
-  - `\<quote>` → Quote — **alle Stile**.
-  - `\$` → `$` und `\n` → Newline — **nur** `"` und Backtick.
-  - Single-quoted: **keine** Expansion, **kein** `\$`-Unescape (verbatim).
-  - Unbekannte Escapes behalten den Backslash wörtlich (kein stilles Rewrite).
-- **Rohe Newlines** in einzeiligen quoted Werten sind **nicht** erlaubt: ein Öffungs-Quote,
-  der die Zeile nicht schließt, ist ein `*ParseError` am Öffner (`unterminated quoted value`).
-- **Triple-Formen** `"""…"""` und ```` ```…``` ````: mehrzeilig; der Parser konsumiert Zeilen
-  bis zum passenden Closing-Triple. Inhalt bleibt **raw** (kein Escape-Processing, kein
-  Trimmen; Zeilenenden LF-normalisiert). Nach dem Closing-Triple ist nur Whitespace oder
-  `#`-Kommentar erlaubt. Unterminated bis EOF = `*ParseError` am Öffner.
+- **Trimming:** leading/trailing whitespace of an unquoted value is trimmed
+  (`ParseValue`/`ParseValueExpr`); `ITEM=` (empty after trim) is valid and yields the
+  zero value (required/optional policy is E2).
+- **Single-line quotes** (`'`, `"`, backtick): always string. Escapes (§4.3 inspiration,
+  golock rule):
+  - `\<quote>` → quote — **all styles**.
+  - `\$` → `$` and `\n` → newline — **only** `"` and backtick.
+  - Single-quoted: **no** expansion, **no** `\$`-unescape (verbatim).
+  - Unknown escapes keep the backslash literally (no silent rewrite).
+- **Raw newlines** in single-line quoted values are **not** allowed: an opening quote
+  that does not close on the line is a `*ParseError` at the opener
+  (`unterminated quoted value`).
+- **Triple forms** `"""…"""` and ```` ```…``` ````: multi-line; the parser consumes lines
+  until the matching closing triple. Content stays **raw** (no escape processing, no
+  trimming; line endings LF-normalized). After the closing triple only whitespace or a
+  `#` comment is allowed. Unterminated until EOF = `*ParseError` at the opener.
 
-## 5. `#`-Kommentare in Werten — Kontexttabelle
+## 5. `#` comments in values — context table
 
-`#` außerhalb quoted regions ist immer eine Kommentar-Grenze; was danach passiert,
-hängt vom Kontext ab:
+`#` outside quoted regions is always a comment boundary; what happens afterwards depends
+on the context:
 
-| Kontext | Verhalten |
+| Context | Behavior |
 |---|---|
-| Single-line Item-Wert | `#` bis Zeilenende = Post-Value-Kommentar (Wert hat keinen trailing Whitespace) |
-| Mehrzeiliges Literal (§8) | `#` bis Zeilenende = Kommentar, **entfernt** (Whitespace davor ist Separators-Whitespace, auch entfernt) |
-| Triple-Form | kein `#`-Handling im Inhalt (bis Closing-Triple alles Content); erst hinter dem Closing-Triple wie single-line |
-| Decorator-Zeile | das führende `#` ist der Marker; weitere `#` sind **Content** |
-| `ParseValueExpr` direkt (z. B. Funktionsargumente) | `#` ist **Content** (Funktionsargumente dürfen `#` enthalten) — Item-Werte erreichen `ParseValueExpr` jedoch schon comment-bereinigt |
+| Single-line item value | `#` to end of line = post-value comment (value has no trailing whitespace) |
+| Multi-line literal (§8) | `#` to end of line = comment, **removed** (whitespace before it is separator whitespace, also removed) |
+| Triple form | no `#` handling inside the content (everything until the closing triple is content); only after the closing triple like single-line |
+| Decorator line | the leading `#` is the marker; further `#` are **content** |
+| `ParseValueExpr` directly (e.g. function arguments) | `#` is **content** (function arguments may contain `#`) — item values, however, reach `ParseValueExpr` already comment-clean |
 
-In quoted regions ist `#` immer Content. `\#`escaped das `#` (entfernt den Kommentar-Start),
-belässt aber den Backslash wörtlich im Wert. Das gilt **sowohl** für das Post-Comment-Splitten
-von Single-Line-Werten als auch für das Scannen mehrzeiliger Literale (§8.1) — die
-Kommentar-Erkennung ist damit newline-unabhängig; ein `\X` außerhalb Quotes escaped das
-folgende Byte (es öffnet weder Kommentar noch Quote).
+Inside quoted regions `#` is always content. `\#` escapes the `#` (removes the comment
+start), but keeps the backslash literally in the value. This applies **both** to the
+post-comment splitting of single-line values and to scanning multi-line literals (§8.1) —
+comment detection is thus newline-independent; a `\X` outside quotes escapes the following
+byte (it opens neither comment nor quote).
 
-## 6. Auto-Coercion und Typen
+## 6. Auto-coercion and types
 
-**Auto-Coercion** (`InferType`, nie ein Fehler; unbekannte Formen → string):
+**Auto-coercion** (`InferType`, never an error; unknown forms → string):
 
-- Quoted (alle Stile inkl. Triple) → **immer string**.
-- Exakt `true`/`false` (case-sensitiv) → bool.
-- Integer: Round-Trip sicher (`FormatInt(v) == input`), kein Vorzeichen/Leading-Zeros/Hex/
-  Exponent, `|v| ≤ 9007199254740991` (JS `MAX_SAFE_INTEGER`) → int.
-- Float: Round-Trip über `FormatFloat('g', -1, 64)` → float. **Abweichung zu JS:**
-  Exponent-Schreibweisen (`1e-7`), `-0`, `.5`, `1.50` bleiben **strings**.
-- `null` wird bewusst **nicht** gcoercet.
+- Quoted (all styles incl. triple) → **always string**.
+- Exactly `true`/`false` (case-sensitive) → bool.
+- Integer: round-trip safe (`FormatInt(v) == input`), no sign/leading zeros/hex/
+  exponent, `|v| ≤ 9007199254740991` (JS `MAX_SAFE_INTEGER`) → int.
+- Float: round-trip via `FormatFloat('g', -1, 64)` → float. **Deviation from JS:**
+  exponent notations (`1e-7`), `-0`, `.5`, `1.50` stay **strings**.
+- `null` is deliberately **not** coerced.
 
-**Explizite Typen** (`ParseValue(raw, t)`, [`types.go`](../../internal/envspec/types.go)):
-`string`, `int`, `float`, `bool`, `url`, `timestamp`, `path` (+ Aliase `integer`, `number`,
-`boolean`, `datetime`, `text`; exakt, case-sensitiv). Pipeline: Unquote → **Trimmen**
-(alle Typen außer string) → Validieren. **Leerer Inhalt überspringt die Validierung**
-(zero typed fields). Typ-Validierung (M1-Basics):
+**Explicit types** (`ParseValue(raw, t)`,
+[`types.go`](../../internal/envspec/types.go)): `string`, `int`, `float`, `bool`, `url`,
+`timestamp`, `path` (+ aliases `integer`, `number`, `boolean`, `datetime`, `text`; exact,
+case-sensitive). Pipeline: unquote → **trim** (all types except string) → validate.
+**Empty content skips validation** (zero typed fields). Type validation (M1 basics):
 
-| Typ | Regel |
+| Type | Rule |
 |---|---|
-| `int` | `strconv.ParseInt` base 10 (kein Hex) |
-| `float` | `strconv.ParseFloat` (akzeptiert auch `inf`/`NaN`-Spellings) |
+| `int` | `strconv.ParseInt` base 10 (no hex) |
+| `float` | `strconv.ParseFloat` (also accepts `inf`/`NaN` spellings) |
 | `bool` | `t/true/yes/on/1` ↔ `f/false/no/off/0` (case-insensitive) |
-| `url` | `net/url` Parse; scheme **und** host erforderlich (M1-Basics; Options-Set später) |
+| `url` | `net/url` parse; scheme **and** host required (M1 basics; option set later) |
 | `timestamp` | RFC 3339 |
-| `path` | kein NUL-Byte |
+| `path` | no NUL byte |
 
-`Value.Text` ist immer die kanonische Export-Form (z. B. int dezimal, timestamp RFC 3339,
-url/path getrimmt ohne Normalisierung).
+`Value.Text` is always the canonical export form (e.g. int decimal, timestamp RFC 3339,
+url/path trimmed without normalization).
 
 ## 7. Expansion (`Expand`, E1S4)
 
-Expansion gilt für Item-Werte, Dekorator-Werte und Funktionsargumente (rekursiv).
-Ein-Durchgang-Semantik (keine Multi-Pass-Ordnung):
+Expansion applies to item values, decorator values and function arguments (recursively).
+Single-pass semantics (no multi-pass ordering):
 
-| Syntax | Ergibt |
+| Syntax | Yields |
 |---|---|
-| `'…'` | wörtlicher Literal-Abschnitt: keine Expansion, keine Escapes; unterminated = Fehler |
-| `$NAME` | Ref; `NAME = [A-Za-z_][A-Za-z0-9_]*` (keine Dots) |
-| `${NAME}` | Ref; Dots erlaubt (`[A-Za-z_][A-Za-z0-9_.]*`) |
-| `${NAME:-default}` / `${NAME-default}` | Fallback; **Operatoren werden nicht unterschieden**; Default läuft bis zum passenden `}` (`{`/`}` werden beim Zählen mitgezählt, single-quoted Abschnitte übersprungen) |
-| `$(cmd)` | Exec; Klammern balanciert, quote-/backslash-bewusst; Text bleibt raw; unbalanced = Fehler |
-| `\$` | wörtliches `$` — **in allen Kontexten** (golock-Normalisierung) |
-| sonstiges `$` / `\X` | `$` bzw. Backslash wörtlich |
+| `'…'` | literal section: no expansion, no escapes; unterminated = error |
+| `$NAME` | ref; `NAME = [A-Za-z_][A-Za-z0-9_]*` (no dots) |
+| `${NAME}` | ref; dots allowed (`[A-Za-z_][A-Za-z0-9_.]*`) |
+| `${NAME:-default}` / `${NAME-default}` | fallback; **operators are not distinguished**; default runs until the matching `}` (`{`/`}` are counted while tallying, single-quoted sections skipped) |
+| `$(cmd)` | exec; parentheses balanced, quote-/backslash-aware; text stays raw; unbalanced = error |
+| `\$` | literal `$` — **in all contexts** (golock normalization) |
+| other `$` / `\X` | `$` resp. backslash literally |
 
-- **golock-Abweichung 1:** Der Default ist selbst ein vollwertiges Expression —
-  `${FOO:-$BAR}` ergibt `Fallback{Ref(FOO), Ref(BAR)}` (behebt den varlock-Multi-Pass-Defekt).
-  `${FOO:-}` ergibt einen existierenden, leeren Default. **Defaults werden nicht getrimmt**
-  ( Leading-Whitespace/Newlines sind Teil des Defaults — auch über Zeilen, §8).
-- Gemischte Formen kollabieren zu Concat; eine einzelne Form wird direkt zurückgegeben
-  (minimale Nesting).
-- Zirkel-Erkennung ist **nicht** Parser-Aufgabe (loader-seitig, E2).
+- **golock deviation 1:** the default is itself a full expression — `${FOO:-$BAR}` yields
+  `Fallback{Ref(FOO), Ref(BAR)}` (fixes the varlock multi-pass defect). `${FOO:-}` yields
+  an existing, empty default. **Defaults are not trimmed** (leading whitespace/newlines
+  are part of the default — also across lines, §8).
+- Mixed forms collapse to concat; a single form is returned directly (minimal nesting).
+- Cycle detection is **not** the parser's job (loader-side, E2).
 
-## 8. Literale, Calls und Mehrzeiligkeit (`ParseValueExpr`, E1S6/E1S5)
+## 8. Literals, calls and multi-line (`ParseValueExpr`, E1S6/E1S5)
 
-`ParseValueExpr` parst Wert-Ausdrücke über `Expand` hinaus (nur Parsen — Resolution/
-Ausführung ist E2). Dispatch nach Trim:
+`ParseValueExpr` parses value expressions beyond `Expand` (parsing only — resolution/
+execution is E2). Dispatch after trim:
 
 ```ebnf
 object   := "{" [ entry { "," entry } [","] ] "}"
 entry    := identifier "=" expr
 array    := "[" [ expr { "," expr } [","] ] "]"
 call     := identifier "(" [ arg { "," arg } [","] ] ")"
-arg      := expr | identifier "=" expr        (* named; s. Limitierung unten *)
+arg      := expr | identifier "=" expr        (* named; see limitation below *)
 expr     := object | array | call | leaf
-leaf     := Expand-Formen (§7): $VAR, ${…}, $(…), quoted, plain text
+leaf     := Expand forms (§7): $VAR, ${…}, $(…), quoted, plain text
 ```
 
-- **Objekte:** Keys sind Identifiers, Separator ist `=` (nicht JSON `:`); Trailing-Comma
-  erlaubt; Werte nesten rekursiv.
-- **Arrays:** Elemente nesten; Trailing-Comma erlaubt.
-- **Calls:** positional + named gemischt, nestelbar. Named-Argumente werden als
-  **Single-Entry-ExprObject** in `Args` repräsentiert (WP-Feldliste gibt `ExprCall` nur
-  Name + []Expr). **Bekannte Limitierung (E2):** `fn({a=1})` (positional) und `fn(a=1)`
-  (named) sind nicht unterscheidbar; Multi-Entry-Objekte sind eindeutig.
-- **Unquoted Funktionsargumente** dürfen auf Tier-0 keine unquotierten
-  Spaces/Tabs/Newlines (`\r`) enthalten — ein solches Argument ist ein Fehler
-  (`fn(foo bar)`), **nie** ein String. Kommas auf Tier-0 sind Argument-Trenner,
-  `)` schließt den Call; Spaces innerhalb nestseder Bracket/Quote-Ausdrücke sind fein.
-- **Fallback-Regeln:**
-  - Unparsebarer Wert, der mit `{` oder `[` beginnt → **verbatim Literal-String** (nie
-    Fehler; der Fallback-Text wird **nicht** expandiert — ein Fallback darf nie scheitern).
-  - Wert, der wie ein Call aussieht (Identifier direkt vor `(`) aber nicht parst →
-    **Fehler**, nie String.
-  - Andere Expand-Syntaxfehler in Leaf-Positionen propagieren (E1S4-Vertrag).
+- **Objects:** keys are identifiers, separator is `=` (not JSON `:`); trailing comma
+  allowed; values nest recursively.
+- **Arrays:** elements nest; trailing comma allowed.
+- **Calls:** positional + named mixed, nestable. Named arguments are represented as
+  **single-entry ExprObject** in `Args` (the WP field list gives `ExprCall` only name +
+  []Expr). **Known limitation (E2):** `fn({a=1})` (positional) and `fn(a=1)` (named) are
+  indistinguishable; multi-entry objects are unambiguous.
+- **Unquoted function arguments** may not contain unquoted spaces/tabs/newlines (`\r`) at
+  tier 0 — such an argument is an error (`fn(foo bar)`), **never** a string. Commas at
+  tier 0 are argument separators, `)` closes the call; spaces inside nested
+  bracket/quote expressions are fine.
+- **Fallback rules:**
+  - Unparseable value starting with `{` or `[` → **verbatim literal string** (never an
+    error; the fallback text is **not** expanded — a fallback must never fail).
+  - Value that looks like a call (identifier directly before `(`) but does not parse →
+    **error**, never string.
+  - Other Expand syntax errors in leaf positions propagate (E1S4 contract).
 
-### 8.1 Mehrzeilige Literale (E1S5)
+### 8.1 Multi-line literals (E1S5)
 
-Ein `{`/`[`/Call-Wert, dessen Öffner **nicht** auf der Öffnungszeile schließt,
-konsumiert Folgezeilen bis das Bracket-Nest schließt (Parser-Schicht, `scanLiteral`):
+A `{`/`[`/call value whose opener does **not** close on the opening line consumes
+following lines until the bracket nest closes (parser layer, `scanLiteral`):
 
-- **`#`-Kommentare** außerhalb Quotes werden bis Zeilenende entfernt (§5);
-  Whitespace zwischen Content und entferntem Kommentar ist Separators-Whitespace
-  (ebenfalls entfernt). Comment-only-Zeilen tragen eine leere Zeile bei.
-- **Zusammenführung:** Zeilen werden mit **LF** verbunden (CRLF vorgeschaltet normalisiert).
-  Der rohe `ConfigItem.Value` enthält opener…closer **inklusive** Newlines, comment-frei.
-- **Quotes** (`'`, `"`, Backtick, `\X`-Escapes) werden beim Scannen übersprungen; eine
-  Quote, die ein Zeilenende offen lässt, läuft über die nächste Zeile weiter.
-  `#` innerhalb Quotes ist Content.
-- **Schließzeile:** hinter dem schließenden Bracket ist nur Whitespace oder ein
-  `#`-Kommentar erlaubt (Post-Value-Kommentar, gleiche Regeln wie single-line);
-  sonst `*ParseError` (`unexpected content after closing bracket`).
-- **Unterminated** bis EOF:
-  - Wurde auf der Öffnungszeile ein `#`-Kommentar gestrippt (der Wert schließt aber nie),
-    gilt das **single-line-Verhalten wie vor E1S5**: Raw-Capture bis zum `#`, Rest ist
-    Post-Value-Kommentar (`A=fn(a#b)` → Wert `fn(a` + Kommentar `#b)`) — kein
-    Document-Killer.
-  - Sonst `*ParseError` am Wert-Start: bleibt der Wert auf der Öffnungszeile
-    (`A={"x": "b}`, `A={`), lautet die Message `unterminated value`; erstreckt sich das
-    Scannen über mehrere Zeilen (`BAD={\nx=1`), `unterminated multi-line value`.
-  Damit gilt seit E1S5: ein geöffneter `{`/`[`/Call-Wert **muss** schließen
-  (vorher blieb `FOO={` ein roher String-Wert).
-- **Single-line-Regression:** Schließt der Öffner auf der Öffnungszeile, gilt exakt die
-  alte Verhalten — Raw-Capture via Post-Comment-Split, Trailing-Content bleibt im Wert
-  (Literal-Fallback-Domäne), keine Zeilen-Konsumtion.
-- **Expr-Sicht:** `ParseValueExpr` selbst stripspt keine Kommentare (Item-Werte kommen
-  comment-bereinigt an); Bracket-Scanning und Part-Trimming sind newline-agnostisch,
-  mehrzeilige Rohwerte parsen direkt.
+- **`#` comments** outside quotes are removed to end of line (§5); whitespace between
+  content and removed comment is separator whitespace (also removed). Comment-only lines
+  contribute an empty line.
+- **Joining:** lines are joined with **LF** (preceding CRLF normalized). The raw
+  `ConfigItem.Value` contains opener…closer **including** newlines, comment-free.
+- **Quotes** (`'`, `"`, backtick, `\X` escapes) are skipped while scanning; a quote that
+  leaves a line end open continues over the next line. `#` inside quotes is content.
+- **Closing line:** behind the closing bracket only whitespace or a `#` comment is
+  allowed (post-value comment, same rules as single-line); otherwise `*ParseError`
+  (`unexpected content after closing bracket`).
+- **Unterminated** until EOF:
+  - If a `#` comment was stripped on the opening line (but the value never closes), the
+    **single-line behavior as before E1S5** applies: raw capture up to the `#`, the rest
+    is a post-value comment (`A=fn(a#b)` → value `fn(a` + comment `#b)`) — no document
+    killer.
+  - Otherwise `*ParseError` at the value start: if the value stays on the opening line
+    (`A={"x": "b}`, `A={`), the message is `unterminated value`; if scanning extends over
+    multiple lines (`BAD={\nx=1`), `unterminated multi-line value`.
+  Since E1S5 this means: an opened `{`/`[`/call value **must** close (beforehand `FOO={`
+  stayed a raw string value).
+- **Single-line regression:** if the opener closes on the opening line, exactly the old
+  behavior applies — raw capture via post-comment split, trailing content stays in the
+  value (literal-fallback domain), no line consumption.
+- **Expr view:** `ParseValueExpr` itself strips no comments (item values arrive
+  comment-clean); bracket scanning and part trimming are newline-agnostic, multi-line raw
+  values parse directly.
 
-## 9. Fehlermodell
+## 9. Error model
 
-Alle Syntaxfehler sind `*ParseError` mit `Message`, `Line`, `Column`, `Offset`
-(1-based Line/Column; Offset auf Originaltext inkl. CRLF). Der Parser bricht am ersten
-Fehler ab. Werte-Ebene (`ParseValue`/`ParseValueExpr`) liefert gewöhnliche Errors
-(`errors.As`-tauglich, `callSyntaxError` intern für Call-Formen); kein Panic.
+All syntax errors are `*ParseError` with `Message`, `Line`, `Column`, `Offset` (1-based
+line/column; offset on the original text incl. CRLF). The parser stops at the first
+error. The value level (`ParseValue`/`ParseValueExpr`) returns ordinary errors
+(`errors.As`-compatible, `callSyntaxError` internally for call forms); no panic.
 
-## 10. Nicht-Ziele (M1)
+## 10. Non-goals (M1)
 
-Resolution/Referenz-Auflösung, Exec-Ausführung, `@type`-Wiring, Options-Validierung,
-Sensitivität/Redaction, Codegen, `Config.Items`-Sorting und Backslash-`\\`-Unescape-Kollaps
-(s. `docs/tasks/E1S5.md` Out-of-scope: separate Follow-ups).
+Resolution/reference resolution, exec execution, `@type` wiring, option validation,
+sensitivity/redaction, codegen, `Config.Items` sorting and backslash `\\`-unescape
+collapse (see `docs/tasks/E1S5.md` out-of-scope: separate follow-ups).

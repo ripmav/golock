@@ -5,7 +5,7 @@
 
 Stand: Planungsphase — es existiert noch kein Go-Code. Arbeitsgrundlage:
 
-- Funktionsanalyse des Originals: [`docs/funktionsanalyse-varlock.md`](./docs/funktionsanalyse-varlock.md)
+- Funktionsanalyse des Originals: [`docs/varlock-functional-analysis.md`](./docs/varlock-functional-analysis.md)
 - Plan (Epics/Stories, Entscheidungen, Tenets): [`docs/epics.md`](./docs/epics.md),
   [`docs/decisions-open.md`](./docs/decisions-open.md), [`docs/tenets.md`](./docs/tenets.md)
 

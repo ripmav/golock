@@ -2,7 +2,7 @@
 // values at rest (WP E5S1, Epic E5, Milestone 2).
 //
 // The scheme is ECIES, inspired by the design documented in
-// docs/funktionsanalyse-varlock.md §6.4, but — per ADR 0002
+// docs/varlock-functional-analysis.md §6.4, but — per ADR 0002
 // (docs/adr/0002-clean-room-formate.md) — it is a clean-room
 // implementation with its own envelope: no varlock wire compatibility,
 // no interop fixtures.

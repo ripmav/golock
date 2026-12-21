@@ -1,5 +1,5 @@
 // Package streamredact scrubs sensitive values out of child-process
-// output streams (WP E4S3, Funktionsanalyse §6.2: per-stream redaction
+// output streams (WP E4S3, functional analysis §6.2: per-stream redaction
 // for `run` with pipe/redirect detection, chunk holdback, split
 // warning and post-exit drain).
 //
@@ -36,7 +36,7 @@ import (
 	"time"
 )
 
-// Timing defaults (Funktionsanalyse §6.2).
+// Timing defaults (functional analysis §6.2).
 const (
 	// DefaultHoldback is the default chunk-holdback window: buffered
 	// bytes are flushed after this delay so secrets across chunk
