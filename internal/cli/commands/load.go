@@ -52,7 +52,9 @@ type LoadArgs struct {
 // NewLoadCommand returns the load command (WP E3S2): it loads the
 // env-spec config via load.Load, resolves values via resolve.Resolve
 // and renders them to stdout in the selected format. Non-fatal load
-// warnings are written to stderr.
+// warnings are written to stderr. Since E5S4 the golock() resolver is
+// wired in: golock("local:…") values are decrypted, golock(<prompt>)
+// placeholders prompt (stderr) and write back (E5S3 resolver).
 func NewLoadCommand(stdout, stderr io.Writer) *cli.Command {
 	return &cli.Command{
 		Name: "load",
@@ -85,7 +87,7 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, err := resolve.NewEngine().Resolve(cfg)
+	res, err := resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
 	if err != nil {
 		// WP E4S2: resolve errors can quote raw values (§6.2 error
 		// scrubbing); secrets are removed with the *** placeholder.

@@ -55,7 +55,10 @@ type RunArgs struct {
 // env-spec config via load.Load, resolves values via
 // resolve.Resolve and starts a child process whose environment is the
 // ambient environment plus the resolved values (run values win), with
-// __GOLOCK_RUN=1 set. The child's stdout/stderr pass through
+// __GOLOCK_RUN=1 set. Since E5S4 the golock() resolver is wired in:
+// golock("local:…") values are decrypted, golock(<prompt>)
+// placeholders prompt (stderr) and write back (E5S3 resolver). The
+// child's stdout/stderr pass through
 // streamredaction pipes (WP E4S3, §6.2): per-stream auto policy (TTY
 // raw, pipe/redirect scrubbed, --redact and _GOLOCK_REDACT_STDOUT
 // overrides), 100ms chunk holdback with secret-prefix retention, split
@@ -93,7 +96,7 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool) e
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	res, err := resolve.NewEngine().Resolve(cfg)
+	res, err := resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
 	if err != nil {
 		// WP E4S2: resolve errors can quote raw values (§6.2 error
 		// scrubbing); secrets are removed with the *** placeholder.
