@@ -9,7 +9,7 @@ import (
 // WP E2S3 tests: @currentEnv detection + early resolve, .env.<env>
 // loading, --env fallback/override, process.env override, two-pass
 // propagation through imports, error when the flag is nowhere defined,
-// and the VARLOCK_ENV auto-detect core (platform recognition).
+// and the GOLOCK_ENV auto-detect core (platform recognition).
 
 // clearPlatformMarkers clears every marker variable used by the
 // platform detection so tests are independent of the host environment.
@@ -402,7 +402,7 @@ func TestDetectPlatform(t *testing.T) {
 	}
 }
 
-func TestDetectVarlockEnv(t *testing.T) {
+func TestDetectGolockEnv(t *testing.T) {
 	tests := []struct {
 		name    string
 		setEnv  string
@@ -419,22 +419,22 @@ func TestDetectVarlockEnv(t *testing.T) {
 				k, v, _ := strings.Cut(tt.setEnv, "=")
 				t.Setenv(k, v)
 			}
-			env, info := detectVarlockEnv()
+			env, info := detectGolockEnv()
 			if env != tt.wantEnv {
-				t.Errorf("detectVarlockEnv() env = %q, want %q", env, tt.wantEnv)
+				t.Errorf("detectGolockEnv() env = %q, want %q", env, tt.wantEnv)
 			}
 			if info.isCI != (tt.wantEnv == "preview") {
-				t.Errorf("detectVarlockEnv() info = %+v, inconsistent with env %q", info, tt.wantEnv)
+				t.Errorf("detectGolockEnv() info = %+v, inconsistent with env %q", info, tt.wantEnv)
 			}
 		})
 	}
 }
 
-func TestVarlockEnvFlagEndToEnd(t *testing.T) {
+func TestGolockEnvFlagEndToEnd(t *testing.T) {
 	newDir := func(t *testing.T) string {
 		t.Helper()
 		dir := t.TempDir()
-		writeFile(t, dir, ".env.schema", "# @currentEnv=$VARLOCK_ENV\n")
+		writeFile(t, dir, ".env.schema", "# @currentEnv=$GOLOCK_ENV\n")
 		writeFile(t, dir, ".env.development", "WHERE=dev\n")
 		writeFile(t, dir, ".env.preview", "WHERE=preview\n")
 		return dir
@@ -473,7 +473,7 @@ func TestVarlockEnvFlagEndToEnd(t *testing.T) {
 	t.Run("explicit process env beats auto-detect", func(t *testing.T) {
 		clearPlatformMarkers(t)
 		t.Setenv("CIRCLECI", "true")
-		t.Setenv("VARLOCK_ENV", "test")
+		t.Setenv("GOLOCK_ENV", "test")
 		cfg, err := Load(newDir(t), LoadOptions{})
 		if err != nil {
 			t.Fatalf("Load error = %v", err)
@@ -487,7 +487,7 @@ func TestVarlockEnvFlagEndToEnd(t *testing.T) {
 		clearPlatformMarkers(t)
 		t.Setenv("CIRCLECI", "true")
 		dir := t.TempDir()
-		writeFile(t, dir, ".env.schema", "# @currentEnv=$VARLOCK_ENV\n\nVARLOCK_ENV=staging\n")
+		writeFile(t, dir, ".env.schema", "# @currentEnv=$GOLOCK_ENV\n\nGOLOCK_ENV=staging\n")
 		writeFile(t, dir, ".env.staging", "WHERE=staging\n")
 		cfg, err := Load(dir, LoadOptions{})
 		if err != nil {

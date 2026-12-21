@@ -76,7 +76,7 @@ func TestRunEnvInjection(t *testing.T) {
 		want   string
 	}{
 		{name: "resolved value reaches child", script: `echo "$RUN_PLAIN"`, want: "visible\n"},
-		{name: "__VARLOCK_RUN=1 is set", script: `echo "$__VARLOCK_RUN"`, want: "1\n"},
+		{name: "__GOLOCK_RUN=1 is set", script: `echo "$__GOLOCK_RUN"`, want: "1\n"},
 		{name: "ambient env passes through", script: `echo "$RUN_AMBIENT_ONLY"`, want: "from-ambient\n"},
 	}
 	for _, tt := range tests {
