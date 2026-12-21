@@ -1,0 +1,157 @@
+# golock
+
+_Also available in [Deutsch](README.de.md)._
+
+Schema-file-driven `.env` management — validation, secrets and
+multi-environment configuration in a single declarative `.env.schema`.
+
+`golock` is a clean-room reimplementation in [Go](https://go.dev) of the
+env-var tool [varlock](https://github.com/dmno-dev/varlock). Inspired by
+varlock's feature set, but **without wire/format compatibility**: its own
+schema format, its own envelopes, its own namespace (`GOLOCK_*`).
+
+[![CI](https://github.com/ripmav/golock/actions/workflows/test.yml/badge.svg)](https://github.com/ripmav/golock/actions/workflows/test.yml)
+[![Go](https://img.shields.io/badge/go-1.27.5-00ADD8?logo=go\&logoColor=white)](https://go.dev)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+
+## Features
+
+- **Declarative schema** — `.env.schema` with types, required/optional policy,
+  defaults and decorators (`@sensitive`, `@public`, `@type`, `@required`, `@docs`, …).
+- **Value resolution** — references (`$VAR`, `${VAR:-default}`), command expansion
+  (`$(cmd)`) and the `golock()` resolver for secrets.
+- **Sensitivity & redaction** — values are sensitive by default; redaction
+  (▒ mask) in `--agent`, `explain` and `run`.
+- **Secrets at rest** — `golock("…")` prompts interactively, encrypts (ECIES
+  P-256) and writes the value atomically back into the schema file.
+- **Multi-environment** — `@currentEnv` + merging of multiple env sources.
+- **Frozen env** — build-time resolution as an encrypted `.golock-frozen-env`
+  artifact; runtime without CLI, `.env` or resolver credentials.
+- **Blob transport** — `__GOLOCK_ENV` blob (AES-256-GCM) for serverless and
+  nested `run` invocations, with drift check.
+- **Stdlib-first** — deliberately minimal: only `alecthomas/kong` (CLI) and
+  `google/uuid` (UUID validation) as dependencies.
+
+## Installation
+
+From source (requires Go ≥ 1.27.5):
+
+```bash
+git clone https://github.com/ripmav/golock.git
+cd golock
+go build -o golock ./cmd/golock
+# optionally into PATH:
+sudo mv golock /usr/local/bin/
+```
+
+Once releases exist, also via `go install`:
+
+```bash
+go install github.com/ripmav/golock/cmd/golock@latest
+```
+
+## Quickstart
+
+```bash
+# 1. Onboard a directory: scans .env files and generates .env.schema
+golock init
+
+# 2. Review and adjust the schema
+$EDITOR .env.schema
+
+# 3. Load, resolve and print the values
+golock load
+
+# 4. Run a command with the variables injected
+golock run -- ./myapp
+```
+
+Example `.env.schema`:
+
+```ini
+# .env.schema
+
+# @public — not sensitive, never redacted
+APP_NAME="golock-demo"
+
+# Default is @sensitive — redacted in --agent/explain/run
+DATABASE_URL=postgres://localhost:5432/app
+
+# Fallback with default
+GOLOCK_HOME=${HOME:-/tmp}
+
+# Command expansion at build/load time
+GIT_COMMIT=$(git rev-parse HEAD)
+
+# Prompt interactively, then write it back encrypted into the file
+API_KEY=golock("Enter API key")
+```
+
+## CLI commands
+
+| Command | Purpose |
+|---|---|
+| `load [<path>]` | Load the schema, resolve values, print them (`--format`, `--agent`, `--filter`, `--frozen`). |
+| `run <cmd> …` | Run a command with the resolved variables injected (`--redact`, `--frozen`). |
+| `printenv <key>` | Print the resolved value of a single key. |
+| `explain <key>` | Explain where a key comes from and how it resolves. |
+| `init` | Onboard a directory: scan `.env` files, generate `.env.schema`. |
+| `generate-key [<key-id>]` | Generate a P-256 key pair and store it in the key store. |
+| `list-key` | List the stored key pairs. |
+| `delete-key [<key-id>]` | Delete a stored key pair (no undo). |
+| `encrypt` | Encrypt a value (stdin/prompt) or a file's sensitive values in place. |
+| `reveal [<path>]` | Decrypt and print a config's sensitive encrypted values. |
+| `lock` | Invalidate the session (no-op on the file backend). |
+| `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
+
+Every command documents itself: `golock <command> --help`.
+
+## Schema format
+
+The schema is a `.env.schema` file with `KEY=value` items, comment blocks
+and decorator lines (`# @name`). Values support quotes, expansion
+(`$VAR`, `${VAR:-default}`, `$(cmd)`), references and calls.
+
+Full specification: **[docs/spec/env-spec.md](docs/spec/env-spec.md)**.
+
+## Secrets & encryption
+
+Two separate crypto schemes (both pure Go stdlib):
+
+- **Local encryption (at rest)** — `golock("local:<…>")` values in the
+  schema file: ECIES (P-256 ECDH + HKDF + AES-256-GCM), envelope `GLEN`.
+  Key management via `generate-key`/`list-key`/`delete-key` (file backend,
+  mode 0600). Details: functional analysis §6.4.
+- **Blob encryption** — frozen file and `__GOLOCK_ENV` blob:
+  AES-256-GCM with a symmetric 256-bit key from `_GOLOCK_ENV_KEY`,
+  envelope `golock:blob:v1:`. Details: functional analysis §6.3 / §7.1.
+
+Both are clean-room formats — **no** interoperability with varlock.
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/spec/env-spec.md](docs/spec/env-spec.md) | Schema format specification. |
+| [docs/funktionsanalyse-varlock.md](docs/funktionsanalyse-varlock.md) | Functional analysis of the original (behavioral inspiration). |
+| [docs/epics.md](docs/epics.md) | Implementation plan (epics/stories). |
+| [docs/adr/](docs/adr/) | Architecture decisions (ADR 0001–0006). |
+| [docs/tenets.md](docs/tenets.md) | Design principles (T1 stdlib-first, T2 latest Go). |
+
+## Development
+
+```bash
+go build ./...        # build
+go test ./...         # tests (without -race; CI runs it)
+go vet ./...          # static analysis
+```
+
+The version is injected at build time:
+
+```bash
+go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=v0.1.0" ./cmd/golock
+```
+
+## License
+
+[MIT](LICENSE) © 2026 Sebastian Burmester
