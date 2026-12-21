@@ -121,7 +121,7 @@ func (s *Store) Generate(keyID string) (*KeyPair, error) {
 	if err := os.MkdirAll(s.KeysDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("encryption: create keys directory %s: %w", s.KeysDir(), err)
 	}
-	if err := writeFile0600(path, data); err != nil {
+	if err := writeFile(path, data, keyFilePerm); err != nil {
 		return nil, err
 	}
 	return kp, nil
@@ -227,11 +227,11 @@ func (s *Store) Delete(keyID string) error {
 	return nil
 }
 
-// writeFile0600 writes data to path atomically (temp file in the same
-// directory + rename) with mode 0600, enforcing the mode even under a
-// restrictive umask (os.OpenFile's perm is masked by umask). Any
-// failure cleans up the temp file.
-func writeFile0600(path string, data []byte) (err error) {
+// writeFile writes data to path atomically (temp file in the same
+// directory + rename) with the given mode, enforcing the mode even
+// under a restrictive umask (os.OpenFile's perm is masked by umask).
+// Any failure cleans up the temp file.
+func writeFile(path string, data []byte, mode os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".golock-key-*.tmp")
 	if err != nil {
@@ -243,10 +243,10 @@ func writeFile0600(path string, data []byte) (err error) {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	// Enforce 0600 regardless of umask (CreateTemp already uses 0600;
-	// the explicit chmod also fixes a pre-existing umask edge on some
-	// platforms).
-	if err = tmp.Chmod(keyFilePerm); err != nil {
+	// Enforce the mode regardless of umask (CreateTemp already uses
+	// 0600; the explicit chmod also fixes a pre-existing umask edge on
+	// some platforms).
+	if err = tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("encryption: chmod temp key file %s: %w", tmpName, err)
 	}
