@@ -25,6 +25,16 @@ const (
 	MinPayloadLen = NonceLen + gcmTagLen
 )
 
+// IsEnvelope reports whether data starts with the envelope magic. It
+// is a cheap format hint for readers that accept both envelopes and
+// plaintext documents (the frozen loader, E6S3): a true result does
+// NOT guarantee a valid envelope — [Key.Decrypt] still verifies the
+// full structure and the GCM tag (a magic-prefixed but otherwise
+// corrupt file fails there with [ErrMalformed], never silently).
+func IsEnvelope(data []byte) bool {
+	return len(data) >= len(magic) && string(data[:len(magic)]) == magic
+}
+
 // Encrypt encrypts plaintext with the key and returns the envelope as
 // text: magic + base64(iv || ciphertext || tag) (see the package doc).
 // Every call uses a fresh random nonce, so encrypting the same
