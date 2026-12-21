@@ -147,16 +147,26 @@ func loadFrozen(path string, env frozenEnv) (*load.Config, resolve.Result, []str
 	if err != nil {
 		return nil, nil, warnings, err
 	}
+	cfg, res, err := applyFrozenDoc(doc, env)
+	if err != nil {
+		return nil, nil, warnings, err
+	}
+	return cfg, res, warnings, nil
+}
+
+// applyFrozenDoc applies an already-read frozen document through the
+// frozen runtime routes (WP E6S3; shared with the E6S4 __GOLOCK_ENV
+// blob transport): freeze.Apply (boot overrides + validation) plus the
+// synthetic redaction config. Boot validation errors are scrubbed
+// (§6.2) — Apply computes every value even when it fails, so the
+// result doubles as complete scrubbing material.
+func applyFrozenDoc(doc *freeze.Document, env frozenEnv) (*load.Config, resolve.Result, error) {
 	res, applyErr := freeze.Apply(doc, env.lookup)
 	cfg := frozenConfig(doc)
 	if applyErr != nil {
-		// Boot validation errors can quote values (typeconv renders
-		// them with %q): scrub the §6.2 secrets from the message.
-		// Apply computes every value even when it fails, so the
-		// result doubles as complete scrubbing material.
-		return nil, nil, warnings, scrubbedError(cfg, res, applyErr)
+		return nil, nil, scrubbedError(cfg, res, applyErr)
 	}
-	return cfg, res, warnings, nil
+	return cfg, res, nil
 }
 
 // frozenConfig builds the synthetic load.Config that feeds the E4S2

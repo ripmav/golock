@@ -35,8 +35,10 @@ package freeze
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ripmav/golock/internal/errs"
 	"github.com/ripmav/golock/internal/load"
@@ -52,6 +54,42 @@ const BlobFormatVersion = 1
 // DefaultFileName is the default output file name (D9 naming:
 // golock-flavored analogue of varlock's `.varlock-frozen-env`).
 const DefaultFileName = ".golock-frozen-env"
+
+// Size limits of the __GOLOCK_ENV blob transport (WP E6S4, §7.1
+// "Size-Limits 128 KB/4 KB" — clean-room interpretation, flagged in
+// the E6S4 scope note): MaxBlobBytes caps the ENCRYPTED envelope on
+// the `--out -` transport (serverless env vars carry the blob; a
+// blob that exceeds the cap cannot travel through the platform), and
+// MaxValueBytes caps a single recorded value in the same transport
+// (defense against accidental multi-KB dumps in one env var). Both
+// limits apply to the blob transport only; the file artifact has no
+// size cap (the filesystem is the transport there).
+const (
+	// MaxBlobBytes is the maximum size of the encrypted blob envelope.
+	MaxBlobBytes = 128 * 1024
+	// MaxValueBytes is the maximum size of one config value.
+	MaxValueBytes = 4 * 1024
+)
+
+// ReservedKeyPrefixes are the golock-reserved key prefixes (§4.9
+// inspiration, D9 naming): items whose key starts with one of these
+// prefixes belong to the golock control plane (`_GOLOCK_*` config and
+// `__GOLOCK_*` internal variables) and are EXCLUDED from the frozen
+// document (with a warning), so a schema can never shadow a control
+// variable through the blob. Bare `GOLOCK_*` keys are NOT reserved:
+// golock has no computed builtins, and `GOLOCK_ENV` is the user-facing
+// env selector (clean-room decision, E6S4).
+var ReservedKeyPrefixes = []string{"__GOLOCK_", "_GOLOCK_"}
+
+// IsReservedKey reports whether key uses a reserved golock prefix.
+func IsReservedKey(key string) bool {
+	for _, prefix := range ReservedKeyPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
 
 // Document is the serialized frozen env graph (JSON; the field tags pin
 // the wire format, §7.1).
@@ -226,6 +264,25 @@ func buildDocument(basePath string, isDir bool, cfg *load.Config, values resolve
 		Frozen:            true,
 	}
 	for key, item := range cfg.Items {
+		// WP E6S4: strip interned/filtered keys from the document. Two
+		// exclusion classes (§4.9 inspiration, clean-room):
+		//   - `@internal` items (E4S1 sensitivity model): excluded from
+		//     the blob and the ambient env by contract;
+		//   - reserved golock-prefixed keys: control-plane namespace,
+		//     a schema item may not shadow it through the blob.
+		// (--filter exclusions are not a separate class yet: the filter
+		// feature is an E3S5 follow-up; items removed by imports never
+		// reach cfg.Items.)
+		if report.Results[key].Internal {
+			*warnings = append(*warnings, fmt.Sprintf(
+				"item %s: @internal: excluded from the frozen env", quote(key)))
+			continue
+		}
+		if IsReservedKey(key) {
+			*warnings = append(*warnings, fmt.Sprintf(
+				"item %s: reserved golock prefix: excluded from the frozen env", quote(key)))
+			continue
+		}
 		doc.Config[key] = &ConfigEntry{
 			Value:       values[key],
 			IsSensitive: report.Results[key].Sensitive,

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/ripmav/golock/internal/blobcrypto"
 	"github.com/ripmav/golock/internal/cli"
@@ -80,9 +81,22 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 
 	// Fail-fast on the key BEFORE any load/resolve side effect
 	// (prompts, write-backs): encryption is required unless
-	// --allow-plaintext selects the keyless route.
+	// --allow-plaintext selects the keyless route. The blob transport
+	// (`--out -`) is the exception (WP E6S4): the blob rides through
+	// the process environment, so it is ALWAYS encrypted — there is no
+	// plaintext blob route.
 	key, keyErr := blobcrypto.KeyFromEnv(env.getenv)
 	haveKey := keyErr == nil
+	outPath, err := freezeOutPath(fa, path)
+	if err != nil {
+		return err
+	}
+	blobTransport := outPath == stdoutTarget
+	if !haveKey && blobTransport {
+		return fmt.Errorf(
+			"freeze: the blob transport (--out -) is always encrypted: set %s (64 hex characters, see the blobcrypto package doc); --allow-plaintext applies to the file route only",
+			blobcrypto.KeyEnvVar)
+	}
 	if !haveKey && !fa.AllowPlaintext {
 		if errors.Is(keyErr, blobcrypto.ErrKeyUnset) {
 			return fmt.Errorf(
@@ -112,6 +126,16 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 		return err
 	}
 
+	// WP E6S4 size limits (§7.1 "128 KB/4 KB", clean-room decision):
+	// the blob transport caps every single value and the encrypted
+	// envelope (serverless env vars carry the blob). The file artifact
+	// is not size-capped (the filesystem is the transport there).
+	if blobTransport {
+		if err := checkBlobLimits(res.Doc); err != nil {
+			return err
+		}
+	}
+
 	// Encrypt when a key is present (--allow-plaintext then has no
 	// effect: a valid key always wins over the plaintext route);
 	// otherwise the plaintext route warns (secrets in clear text).
@@ -122,14 +146,15 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 		if err != nil {
 			return fmt.Errorf("freeze: encrypt: %w", err)
 		}
+		if blobTransport && len(out) > freeze.MaxBlobBytes {
+			return fmt.Errorf(
+				"freeze: blob transport: encrypted blob is %d bytes, over the %d byte limit (§7.1): reduce the frozen graph or ship it as a file (--out)",
+				len(out), freeze.MaxBlobBytes)
+		}
 	} else {
 		_, _ = fmt.Fprintf(stderr, "warning: writing UNENCRYPTED frozen env (%s unset, --allow-plaintext): the file contains secrets in clear text\n", blobcrypto.KeyEnvVar)
 	}
 
-	outPath, err := freezeOutPath(fa, path)
-	if err != nil {
-		return err
-	}
 	if outPath == stdoutTarget {
 		// Blob transport: the envelope goes to stdout (one line +
 		// newline, pipe-safe); the summary goes to stderr.
@@ -147,6 +172,36 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 // stdoutTarget is the sentinel out path of the blob transport
 // (`--out -`).
 const stdoutTarget = "-"
+
+// checkBlobLimits enforces the §7.1 single-value size cap of the blob
+// transport (WP E6S4). The envelope cap is checked after encryption
+// (the transport size is what matters). Error messages name keys and
+// sizes, never values.
+func checkBlobLimits(doc *freeze.Document) error {
+	for _, key := range sortedDocKeys(doc) {
+		entry := doc.Config[key]
+		if entry == nil {
+			continue
+		}
+		if len(entry.Value) > freeze.MaxValueBytes {
+			return fmt.Errorf(
+				"freeze: blob transport: value of %s is %d bytes, over the %d byte limit (§7.1): reduce the value or ship the frozen graph as a file (--out)",
+				key, len(entry.Value), freeze.MaxValueBytes)
+		}
+	}
+	return nil
+}
+
+// sortedDocKeys lists the document config keys in sorted order
+// (deterministic limit errors).
+func sortedDocKeys(doc *freeze.Document) []string {
+	keys := make([]string, 0, len(doc.Config))
+	for key := range doc.Config {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
 
 // freezeOutPath resolves the output path: "-" selects the blob
 // transport (stdoutTarget sentinel); an empty --out defaults to
