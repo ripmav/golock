@@ -14,7 +14,7 @@ import (
 // step 2), `.env.<env>` + `.env.<env>.local` loading when an env is
 // selected (§5.2 step 3), the `--env` fallback (LoadOptions.Env),
 // two-pass propagation through imports (§5.2 step 5) and the
-// `VARLOCK_ENV` auto-detect core (§4.9/§5.4).
+// `GOLOCK_ENV` auto-detect core (§4.9/§5.4).
 //
 // Clean-room per docs/adr/0002-clean-room-formate.md; the
 // funktionsanalyse (§5.2/§5.4/§4.9) is inspiration, docs/tasks/E2S3.md
@@ -26,10 +26,10 @@ const (
 	// deprecated `@envFlag` alias (§4.8 table) is NOT handled (out of
 	// E2S3 scope).
 	currentEnvDecorator = "currentenv"
-	// varlockEnvBuiltIn is the built-in env variable whose value
+	// golockEnvBuiltIn is the built-in env variable whose value
 	// auto-detects the CI/deploy platform when referenced as the
 	// currentEnv flag (§4.9/§5.4).
-	varlockEnvBuiltIn = "VARLOCK_ENV"
+	golockEnvBuiltIn = "GOLOCK_ENV"
 )
 
 // currentEnvResolver carries the state of the two-pass currentEnv step
@@ -165,7 +165,7 @@ func parseCurrentEnvFlag(d *envspec.Decorator) (string, error) {
 //  1. process.env[FLAG] — process.env overrides are always highest;
 //  2. the merged flag item (schema/base file or imported; §5.4 flag
 //     propagation via imports — imported items are visible in cfg.Items);
-//  3. the VARLOCK_ENV built-in auto-detect, but ONLY when the flag
+//  3. the GOLOCK_ENV built-in auto-detect, but ONLY when the flag
 //     references the built-in (§4.9/§5.4).
 //
 // An item/variable with an empty value does not count (empty/undefined
@@ -179,8 +179,8 @@ func (st *currentEnvResolver) resolveFlagValue() (string, bool) {
 			return v, true
 		}
 	}
-	if st.flagKey == varlockEnvBuiltIn {
-		if env, _ := detectVarlockEnv(); env != "" {
+	if st.flagKey == golockEnvBuiltIn {
+		if env, _ := detectGolockEnv(); env != "" {
 			return env, true
 		}
 	}
@@ -259,7 +259,7 @@ var ciPlatformMarkers = []struct{ env, platform string }{
 }
 
 // devSandboxMarkers maps environment variables that mark a dev sandbox
-// (reported as platform, but VARLOCK_IS_CI=false, §4.9). Same
+// (reported as platform, but GOLOCK_IS_CI=false, §4.9). Same
 // shortcut: representative markers only.
 var devSandboxMarkers = []struct{ env, platform string }{
 	{"CODESPACES", "codespaces"},
@@ -285,15 +285,15 @@ func detectPlatform() platformInfo {
 	return platformInfo{}
 }
 
-// detectVarlockEnv returns the auto-detected VARLOCK_ENV value
+// detectGolockEnv returns the auto-detected GOLOCK_ENV value
 // (§4.9/§5.4, simple core): a CI platform → "preview", otherwise
 // "development".
 //
 // shortcut: the full §4.9 priority chain (test tier first, branch
 // inference in CI, CI fallback nuances) is a follow-up thread; an
-// explicit VARLOCK_ENV (process.env or schema item) is checked BEFORE
+// explicit GOLOCK_ENV (process.env or schema item) is checked BEFORE
 // this auto-detect by resolveFlagValue.
-func detectVarlockEnv() (string, platformInfo) {
+func detectGolockEnv() (string, platformInfo) {
 	info := detectPlatform()
 	if info.isCI {
 		return "preview", info

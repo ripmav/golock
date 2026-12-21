@@ -20,7 +20,7 @@ import (
 // RunEnvMarker is the environment variable set in the child process to
 // signal that golock injected the environment (WP E3S3 scope item 5,
 // epic test criterion).
-const RunEnvMarker = "__VARLOCK_RUN"
+const RunEnvMarker = "__GOLOCK_RUN"
 
 // RunArgs are the flags of the run command (WP E3S3).
 type RunArgs struct {
@@ -41,7 +41,7 @@ type RunArgs struct {
 // env-spec config via load.Load, resolves values via
 // resolve.Resolve and starts a child process whose environment is the
 // ambient environment plus the resolved values (run values win), with
-// __VARLOCK_RUN=1 set. The child's stdout/stderr pass through a
+// __GOLOCK_RUN=1 set. The child's stdout/stderr pass through a
 // redaction pipe (errs.Scrubber) so @sensitive values cannot leak via
 // child output. The child exit code is propagated via cli.ExitError
 // (signal kills use the 128+N convention).
@@ -110,7 +110,7 @@ func childArgs(cmd []string) []string {
 
 // childEnv builds the child environment (WP E3S3 scope item 2, all
 // mode): the ambient environment plus every resolved value (run values
-// override ambient keys), plus __VARLOCK_RUN=1. Keys are sorted for
+// override ambient keys), plus __GOLOCK_RUN=1. Keys are sorted for
 // deterministic output.
 func childEnv(res resolve.Result) []string {
 	env := make(map[string]string, len(os.Environ())+len(res)+1)

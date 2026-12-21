@@ -41,7 +41,7 @@ type LoadArgs struct {
 	// (@name, #tag). Union-minus-negation semantics; applied to the
 	// merged config BEFORE resolution/validation, so only matching keys
 	// are resolved. No match → warning + success with empty output.
-	// shortcut: _VARLOCK_FILTER env fallback and @internal rules are
+	// shortcut: _GOLOCK_FILTER env fallback and @internal rules are
 	// deferred follow-ups (docs/tasks/E3S5.md out-of-scope list).
 	Filter []string `name:"filter" placeholder:"SELECTORS" help:"Select keys to load (keys, globs * ?, !negation, @decorator, #tag; repeatable, comma-separated)."`
 }
