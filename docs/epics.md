@@ -228,8 +228,9 @@ werden, hinter explizitem Opt-in hier nachziehen.
   keine varlock-Legacy-Pfade (D1/[ADR 0002](./adr/0002-clean-room-formate.md)).
 - **Naming (D8, 2026-12-19):** Projekt-/Binary-Name `golock`; Go-Modul `github.com/ripmav/golock`
   (Repo angelegt, SHA-256); Config-Verzeichnis
-  `~/.config/golock` (XDG); reservierte Env-Vars nach Original-Muster `GOLLOCK_*` /
-  `_GOLLOCK_*` / `__GOLLOCK_*`; Artefakt-Dateinamen (Frozen-File, Blob) neu gem.
+  `~/.config/golock` (XDG); reservierte Env-Vars nach Original-Muster `GOLOCK_*` /
+  `_GOLOCK_*` / `__GOLOCK_*` (D9-Korrektur 2026-12-21: `GOLOCK` mit einem L — das vorherige
+  `GOLLOCK` war ein Tippfehler; M1-Code `VARLOCK_*` → `GOLOCK_*`); Artefakt-Dateinamen (Frozen-File, Blob) neu gem.
   [ADR 0002](./adr/0002-clean-room-formate.md).
 - **Doku:** jede Story hält [funktionsanalyse-varlock.md](./funktionsanalyse-varlock.md)
   und ihre Acceptance-Kriterien aktuell; nach erstem Code entsteht `docs/architecture.md`
