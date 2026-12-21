@@ -112,23 +112,33 @@ func newRunCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, env fro
 // the load+resolve pipeline: freeze.Read + freeze.Apply produce the
 // result directly (boot-key overrides included) and a synthetic config
 // feeds the redaction routes; any frozen error is hard (no runtime
-// fallback).
+// fallback). In injected-env mode (WP E6S4, __GOLOCK_ENV blob) the
+// encrypted blob replaces the pipeline like the frozen file, but a
+// drifted data source (freeze.CheckDrift) re-resolves through the
+// normal load+resolve route; structural blob errors stay hard.
 func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) error {
 	cmdArgs := childArgs(ra.Cmd)
 	if len(cmdArgs) == 0 {
 		return fmt.Errorf("no command given (usage: golock run [flags] -- <cmd> [args...])")
 	}
 	frozenPath, frozenActive := resolveFrozen(ra.Frozen, env)
+	// WP E6S4: the __GOLOCK_ENV blob transport sits BETWEEN the frozen
+	// file route and runtime resolution: --frozen wins (explicit flag);
+	// otherwise an active injected env either REUSES the blob (drift
+	// check passed — no re-resolution) or falls through to the normal
+	// load+resolve pipeline (drift). Structural blob errors are hard.
 	var (
-		cfg *load.Config
-		res resolve.Result
-		err error
+		cfg      *load.Config
+		res      resolve.Result
+		injected = false
 	)
-	if frozenActive {
+	switch {
+	case frozenActive:
 		if err := checkFrozenRejections("--path", ra.Path, nil, ra.Env, env); err != nil {
 			return err
 		}
 		var warnings []string
+		var err error
 		cfg, res, warnings, err = loadFrozen(frozenPath, env)
 		if err != nil {
 			return err
@@ -136,11 +146,43 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 		for _, warning := range warnings {
 			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 		}
-	} else {
+		injected = true
+	default:
+		if _, active := injectedBlob(env); active {
+			if filter := env.getenv(LoadFilterEnvVar); filter != "" {
+				return fmt.Errorf("injected env mode does not accept %s (no runtime resolution while the blob is reused); unset %s or drop %s", LoadFilterEnvVar, LoadFilterEnvVar, UseInjectedEnvVar)
+			}
+			srcPath := ra.Path
+			if srcPath == "" {
+				srcPath = "."
+			}
+			var (
+				warnings    []string
+				driftReason string
+				err         error
+			)
+			cfg, res, warnings, driftReason, err = loadInjectedBlob(env, srcPath, ra.Env)
+			if err != nil {
+				return err
+			}
+			if driftReason != "" {
+				// Provenance drifted (WP E6S4): re-resolve through the
+				// normal pipeline (the blob is stale, not corrupt).
+				_, _ = fmt.Fprintf(stderr, "warning: injected env drifted (%s): re-resolving the data source\n", driftReason)
+			} else {
+				for _, warning := range warnings {
+					_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
+				}
+				injected = true
+			}
+		}
+	}
+	if !injected {
 		path := ra.Path
 		if path == "" {
 			path = "."
 		}
+		var err error
 		cfg, err = load.Load(path, load.LoadOptions{Env: ra.Env})
 		if err != nil {
 			return err

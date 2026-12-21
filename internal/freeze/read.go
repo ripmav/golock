@@ -19,10 +19,14 @@ import (
 // values are used as-is, so the frozen graph wins over the process
 // environment (no runtime resolution) except for boot keys, whose
 // process.env value overrides the recorded default (§7.1).
+// [ParsePayload] (WP E6S4) is the format-contract half of Read, shared
+// with the __GOLOCK_ENV blob transport.
 //
 // Failure policy (§7.1): a requested frozen file that is missing,
 // wrongly encrypted, corrupt or format-incompatible is a HARD error —
-// callers must never fall back to runtime resolution.
+// callers must never fall back to runtime resolution (the E6S4
+// blob-injection transport adds one deliberate exception at a higher
+// layer: a DRIFTED data source re-resolves, see CheckDrift).
 
 // Read reads the frozen artifact at path and validates the document
 // markers (frozen flag and [BlobFormatVersion], fail-closed per the
@@ -56,19 +60,33 @@ func Read(path string, getenv func(string) string) (*Document, []string, error) 
 		warnings = append(warnings, fmt.Sprintf(
 			"%s is UNENCRYPTED (plaintext): the file contains secrets in clear text", path))
 	}
+	doc, err := ParsePayload(payload, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return doc, warnings, nil
+}
+
+// ParsePayload parses and validates an already-decrypted frozen
+// document payload (WP E6S4: the __GOLOCK_ENV blob transport and
+// [Read] share the format contract). The name appears in error
+// messages (file path or env var name). Validation is fail-closed per
+// the E6S2 format contract: the frozen marker must be true and
+// [BlobFormatVersion] must match.
+func ParsePayload(payload []byte, name string) (*Document, error) {
 	var doc Document
 	if err := json.Unmarshal(payload, &doc); err != nil {
-		return nil, nil, fmt.Errorf("frozen: %s: parse document: %w", path, err)
+		return nil, fmt.Errorf("frozen: %s: parse document: %w", name, err)
 	}
 	if !doc.Frozen {
-		return nil, nil, fmt.Errorf("frozen: %s: not a frozen document (frozen marker missing)", path)
+		return nil, fmt.Errorf("frozen: %s: not a frozen document (frozen marker missing)", name)
 	}
 	if doc.BlobFormatVersion != BlobFormatVersion {
-		return nil, nil, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"frozen: %s: unsupported document format version %d (want %d)",
-			path, doc.BlobFormatVersion, BlobFormatVersion)
+			name, doc.BlobFormatVersion, BlobFormatVersion)
 	}
-	return &doc, warnings, nil
+	return &doc, nil
 }
 
 // Apply builds the runtime result from a frozen document: every
