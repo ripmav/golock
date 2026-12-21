@@ -54,7 +54,11 @@ func runPrintenv(pa *PrintenvArgs, stdout, stderr io.Writer) error {
 	}
 	res, err := resolve.NewEngine().Resolve(cfg)
 	if err != nil {
-		return err
+		// WP E4S2: resolve errors can quote raw values (§6.2 error
+		// scrubbing). NOTE: printenv's stdout is a deliberate plaintext
+		// exception (its purpose is printing the value, like reveal —
+		// E5S4); only the error route is scrubbed.
+		return scrubbedError(cfg, nil, err)
 	}
 	if value, ok := res[pa.Key]; ok {
 		_, _ = fmt.Fprintln(stdout, value)

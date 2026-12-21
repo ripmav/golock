@@ -1,9 +1,10 @@
 {
-  "GOLDEN_CONCAT": "\"pregolockpost\"",
-  "GOLDEN_DOLLARED": "cost$5",
+  "GOLDEN_CONCAT": "\"p▒▒▒▒▒▒▒▒▒▒▒▒▒",
+  "GOLDEN_DOLLARED": "▒▒▒▒▒▒",
   "GOLDEN_EMPTY": "",
-  "GOLDEN_HASHED": "\"a#b\"",
-  "GOLDEN_LEAKED": "x *** y",
-  "GOLDEN_SIMPLE": "golock",
-  "GOLDEN_TOKEN": "***"
+  "GOLDEN_HASHED": "▒▒▒▒▒",
+  "GOLDEN_LEAKED": "x ▒▒▒▒▒▒▒ y",
+  "GOLDEN_LONGTOKEN": "su▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒",
+  "GOLDEN_SIMPLE": "▒▒▒▒▒▒",
+  "GOLDEN_TOKEN": "▒▒▒▒▒▒▒"
 }

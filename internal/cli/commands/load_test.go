@@ -187,7 +187,12 @@ func TestRedactSecrets(t *testing.T) {
 		"TOKEN": {Key: "TOKEN", RawValue: "hunter2", Decorators: []*envspec.Decorator{
 			{Name: "sensitive", Kind: envspec.DecoratorBare},
 		}},
-		"PUBLIC": {Key: "PUBLIC", RawValue: "open"},
+		"PUBLIC": {Key: "PUBLIC", RawValue: "open", Decorators: []*envspec.Decorator{
+			{Name: "public", Kind: envspec.DecoratorBare},
+		}},
+		"LEAKED": {Key: "LEAKED", RawValue: "x hunter2 y", Decorators: []*envspec.Decorator{
+			{Name: "public", Kind: envspec.DecoratorBare},
+		}},
 	}}
 	res := resolve.Result{
 		"TOKEN":  "hunter2",
@@ -195,10 +200,15 @@ func TestRedactSecrets(t *testing.T) {
 		"LEAKED": "prefix hunter2 suffix",
 	}
 	got := redactSecrets(cfg, res)
+	// WP E4S2: the §6.2 mask replaces the E3S2 *** placeholder. The
+	// 7-rune secret is shorter than ShortValueLen (8) and carries no
+	// allowShortValue, so it is fully masked (no prefix); the @public
+	// items keep their shape, but the secret embedded in LEAKED is
+	// masked with the secret's own mask.
 	want := resolve.Result{
-		"TOKEN":  "***",
+		"TOKEN":  "\u2592\u2592\u2592\u2592\u2592\u2592\u2592",
 		"PUBLIC": "open",
-		"LEAKED": "prefix *** suffix",
+		"LEAKED": "prefix \u2592\u2592\u2592\u2592\u2592\u2592\u2592 suffix",
 	}
 	for _, key := range []string{"TOKEN", "PUBLIC", "LEAKED"} {
 		if got[key] != want[key] {
@@ -208,40 +218,5 @@ func TestRedactSecrets(t *testing.T) {
 	// The input result must not be mutated.
 	if res["TOKEN"] != "hunter2" {
 		t.Errorf("redactSecrets mutated the input result: %q", res["TOKEN"])
-	}
-}
-
-func TestHasSensitiveDecorator(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		item *load.Item
-		want bool
-	}{
-		{name: "nil item", item: nil, want: false},
-		{name: "no decorators", item: &load.Item{}, want: false},
-		{
-			name: "bare @sensitive",
-			item: &load.Item{Decorators: []*envspec.Decorator{{Name: "sensitive", Kind: envspec.DecoratorBare}}},
-			want: true,
-		},
-		{
-			name: "@sensitive=true",
-			item: &load.Item{Decorators: []*envspec.Decorator{{Name: "sensitive", Kind: envspec.DecoratorValue, Raw: "true"}}},
-			want: true,
-		},
-		{
-			name: "unrelated decorator",
-			item: &load.Item{Decorators: []*envspec.Decorator{{Name: "type", Kind: envspec.DecoratorValue, Raw: "string"}}},
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := hasSensitiveDecorator(tt.item); got != tt.want {
-				t.Errorf("hasSensitiveDecorator = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }

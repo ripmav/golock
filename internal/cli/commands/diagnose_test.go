@@ -14,7 +14,15 @@ import (
 // Keys are prefixed (DIAG_*) so process.env overrides in resolve
 // (highest precedence layer) cannot collide with the fixture;
 // DIAG_OVERRIDE is overridden via t.Setenv in the override test.
-const diagnoseFixture = `# golock E3S4 diagnose fixture
+//
+// WP E4S2 adaptation: the root `@defaultSensitive=false` (separated
+// from the first item by a blank line, so it is a ROOT decorator)
+// opts the fixture out of the E4S1 default-sensitive model — the E3S4
+// tests assert resolution-trace mechanics with plain values, not
+// redaction (redaction has its own E4S2 tests).
+const diagnoseFixture = `# @defaultSensitive=false
+
+# golock E3S4 diagnose fixture
 DIAG_PLAIN=visible
 DIAG_BASE=base-value
 DIAG_MID=$DIAG_BASE-mid
@@ -158,7 +166,10 @@ func TestExplainOverrideBeforeResolution(t *testing.T) {
 	// resolution trace that process.env wins, so the shown ref chain is
 	// not misread as the origin of the final value.
 	dir := t.TempDir()
-	fixture := "OV_KEY=${OV_REF:-config-default}\n"
+	// WP E4S2 adaptation: root @defaultSensitive=false (blank line →
+	// root decorator) keeps this fixture's bare key unmasked, so the
+	// test asserts the override mechanics, not redaction.
+	fixture := "# @defaultSensitive=false\n\nOV_KEY=${OV_REF:-config-default}\n"
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(fixture), 0o644); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}

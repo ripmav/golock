@@ -15,8 +15,11 @@ const (
 	goldenEmpty    = "GOLDEN_EMPTY="
 	goldenHashed   = `GOLDEN_HASHED="\"a#b\""`
 	goldenLeaked   = "GOLDEN_LEAKED=x hunter2 y"
-	goldenSimple   = "GOLDEN_SIMPLE=golock"
-	goldenToken    = "GOLDEN_TOKEN=hunter2"
+	// goldenLongToken was added by WP E4S2 (the golden fixture gained
+	// a long @sensitive item to exercise the §6.2 prefix mask).
+	goldenLongToken = "GOLDEN_LONGTOKEN=supersecretvalue123"
+	goldenSimple    = "GOLDEN_SIMPLE=golock"
+	goldenToken     = "GOLDEN_TOKEN=hunter2"
 )
 
 // TestLoadFilterSelectorCombos exercises the --filter selector language
@@ -39,7 +42,8 @@ func TestLoadFilterSelectorCombos(t *testing.T) {
 			args: []string{"--filter", "GOLDEN_*"},
 			want: strings.Join([]string{
 				goldenConcat, goldenDollared, goldenEmpty,
-				goldenHashed, goldenLeaked, goldenSimple, goldenToken,
+				goldenHashed, goldenLeaked, goldenLongToken,
+				goldenSimple, goldenToken,
 			}, "\n") + "\n",
 		},
 		{
@@ -52,7 +56,8 @@ func TestLoadFilterSelectorCombos(t *testing.T) {
 			args: []string{"--filter", "GOLDEN_*", "--filter", "!GOLDEN_TOKEN"},
 			want: strings.Join([]string{
 				goldenConcat, goldenDollared, goldenEmpty,
-				goldenHashed, goldenLeaked, goldenSimple,
+				goldenHashed, goldenLeaked, goldenLongToken,
+				goldenSimple,
 			}, "\n") + "\n",
 		},
 		{
@@ -60,18 +65,19 @@ func TestLoadFilterSelectorCombos(t *testing.T) {
 			args: []string{"--filter", "GOLDEN_*,!GOLDEN_TOKEN"},
 			want: strings.Join([]string{
 				goldenConcat, goldenDollared, goldenEmpty,
-				goldenHashed, goldenLeaked, goldenSimple,
+				goldenHashed, goldenLeaked, goldenLongToken,
+				goldenSimple,
 			}, "\n") + "\n",
 		},
 		{
 			name: "decorator selector matches sensitive items",
 			args: []string{"--filter", "@sensitive"},
-			want: goldenToken + "\n",
+			want: goldenLongToken + "\n" + goldenToken + "\n",
 		},
 		{
 			name: "decorator selector combined with negated key",
 			args: []string{"--filter", "@sensitive", "--filter", "!GOLDEN_LEAKED"},
-			want: goldenToken + "\n",
+			want: goldenLongToken + "\n" + goldenToken + "\n",
 		},
 		{
 			name: "question-mark glob",
@@ -154,7 +160,7 @@ func TestLoadFilterDecoratorComputedState(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code %d, want 0", code)
 	}
-	if strings.TrimSpace(stdout) != "GOLDEN_TOKEN=hunter2" {
-		t.Errorf("stdout = %q, want only the @sensitive item", stdout)
+	if strings.TrimSpace(stdout) != goldenLongToken+"\n"+goldenToken {
+		t.Errorf("stdout = %q, want only the @sensitive items", stdout)
 	}
 }

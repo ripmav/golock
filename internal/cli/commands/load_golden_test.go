@@ -19,20 +19,30 @@ import (
 //
 //	GOLDEN_SIMPLE   = golock
 //	GOLDEN_EMPTY    = (empty — renders as KEY=)
-//	GOLDEN_TOKEN    = hunter2   (@sensitive)
+//	GOLDEN_TOKEN    = hunter2   (@sensitive, 7 runes: short → fully masked in --agent)
+//	GOLDEN_LONGTOKEN= supersecretvalue123 (@sensitive, 19 runes: exercises the §6.2 prefix mask)
 //	GOLDEN_HASHED   = "a#b"     (quotes kept; # protected by quotes)
 //	GOLDEN_DOLLARED = cost$5    (\$ unescapes to $)
 //	GOLDEN_CONCAT   = "pregolockpost" (ref expansion inside quotes)
-//	GOLDEN_LEAKED   = x hunter2 y     (embeds the secret)
+//	GOLDEN_LEAKED   = x hunter2 y     (@public; embeds the secret)
+//
+// WP E4S2 adaptation: the sensitivity model (E4S1) defaults bare items
+// to sensitive, so --agent masks ALL undecorated values; GOLDEN_LEAKED
+// carries @public so the golden still demonstrates embedded-secret
+// masking in a non-redacted value.
 const goldenFixture = `# golock E3S2 golden fixture
-GOLDEN_SIMPLE=golock
-GOLDEN_EMPTY=
+
 # @sensitive
 GOLDEN_TOKEN=hunter2
+# @sensitive
+GOLDEN_LONGTOKEN=supersecretvalue123
+# @public
+GOLDEN_LEAKED=x hunter2 y
+GOLDEN_SIMPLE=golock
+GOLDEN_EMPTY=
 GOLDEN_HASHED="a#b"
 GOLDEN_DOLLARED=cost\$5
 GOLDEN_CONCAT="pre${GOLDEN_SIMPLE}post"
-GOLDEN_LEAKED=x hunter2 y
 `
 
 // runGoldenLoad executes the load command through the full CLI stack

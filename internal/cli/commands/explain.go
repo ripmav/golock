@@ -56,7 +56,9 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 	}
 	res, err := resolve.NewEngine().Resolve(cfg)
 	if err != nil {
-		return err
+		// WP E4S2: resolve errors can quote raw values (§6.2 error
+		// scrubbing); secrets are removed with the *** placeholder.
+		return scrubbedError(cfg, nil, err)
 	}
 	item := cfg.Get(ea.Key)
 	var out strings.Builder
@@ -70,7 +72,10 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(&out, "source: process.env (no config item)\n")
 		fmt.Fprintf(&out, "resolved: %s\n", value)
-		_, _ = fmt.Fprint(stdout, out.String())
+		// WP E4S2: sensitive values registered in the config are
+		// masked even in the process.env-only branch (they could be
+		// embedded in the ambient value).
+		_, _ = fmt.Fprint(stdout, scrubOutput(cfg, res, out.String()))
 		return nil
 	}
 	fmt.Fprintf(&out, "source: %s\n", sourceLabel(item))
@@ -95,7 +100,10 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 		walkExplainRefs(&out, cfg, refs, 1, map[string]bool{ea.Key: true})
 	}
 	fmt.Fprintf(&out, "resolved: %s\n", res[ea.Key])
-	_, _ = fmt.Fprint(stdout, out.String())
+	// WP E4S2: the whole explain output is scrubbed with the §6.2
+	// mask — raw values, resolved values and secrets embedded in any
+	// of them (raw value lines of sensitive items included).
+	_, _ = fmt.Fprint(stdout, scrubOutput(cfg, res, out.String()))
 	return nil
 }
 
