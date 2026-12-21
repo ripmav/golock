@@ -30,5 +30,9 @@ func main() {
 	registry.Register(commands.NewGenerateKeyCommand(os.Stdout, os.Stderr))
 	registry.Register(commands.NewListKeyCommand(os.Stdout, os.Stderr))
 	registry.Register(commands.NewDeleteKeyCommand(os.Stdout, os.Stderr))
+	// WP E5S4: the encryption commands (encrypt/reveal/lock).
+	registry.Register(commands.NewEncryptCommand(os.Stdout, os.Stderr))
+	registry.Register(commands.NewRevealCommand(os.Stdout, os.Stderr))
+	registry.Register(commands.NewLockCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }

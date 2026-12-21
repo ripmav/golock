@@ -23,6 +23,32 @@ import (
 	"strings"
 )
 
+// ValueEdit is one scheduled value replacement for a source file
+// (WP E5S4: the export of the write-back edit model for the
+// `encrypt --file` batch; same semantics as the internal pendingEdit).
+type ValueEdit struct {
+	// Key is the item key; OldValue is the item's raw value as loaded
+	// (both locate the line); NewValue replaces the value region.
+	Key      string
+	OldValue string
+	NewValue string
+}
+
+// ApplyValueEdits applies value replacements to a file: line-oriented,
+// structure-preserving and atomic — the same edit model as the golock()
+// write-back (see the package comment of writeback.go). Each edit must
+// match one line (the LAST unused line carrying `KEY=OldValue`);
+// an unmatched edit fails the whole application and nothing is
+// written. Multi-line values never match a single line and must be
+// filtered out by the caller.
+func ApplyValueEdits(path string, edits []ValueEdit) error {
+	pe := make([]pendingEdit, len(edits))
+	for i, ed := range edits {
+		pe[i] = pendingEdit{key: ed.Key, oldValue: ed.OldValue, newValue: ed.NewValue}
+	}
+	return applyEdits(path, pe)
+}
+
 // pendingEdit is one scheduled value replacement for a source file
 // (collected on the Scope, committed after a successful batch).
 type pendingEdit struct {
