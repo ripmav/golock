@@ -152,4 +152,4 @@ go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=v0.1.0" ./cm
 
 ## Lizenz
 
-[MIT](LICENSE) © 2026 ripmav
+[MIT](LICENSE) © 2026 Sebastian Burmester
