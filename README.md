@@ -103,6 +103,7 @@ API_KEY=golock("Enter API key")
 | `reveal [<path>]` | Decrypt and print a config's sensitive encrypted values. |
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
+| `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
 
 Every command documents itself: `golock <command> --help`.
 
