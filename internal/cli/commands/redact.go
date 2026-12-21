@@ -183,46 +183,6 @@ func collectSecrets(cfg *load.Config, res resolve.Result) []string {
 	return secrets
 }
 
-// decoratedSecrets gathers the secret values by decorator presence
-// (the E3S2/E3S3 contract): every item carrying a `@sensitive`
-// decorator contributes its resolved and raw values. It feeds the
-// run-command child-output pipe only — that pipe is the documented
-// E3S3 stopgap, and which values stream redaction covers (including
-// the E4S1 default-sensitive model) is E4S3 scope (§6.2 run/
-// _VARLOCK_REDACT_STDOUT, decision D9), deliberately not E4S2.
-func decoratedSecrets(cfg *load.Config, res resolve.Result) []string {
-	if cfg == nil {
-		return nil
-	}
-	var secrets []string
-	for key, item := range cfg.Items {
-		if !hasSensitiveDecorator(item) {
-			continue
-		}
-		if v, ok := res[key]; ok && v != "" {
-			secrets = append(secrets, v)
-		}
-		if item.RawValue != "" {
-			secrets = append(secrets, item.RawValue)
-		}
-	}
-	return secrets
-}
-
-// hasSensitiveDecorator reports whether item carries a `@sensitive`
-// decorator (bare or with a value).
-func hasSensitiveDecorator(item *load.Item) bool {
-	if item == nil {
-		return false
-	}
-	for _, dec := range item.Decorators {
-		if dec != nil && dec.Name == errs.SensitiveDecoratorName {
-			return true
-		}
-	}
-	return false
-}
-
 // scrubbedError returns err with all redactable sensitive values
 // removed from its message (WP E4S2 error scrubbing). The errs
 // scrubber's *** placeholder is kept for this route — a deliberate
