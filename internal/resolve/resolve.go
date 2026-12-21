@@ -6,9 +6,15 @@
 // values as the highest precedence layer; a recursion depth cap guards
 // against endless nested expansion.
 //
-// Import direction: resolve → load → envspec (no cycles). Utility
-// resolvers (ifs/eq/if/…, random generators) are a documented follow-up
-// and plug into the open Registry without engine changes.
+// Import direction: resolve → load → envspec (no cycles); the golock()
+// value resolver (E5S3, lock.go) additionally imports
+// internal/encryption (no cycle).
+//
+// The engine ships the base resolvers (ref/concat/exec/fallback);
+// call expressions dispatch by function name through the same open
+// registry — E5S3 plugs the golock() resolver in via WithLock,
+// follow-up utilities register additively under new names without
+// engine changes.
 package resolve
 
 import (
@@ -52,6 +58,9 @@ type Engine struct {
 	envLookup   func(string) (string, bool)
 	maxDepth    int
 	execTimeout time.Duration
+	// lock is the golock() resolver configuration (E5S3, WithLock);
+	// nil: the resolver is not registered (base behavior unchanged).
+	lock *Lock
 }
 
 // Option customizes an Engine.
@@ -113,6 +122,14 @@ type Result map[string]string
 type Scope struct {
 	eng    *Engine
 	values Result
+	// item is the config item currently being resolved (E5S3: the
+	// golock() resolver needs its Source/RawValue for write-back).
+	item *load.Item
+	// pending collects golock() write-backs (E5S3), keyed by source
+	// file path; committed by Resolve only after the whole batch
+	// resolved successfully (a cancelled prompt aborts the batch
+	// without any partial write-back).
+	pending map[string][]pendingEdit
 }
 
 // eval resolves one expression through the registry at the given depth.
@@ -122,7 +139,17 @@ func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
 	}
 	name, ok := kindResolverName[ex.Kind]
 	if !ok {
-		return "", fmt.Errorf("resolve: expression kind %d is not supported by the base resolvers (utility resolution is a follow-up)", ex.Kind)
+		if ex.Kind == envspec.ExprCall {
+			// Call expressions dispatch by function name through the
+			// open registry (E5S3: golock(); follow-up utilities plug in
+			// the same way).
+			if ex.Name == "" {
+				return "", errors.New("resolve: call expression without a name")
+			}
+			name = ex.Name
+		} else {
+			return "", fmt.Errorf("resolve: expression kind %d is not supported by the base resolvers (utility resolution is a follow-up)", ex.Kind)
+		}
 	}
 	fn, ok := s.eng.registry[name]
 	if !ok {
@@ -202,14 +229,17 @@ func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
 	}
 
 	// Step 3: resolve in dependency order.
-	s := &Scope{eng: e, values: make(Result, len(keys))}
+	s := &Scope{eng: e, values: make(Result, len(keys)), pending: map[string][]pendingEdit{}}
 	for _, key := range order {
+		s.item = cfg.Items[key]
 		v, err := s.eval(exprs[key], 0)
 		if err != nil {
+			s.item = nil
 			return nil, fmt.Errorf("resolve: item %q: %w", key, err)
 		}
 		s.values[key] = v
 	}
+	s.item = nil
 
 	// Step 4: process.env is the highest layer and overrides the
 	// resolved values of config items.
@@ -218,7 +248,41 @@ func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
 			s.values[key] = v
 		}
 	}
+
+	// Step 5 (E5S3): commit the collected golock() write-backs — only
+	// now, after the whole batch resolved. Any error here leaves the
+	// remaining files untouched; per file the write is atomic.
+	if err := s.commitWriteBacks(); err != nil {
+		return nil, err
+	}
 	return s.values, nil
+}
+
+// scheduleWriteBack records one golock() value replacement for the
+// item's source file (E5S3); commitWriteBacks applies them after the
+// batch resolved.
+func (s *Scope) scheduleWriteBack(path, key, oldValue, newValue string) {
+	if s.pending == nil {
+		s.pending = map[string][]pendingEdit{}
+	}
+	s.pending[path] = append(s.pending[path], pendingEdit{key: key, oldValue: oldValue, newValue: newValue})
+}
+
+// commitWriteBacks applies the pending write-backs file by file (each
+// file in one atomic write); files are processed in sorted order for
+// determinism.
+func (s *Scope) commitWriteBacks() error {
+	paths := make([]string, 0, len(s.pending))
+	for path := range s.pending {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		if err := applyEdits(path, s.pending[path]); err != nil {
+			return fmt.Errorf("resolve: write-back: %w", err)
+		}
+	}
+	return nil
 }
 
 // UnknownRefError reports a reference to a key that exists neither in
