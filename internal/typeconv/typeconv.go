@@ -8,10 +8,9 @@
 // from it (no cycle possible by construction).
 //
 // Pipeline per §4.4: raw string -> trim -> Coercion -> Validation.
-// §4.4: "Alle Typen außer string trimmen" — every type except string
-// trims leading/trailing whitespace before coercion. Empty (or
-// whitespace-only) values skip type validation entirely; the
-// required/optional policy is decided elsewhere.
+// Every type except string trims leading/trailing whitespace before
+// coercion. Empty (or whitespace-only) values skip type validation
+// entirely; the required/optional policy is decided elsewhere.
 package typeconv
 
 import (
