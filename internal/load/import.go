@@ -223,8 +223,7 @@ func (r *importResolver) resolveImportsOf(decs []*envspec.Decorator, inherited i
 		if err != nil {
 			return nil, err
 		}
-		// Later imports overwrite earlier ones within the file
-		// (§5.3: "späterer Import überschreibt früheren").
+		// Later imports overwrite earlier ones within the file (§5.3).
 		scratch = mergeImportResults(scratch, res)
 	}
 	return scratch, nil

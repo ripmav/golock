@@ -47,7 +47,7 @@ func (s *simple) Convert(raw string) (string, error) {
 }
 
 // stringFactory: identity, and the one type that does NOT trim —
-// §4.4: "Alle Typen außer string trimmen". The value is kept verbatim
+// §4.4: "All types except string trim". The value is kept verbatim
 // (whitespace included); whitespace-only values are still handled as
 // empty by the registry wrapper before reaching here.
 func stringFactory(args []string) (Converter, error) {
