@@ -1,0 +1,49 @@
+# Architecture — golock
+
+`golock` is a single static binary ([`cmd/golock`](https://github.com/ripmav/golock/tree/main/cmd/golock))
+with no daemon or network component — all logic runs locally through the CLI. Design-guiding:
+**T1** ([stdlib-first](./tenets.md); the only dependencies are [kong](./adr/0004-cli-framework-kong.md)
++ [google/uuid](./adr/0006-uuid-validation.md)) and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
+The `.env.schema` format is clean-room ([ADR 0002](./adr/0002-clean-room-formate.md)); decisions
+are documented in [`adr/`](./adr/).
+
+## Core flow: Load → Resolve → Run
+
+| Step | Package | Task |
+|---|---|---|
+| Parser | [`internal/envspec`](https://github.com/ripmav/golock/tree/main/internal/envspec) | `.env.schema` → AST (items, comments, decorator lines, dividers). |
+| Load | [`internal/load`](https://github.com/ripmav/golock/tree/main/internal/load) | File detection, precedence, imports, `@currentEnv` merging. |
+| Resolve | [`internal/resolve`](https://github.com/ripmav/golock/tree/main/internal/resolve) | Expansion (`$VAR`, `${VAR:-default}`, `$(cmd)`), references, calls; `golock()` resolver. |
+| Validation | [`internal/typeconv`](https://github.com/ripmav/golock/tree/main/internal/typeconv) | Type conversion + validation; errors as SchemaErrors. |
+| Filter | [`internal/filter`](https://github.com/ripmav/golock/tree/main/internal/filter) | Key selectors (globs, negation, decorators) for `--filter`. |
+| Errors | [`internal/errs`](https://github.com/ripmav/golock/tree/main/internal/errs) | SchemaErrors + secret scrubbing (`***`) in error routes. |
+| CLI | [`internal/cli`](https://github.com/ripmav/golock/tree/main/internal/cli) | `load`/`run`/`printenv`/`explain`/… (kong); injection into child processes. |
+
+## Secrets & Encryption
+
+- **Sensitivity/Redaction** — [`internal/sensitivity`](https://github.com/ripmav/golock/tree/main/internal/sensitivity)
+  (values sensitive by default, ▒-mask) + [`internal/streamredact`](https://github.com/ripmav/golock/tree/main/internal/streamredact)
+  (stream scrubbing on `run`).
+- **At rest** — `golock("local:…")` values: ECIES (P-256 ECDH + HKDF + AES-256-GCM, envelope `GLEN`),
+  [`internal/encryption`](https://github.com/ripmav/golock/tree/main/internal/encryption) + key store
+  (file backend, mode 0600) per [ADR 0005](./adr/0005-encryption-backend.md).
+- **Blob** — frozen file + `__GOLOCK_ENV` blob: AES-256-GCM, symmetric key from `_GOLOCK_ENV_KEY`,
+  envelope `golock:blob:v1:`, [`internal/blobcrypto`](https://github.com/ripmav/golock/tree/main/internal/blobcrypto).
+
+## Frozen env & blob transport
+
+[`internal/freeze`](https://github.com/ripmav/golock/tree/main/internal/freeze): build-time resolution →
+`.golock-frozen-env` (mode 0600); runtime without CLI/`.env`/resolver credentials. Activation via
+`--frozen` / `_GOLOCK_USE_FROZEN_ENV` (hard error, no fallback); `__GOLOCK_ENV` blob for serverless
++ nested `run` calls with drift check.
+
+## Cross-cutting
+
+- **Config:** `.env.schema` decorators (`@sensitive`, `@public`, `@type`, `@required`, `@currentEnv`,
+  `@internal`, …); env vars `_GOLOCK_ENV_KEY`, `_GOLOCK_USE_FROZEN_ENV`, `_GOLOCK_USE_INJECTED_ENV`,
+  `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`.
+- **Secrets:** never in the repo, logs or artifacts — redaction (▒-mask) + error scrubbing (`***`);
+  encryption at rest + blob encryption (see above).
+- **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
+- **Build/CI:** PR checks in [.github/workflows/test.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/test.yml):
+  `go fix -diff`, `gofmt -l`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race -count=1`.
