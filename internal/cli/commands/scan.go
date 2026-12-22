@@ -34,9 +34,11 @@ import (
 // of internal/sensitivity through the existing E4S2 scrubbing route);
 // the raw secret never reaches stdout or stderr. Unencrypted frozen env
 // artifacts (`.golock-frozen-env`, WP E6S2) are flagged by name, their
-// contents are never printed. scan is read-only on disk: it never
-// modifies project files (the golock() resolver is wired without the
-// prompt/write-back flow).
+// contents are never printed. The scan action is read-only on disk: it
+// never modifies project files (the golock() resolver is wired without
+// the prompt/write-back flow). The distinct --install-hook action
+// (WP E7S2, scan_hook.go) writes the repo's pre-commit hook — never a
+// project file — and runs no scan.
 
 // ScanArgs are the flags of the scan command (WP E7S1).
 type ScanArgs struct {
@@ -50,6 +52,12 @@ type ScanArgs struct {
 	Staged bool `name:"staged" help:"Scan only the files staged for the next commit."`
 	// IncludeIgnored adds the git-ignored files to the selection.
 	IncludeIgnored bool `name:"include-ignored" help:"Also scan the git-ignored files."`
+	// InstallHook installs the git pre-commit hook that runs the leak
+	// scan (WP E7S2): write/append the marked block into the repo's
+	// hooks directory (core.hooksPath/worktree-aware), or print the
+	// husky/lefthook integration instructions. This action runs no
+	// scan and is mutually exclusive with the selection flags.
+	InstallHook bool `name:"install-hook" help:"Install a git pre-commit hook running 'golock scan --staged' (this action runs no scan)."`
 }
 
 // scanEnv carries the injectable dependencies of the scan command
@@ -117,6 +125,16 @@ const (
 
 // runScan is the scan command implementation.
 func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
+	if sa.InstallHook {
+		// --install-hook is a distinct action (WP E7S2): it installs
+		// the hook and runs no scan, so the selection flags would be
+		// silently ignored — reject the combination instead (the same
+		// posture as the mutually exclusive selection flags).
+		if sa.Staged || sa.IncludeIgnored || len(sa.Paths) > 0 {
+			return errors.New("scan: --install-hook installs the hook without scanning; --staged/--include-ignored/PATH arguments cannot be combined with it")
+		}
+		return installScanHook(stdout)
+	}
 	if sa.Staged && sa.IncludeIgnored {
 		return errors.New("scan: --staged and --include-ignored are mutually exclusive")
 	}
