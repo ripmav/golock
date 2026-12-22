@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -720,4 +722,129 @@ func TestScanInstallHookBlocksCommitWithWorkingTreeDrift(t *testing.T) {
 	if got := hookGitCmd(t, dir, "rev-parse", "HEAD"); got == head {
 		t.Error("HEAD did not move on the clean commit")
 	}
+}
+
+func TestWriteHookFileAppendIsAtomic(t *testing.T) {
+	// Bug round 1, finding 2 (LOW): the append must not rewrite the
+	// existing hook in place (truncate+write). The rewrite goes through
+	// a temp file + rename (the freeze.WriteFile pattern), so a reader
+	// never observes a half-written hook and a failed write leaves the
+	// existing hook untouched — .git/hooks is not versioned, a
+	// destroyed hook is unrecoverable.
+	block := renderHookBlock(hookPackageManager{})
+
+	t.Run("readers never observe a half-written hook", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "pre-commit")
+		// A wide-enough existing hook to make a non-atomic truncate+write
+		// observable: every reader observation must be the complete old
+		// or the complete new content, never a partial one.
+		original := "#!/bin/sh\necho 'existing hook'\n" + strings.Repeat("# padding line keeps the write window wide\n", 12000)
+		expected := original + "\n" + block
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatalf("write original: %v", err)
+		}
+		origInfo, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat original: %v", err)
+		}
+		origPerm := origInfo.Mode().Perm()
+
+		for i := range 15 {
+			if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+				t.Fatalf("iteration %d: reset hook: %v", i, err)
+			}
+			var (
+				wg   sync.WaitGroup
+				mu   sync.Mutex
+				bad  int
+				done = make(chan struct{})
+			)
+			for range 2 {
+				wg.Go(func() {
+					for {
+						select {
+						case <-done:
+							return
+						default:
+						}
+						data, err := os.ReadFile(path)
+						if err != nil || (!bytes.Equal(data, []byte(original)) && !bytes.Equal(data, []byte(expected))) {
+							mu.Lock()
+							bad++
+							mu.Unlock()
+							if err != nil {
+								return
+							}
+						}
+					}
+				})
+			}
+			status, err := writeHookFile(path, block)
+			close(done)
+			wg.Wait()
+			if err != nil || status != hookAppended {
+				t.Fatalf("iteration %d: writeHookFile = %q, %v; want %q, nil", i, status, err, hookAppended)
+			}
+			if bad != 0 {
+				t.Fatalf("iteration %d: %d reader observations were neither the old nor the new hook (a half-written hook was observable)", i, bad)
+			}
+		}
+
+		got := hookReadFile(t, path)
+		if got != expected {
+			t.Errorf("the appended hook is not the original plus the block (len %d, want %d)", len(got), len(expected))
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		// The append keeps the hook's own mode bits and repairs the exec
+		// bit — the temp+rename rewrite must not reset the mode.
+		if perm := info.Mode().Perm(); perm != origPerm|0o111 {
+			t.Errorf("mode = %o, want %o (the existing bits + the exec bit)", perm, origPerm|0o111)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		if len(entries) != 1 {
+			t.Errorf("temp files left behind: %d entries in the hooks dir, want 1", len(entries))
+		}
+	})
+
+	t.Run("a failed append leaves the existing hook untouched", func(t *testing.T) {
+		// Failure injection: the hooks directory is not writable, so the
+		// temp file cannot be created — the append must fail WITHOUT
+		// touching the existing hook (a truncate+write rewrite would
+		// have mutated the target in place). Root bypasses the permission
+		// bits — skip there.
+		if os.Geteuid() == 0 {
+			t.Skip("permission-based failure injection does not work as root")
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "pre-commit")
+		original := "#!/bin/sh\necho 'existing hook'\n"
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatalf("write original: %v", err)
+		}
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatalf("chmod dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) // t.TempDir must be able to remove it
+		status, err := writeHookFile(path, block)
+		if err == nil {
+			t.Fatalf("the append succeeded although the temp file cannot be created (status %q)", status)
+		}
+		if got := hookReadFile(t, path); got != original {
+			t.Errorf("the failed append changed the existing hook:\n%q\nwant:\n%q", got, original)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		if len(entries) != 1 {
+			t.Errorf("leftover files in the hooks dir: %d entries, want 1", len(entries))
+		}
+	})
 }

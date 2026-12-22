@@ -36,11 +36,13 @@ const (
 	hookShebang = "#!/bin/sh\n"
 	// hookScanCommand is what the installed hook runs: the E7S1
 	// staged-file scan, so the gate checks exactly what is about to be
-	// committed. golock is a standalone binary (no npm distribution),
-	// so the bare command is the invocation; a missing binary makes
-	// the hook exit non-zero (127), which blocks the commit
-	// (fail-closed — a leak gate that silently never fires is the
-	// worse failure).
+	// committed — the staged (index) bytes, not the working-tree copies
+	// (bug round 1, finding 1: a staged secret must block even when the
+	// working tree diverged after `git add`). golock is a standalone
+	// binary (no npm distribution), so the bare command is the
+	// invocation; a missing binary makes the hook exit non-zero (127),
+	// which blocks the commit (fail-closed — a leak gate that silently
+	// never fires is the worse failure).
 	hookScanCommand = "golock scan --staged"
 )
 
@@ -237,13 +239,17 @@ func indentHookBlock(block string) string {
 //     changes (idempotency — installing twice never duplicates the
 //     block);
 //   - the file exists without the marker: the block is APPENDED, the
-//     existing bytes are preserved (never clobber).
+//     existing bytes are preserved (never clobber). The rewrite goes
+//     through a temp file + rename (writeHookFileAtomic), so a failed
+//     or interrupted write never leaves a half-written hook: the hook
+//     is not versioned (.git/hooks), a destroyed one is unrecoverable
+//     (bug round 1, finding 2).
 //
 // A hook without the executable bit never runs, so a missing bit is
-// repaired in every case (an existing hook keeps its own mode bits
-// otherwise: os.WriteFile only applies the mode when creating).
+// repaired in every case; an appended hook keeps its own mode bits
+// (the temp file is re-asserted to them before the rename).
 func writeHookFile(path, block string) (hookWriteStatus, error) {
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return "", fmt.Errorf("create hooks directory: %w", err)
@@ -253,6 +259,10 @@ func writeHookFile(path, block string) (hookWriteStatus, error) {
 		}
 		return hookCreated, nil
 	}
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -267,10 +277,55 @@ func writeHookFile(path, block string) (hookWriteStatus, error) {
 		appended = append(appended, '\n') // blank line between existing content and the block
 	}
 	appended = append(appended, block...)
-	if err := os.WriteFile(path, appended, 0o644); err != nil {
+	if err := writeHookFileAtomic(path, appended, info.Mode().Perm()); err != nil {
 		return "", err
 	}
 	return hookAppended, ensureHookExecutable(path)
+}
+
+// writeHookFileAtomic writes data to the hook at path ATOMICALLY — the
+// freeze.WriteFile pattern (temp file in the target's directory, sync,
+// rename over the target) minus its 0600 secret mode: the temp file is
+// re-asserted to perm (the hook's existing mode bits) before the
+// rename, so an appended hook keeps its own permissions. Readers see
+// either the old or the new file, never a half-written one; a failed
+// write removes the temp file and leaves any existing target untouched
+// (bug round 1, finding 2: .git/hooks is not versioned — a destroyed
+// hook is unrecoverable).
+func writeHookFileAtomic(path string, data []byte, perm fs.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp hook file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("write temp hook file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("sync temp hook file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close temp hook file: %w", err)
+	}
+	// Re-assert the hook's own mode bits (os.CreateTemp creates 0600;
+	// the rename would otherwise widen/narrow the hook's permissions).
+	if err := os.Chmod(tmpName, perm); err != nil {
+		cleanup()
+		return fmt.Errorf("chmod temp hook file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return fmt.Errorf("rename hook into place: %w", err)
+	}
+	return nil
 }
 
 // ensureHookExecutable sets the executable bit when the hook file
