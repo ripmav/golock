@@ -17,7 +17,7 @@ import (
 // `GOLOCK_ENV` auto-detect core (§4.9/§5.4).
 //
 // Clean-room per docs/adr/0002-clean-room-formate.md; the
-// funktionsanalyse (§5.2/§5.4/§4.9) is inspiration, docs/tasks/E2S3.md
+// functional analysis (§5.2/§5.4/§4.9) is inspiration, docs/tasks/E2S3.md
 // is binding.
 
 const (

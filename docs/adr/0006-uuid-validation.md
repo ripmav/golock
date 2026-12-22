@@ -1,4 +1,4 @@
-# 6. UUID-Validierung: github.com/google/uuid
+# 6. UUID validation: github.com/google/uuid
 
 Date: 2026-12-20
 
@@ -8,35 +8,34 @@ Accepted
 
 ## Context
 
-PR #12 (E2S5, `internal/typeconv`): Change-Request von sBurmester — „Why not using `uuid`
-with `MustParse` etc.?". Der `uuid`-Typ war hand-rolled (8-4-4-4-12-Form-Check, Hex-Loop,
-`strings.ToLower`). Go's Stdlib hat **kein** UUID-Paket;
-[github.com/google/uuid](https://github.com/google/uuid) ist die de-facto-Standard-Library
-(BSD-3-Clause, keine transitiven Dependencies).
+PR #12 (E2S5, `internal/typeconv`): change request from sBurmester — "Why not using
+`uuid` with `MustParse` etc.?". The `uuid` type was hand-rolled (8-4-4-4-12 form check,
+hex loop, `strings.ToLower`). Go's stdlib has **no** UUID package;
+[github.com/google/uuid](https://github.com/google/uuid) is the de-facto standard library
+(BSD-3-Clause, no transitive dependencies).
 
-User-Entscheidung 2026-12-20: „Bitte nutze hier `uuid`" — mit ADR für die
-Dependency-Ausnahme (analog kong/ADR 0004).
+User decision 2026-12-20: "Please use `uuid` here" — with an ADR for the dependency
+exception (analogous to kong/ADR 0004).
 
 ## Decision
 
-golock nutzt `github.com/google/uuid` für UUID-Validierung und -Normalisierung — eine
-**ausdrücklich genommene Ausnahme zu T1** (stdlib-first, analog ADR 0004). Ein-Zeilen-
-Begründung: RFC-9562-UUID-Validierung/Normalisierung fehlt in der Stdlib; `google/uuid`
-ist der etablierte Standard.
+golock uses `github.com/google/uuid` for UUID validation and normalization — an
+**explicitly taken exception to T1** (stdlib-first, analogous to ADR 0004). One-line
+justification: RFC-9562 UUID validation/normalization is missing from the stdlib;
+`google/uuid` is the established standard.
 
-- **Verwendung:** `uuid.Parse` für die Validierung, `UUID.String()` für die
-  Lowercase-Normalisierung. **Nicht** `MustParse` — der Converter-Vertrag ist error-basiert
-  (Errors statt Panics).
-- **Kanonsche 8-4-4-4-12-Form bleibt:** Spec und Tests pinen die Textform; 32-Hex ohne
-  Bindestriche, `urn:uuid:` und `{…}` sind **ungültig**. `uuid.Parse` wäre laxer, deshalb
-  bleibt ein Form-Check (Länge + Bindestrich-Positionen) vor `uuid.Parse` stehen.
-- **Versions-/Varianten-Nibbles** werden weiterhin nicht erzwungen (das `version`-Option
-  aus §4.4 ist ein Follow-up — via `UUID.Version()` jetzt trivial).
+- **Usage:** `uuid.Parse` for validation, `UUID.String()` for lowercase normalization.
+  **Not** `MustParse` — the converter contract is error-based (errors instead of panics).
+- **The canonical 8-4-4-4-12 form stays:** spec and tests pin the text form; 32 hex chars
+  without hyphens, `urn:uuid:` and `{…}` are **invalid**. `uuid.Parse` would be laxer, so
+  a form check (length + hyphen positions) before `uuid.Parse` stays.
+- **Version/variant nibbles** are still not enforced (the `version` option from §4.4 is a
+  follow-up — trivial via `UUID.Version()` now).
 
 ## Consequences
 
-- `github.com/google/uuid` wird die **zweite** Third-Party-Dependency in `go.mod` (nach
-  `alecthomas/kong`); T1 bleibt für alle weiteren Dependencies gültig.
-- `isHexDigit` entfällt (durch `uuid.Parse` ersetzt); das Verhalten von `uuidFactory`
-  bleibt identisch (alle bestehenden Tests grün).
-- Das `version`-Option-Follow-up kann `UUID.Version()` nutzen.
+- `github.com/google/uuid` becomes the **second** third-party dependency in `go.mod`
+  (after `alecthomas/kong`); T1 remains in force for all further dependencies.
+- `isHexDigit` goes away (replaced by `uuid.Parse`); the behavior of `uuidFactory` stays
+  identical (all existing tests green).
+- The `version` option follow-up can use `UUID.Version()`.

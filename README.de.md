@@ -133,7 +133,7 @@ Beide sind Clean-Room-Formate — **keine** Interoperabilität mit varlock.
 | Dokument | Inhalt |
 |---|---|
 | [docs/spec/env-spec.md](docs/spec/env-spec.md) | Schema-Format-Spezifikation. |
-| [docs/funktionsanalyse-varlock.md](docs/funktionsanalyse-varlock.md) | Funktionsanalyse des Originals (Verhaltens-Inspiration). |
+| [docs/varlock-functional-analysis.md](docs/varlock-functional-analysis.md) | Funktionsanalyse des Originals (Verhaltens-Inspiration). |
 | [docs/epics.md](docs/epics.md) | Umsetzungsplan (Epics/Stories). |
 | [docs/adr/](docs/adr/) | Architekturentscheidungen (ADR 0001–0006). |
 | [docs/tenets.md](docs/tenets.md) | Design-Prinzipien (T1 Stdlib-first, T2 latest Go). |

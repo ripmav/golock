@@ -12,7 +12,7 @@ import (
 
 // WP E2S2: @import root-decorator resolution.
 //
-// @import is a ROOT decorator (docs/funktionsanalyse-varlock.md §4.7
+// @import is a ROOT decorator (docs/varlock-functional-analysis.md §4.7
 // "Schema-Komposition" table; see Task-Log E2S2 step 0): it lives in a
 // file's header, i.e. envspec.File.RootDecorators, and is exposed via
 // Config.RootDecorators. Import paths resolve relative to the importing

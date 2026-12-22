@@ -1,4 +1,4 @@
-# 4. CLI-Framework: alecthomas/kong
+# 4. CLI framework: alecthomas/kong
 
 Date: 2026-12-19
 
@@ -8,27 +8,28 @@ Accepted
 
 ## Context
 
-D5 ([decisions-open.md](../decisions-open.md)): das Original varlock nutzt `gunshi` (TS) mit
-strict-Flags (unbekannte Flags werden abgelehnt). Für Go standen zur Wahl: Stdlib `flag` +
-dünner Dispatcher (T1-Purismus) oder eine Dependency (`spf13/cobra` oder `alecthomas/kong`).
-golock braucht eine strukturierte Subcommand-CLI (~20 Kommandos), strict-Flags, Help und
-Shell-Completion (E12S2).
+D5 ([decisions-open.md](../decisions-open.md)): the original varlock uses `gunshi` (TS)
+with strict flags (unknown flags are rejected). For Go the choices were: stdlib `flag` +
+a thin dispatcher (T1 purism) or a dependency (`spf13/cobra` or `alecthomas/kong`).
+golock needs a structured subcommand CLI (~20 commands), strict flags, help and shell
+completion (E12S2).
 
-User-Entscheidung 2026-12-19: „b mit kong".
+User decision 2026-12-19: "b with kong".
 
 ## Decision
 
-golock nutzt [alecthomas/kong](https://github.com/alecthomas/kong) als CLI-Framework. Das ist
-eine **ausdrücklich genommene Ausnahme zu T1** (stdlib-first); Ein-Zeilen-Begründung:
-strukturierte Subcommand-Dispatch, strict-Flag-Validierung, generierte Help und
-Completion-Generierung sind genau das, was E3S1/E12S2 brauchen — auf Stdlib `flag` wäre
-das ein Nacherfinden.
+golock uses [alecthomas/kong](https://github.com/alecthomas/kong) as its CLI framework.
+This is an **explicitly taken exception to T1** (stdlib-first); one-line justification:
+structured subcommand dispatch, strict flag validation, generated help and completion
+generation are exactly what E3S1/E12S2 need — on stdlib `flag` that would be re-inventing
+the wheel.
 
 ## Consequences
 
-- `alecthomas/kong` wird die erste (und vorerst einzige) Third-Party-Dependency in `go.mod`.
-- E3S1 baut die CLI-Struktur mit kong; das strict-Verhalten (Unbekannte-Flags-Ablehnung)
-  ist kong-Default und entspricht dem Original.
-- E12S2 kann kong's eingebaute Completion-Generierung (bash/zsh/fish/powershell) nutzen.
-- T1 bleibt für alle weiteren Dependencies gültig; künftige Dependencies brauchen ihre eigene
-  Begründung bzw. ADR.
+- `alecthomas/kong` becomes the first (and for now only) third-party dependency in
+  `go.mod`.
+- E3S1 builds the CLI structure with kong; the strict behavior (rejecting unknown flags)
+  is kong's default and matches the original.
+- E12S2 can use kong's built-in completion generation (bash/zsh/fish/powershell).
+- T1 remains in force for all further dependencies; future dependencies need their own
+  justification or ADR.

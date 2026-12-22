@@ -32,7 +32,7 @@ const keyFilePerm os.FileMode = 0o600
 //	$HOME/.config/golock (fallback)    otherwise (XDG_CONFIG_HOME unset,
 //	                                   empty or relative)
 //
-// The varlock legacy fallback ("~/.varlock", Funktionsanalyse §6.4)
+// The varlock legacy fallback ("~/.varlock", functional analysis §6.4)
 // is deliberately NOT part of this chain (ADR 0002/D8, clean-room).
 func ConfigDir() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
