@@ -967,6 +967,36 @@ func TestScanSearchesCompositeShapedEnvValue(t *testing.T) {
 	assertNoSecrets(t, []string{blob, `"service-account"`, "secret-sa-blob-99"}, stdout, stderr)
 }
 
+func TestScanSetFindPrefersLongerAtEqualOffset(t *testing.T) {
+	// The find tie-break the (corrected) doc comment describes: the
+	// secrets are sorted longest-first and the comparison is strict,
+	// so on equal offsets the longer value wins; equal-length values
+	// cannot start at the same offset (duplicates collapse by value).
+	// (Bug round 1, finding 4 — comment-only fix, the behaviour is
+	// pinned here.)
+	set := newScanSet(scanSetConfig(), resolve.Result{
+		"SHORT": "foo",
+		"LONG":  "foobar",
+	})
+	tests := []struct {
+		name    string
+		line    string
+		wantKey string
+		wantCol int
+	}{
+		{name: "equal offsets: the longer value wins", line: "foobar", wantKey: "LONG", wantCol: 1},
+		{name: "the shorter value alone is found too", line: "x foo y", wantKey: "SHORT", wantCol: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			match, ok := set.find([]byte(tt.line))
+			if !ok || match.key != tt.wantKey || match.col != tt.wantCol {
+				t.Errorf("find(%q) = %+v (ok=%v), want %s at column %d", tt.line, match, ok, tt.wantKey, tt.wantCol)
+			}
+		})
+	}
+}
+
 func TestScanSetEmpty(t *testing.T) {
 	set := newScanSet(scanSetConfig(), resolve.Result{"PUBLIC": "golock"})
 	if !set.empty() {

@@ -608,8 +608,10 @@ func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 	return set
 }
 
-// find returns the leftmost secret occurrence in line (pairs are
-// sorted longest-first, so the first key in key order wins a tie).
+// find returns the leftmost secret occurrence in line (the secrets
+// are sorted longest-first, so on equal offsets the longer value wins;
+// equal-length values cannot start at the same offset — distinct
+// values of one length beginning at one offset would be one value).
 func (s scanSet) find(line []byte) (scanMatch, bool) {
 	bestIdx, bestOff := -1, -1
 	for i, secret := range s.secrets {
