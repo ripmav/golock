@@ -36,5 +36,8 @@ func main() {
 	registry.Register(commands.NewLockCommand(os.Stdout, os.Stderr))
 	// WP E6S2: the freeze command (build-time frozen env artifact).
 	registry.Register(commands.NewFreezeCommand(os.Stdout, os.Stderr))
+	// WP E7S1: the scan command (leak prevention: resolved sensitive
+	// values as substrings in the project files).
+	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
