@@ -157,30 +157,25 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 
 	if len(findings) == 0 {
 		_, _ = fmt.Fprintf(stderr, "scan: clean, %d file(s) scanned, %d secret(s) searched%s\n",
-			scanned, len(set.secrets), scanExtraStats(set, binary))
+			scanned, len(set.secrets), scanExtraStats(binary))
 		return nil
 	}
 	for _, f := range findings {
 		_, _ = fmt.Fprintf(stdout, "%s:%d:%d: %s: %s\n", f.file, f.line, f.col, f.key, f.text)
 	}
 	_, _ = fmt.Fprintf(stderr, "scan: %d leak(s) in %d file(s), %d file(s) scanned, %d secret(s) searched%s\n",
-		len(findings), distinctFiles(findings), scanned, len(set.secrets), scanExtraStats(set, binary))
+		len(findings), distinctFiles(findings), scanned, len(set.secrets), scanExtraStats(binary))
 	// A leak is a RESULT, not a golock failure (cli.ExitError keeps the
 	// report on stdout and the summary on stderr without a usage hint).
 	return &cli.ExitError{Code: 1}
 }
 
-// scanExtraStats renders the optional summary suffix (binary files and
-// composite values that were counted but not searched).
-func scanExtraStats(set scanSet, binary int) string {
-	var extra string
+// scanExtraStats renders the optional summary suffix (binary files).
+func scanExtraStats(binary int) string {
 	if binary > 0 {
-		extra += fmt.Sprintf(", %d binary file(s) skipped", binary)
+		return fmt.Sprintf(", %d binary file(s) skipped", binary)
 	}
-	if set.skipped > 0 {
-		extra += fmt.Sprintf(", %d composite value(s) skipped", set.skipped)
-	}
-	return extra
+	return ""
 }
 
 // loadScanSecrets runs the load → resolve → sensitivity pipeline (the
@@ -538,11 +533,9 @@ type scanSecret struct {
 }
 
 // scanSet is the search set of one scan run: the sensitive values to
-// look for (sorted longest-first, the scrubMasked contract), plus the
-// count of composite values that are not substring-searchable.
+// look for (sorted longest-first, the scrubMasked contract).
 type scanSet struct {
 	secrets []scanSecret
-	skipped int
 }
 
 // empty reports whether nothing can be found in any file.
@@ -551,10 +544,13 @@ func (s scanSet) empty() bool { return len(s.secrets) == 0 }
 // newScanSet collects the search set from the resolved config: for
 // every item the sensitivity model marks SENSITIVE, its resolved
 // non-empty string value. Items marked @public/@sensitive=false and
-// empty values are not secrets; composite values are not
-// substring-searchable (they are counted and reported, not searched).
-// The same value under several keys is searched once, under the first
-// key in key order.
+// empty values are not secrets. A resolved value is always a plain
+// string (resolve.Result is map[string]string), so a composite-SHAPED
+// value — e.g. a JSON blob from the process.env layer — stays in the
+// search set: it is fully substring-searchable, only its mask changes
+// to the full form (one MaskRune per rune, length preserving like
+// every other mask, so the report columns hold). The same value under
+// several keys is searched once, under the first key in key order.
 func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 	if cfg == nil {
 		return scanSet{}
@@ -573,9 +569,12 @@ func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 		}
 		masked := sensitivity.Mask(value, result.Options)
 		if masked == sensitivity.RedactedValue {
-			// Composite value: no substring to search for.
-			set.skipped++
-			continue
+			// Composite-shaped value (e.g. a JSON blob): the resolved
+			// value is a plain string and fully substring-searchable,
+			// so it stays in the search set (dropping it would let a
+			// real leak read as clean) — only the mask changes, to
+			// the full form.
+			masked = strings.Repeat(string(sensitivity.MaskRune), len([]rune(value)))
 		}
 		seen[value] = true
 		set.secrets = append(set.secrets, scanSecret{value: []byte(value), masked: masked, key: key})

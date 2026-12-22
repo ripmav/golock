@@ -834,24 +834,74 @@ func TestScanSetSearch(t *testing.T) {
 	}
 }
 
-func TestScanSetSkipsCompositeValues(t *testing.T) {
-	// Composite values are not substring-searchable: they are counted
-	// and reported, never searched. (A composite value in a .env file
-	// currently fails resolution upstream — the E2S4/E2S5 composite
-	// follow-up — so the rule is covered at the search-set level.)
-	set := newScanSet(scanSetConfig(), resolve.Result{
-		"SHORT": "{first=1, second=2}",
-		"LONG":  scanSecretValue,
+func TestScanSetKeepsCompositeShapedValues(t *testing.T) {
+	// resolve.Result carries plain strings, so a brace/bracket-shaped
+	// resolved value (e.g. a JSON blob from the process.env layer) IS
+	// substring-searchable: it stays in the search set, is found, and
+	// its report mask is the full form (one MaskRune per rune —
+	// length preserving, so the report columns hold). Dropping it from
+	// the search set would let a real leak read as clean.
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "brace-shaped (JSON blob)", key: "SHORT", value: `{"api_key":"abc123"}`},
+		{name: "bracket-shaped (array literal)", key: "TWICE", value: "[1, 2, 3]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := newScanSet(scanSetConfig(), resolve.Result{
+				tt.key: tt.value,
+				"LONG": scanSecretValue,
+			})
+			if len(set.secrets) != 2 {
+				t.Fatalf("search set = %+v, want 2 entries (the composite-shaped value must stay)", set.secrets)
+			}
+			match, ok := set.find([]byte("token " + tt.value + " end"))
+			if !ok || match.key != tt.key || match.col != 7 {
+				t.Errorf("find = %+v (ok=%v), want %s at column 7", match, ok, tt.key)
+			}
+			fullMask := strings.Repeat(string(sensitivity.MaskRune), len([]rune(tt.value)))
+			scrubbed := set.scrub("token " + tt.value)
+			if scrubbed != "token "+fullMask {
+				t.Errorf("scrub = %q, want the fully masked line", scrubbed)
+			}
+			assertNoSecrets(t, []string{tt.value}, scrubbed)
+		})
+	}
+}
+
+func TestScanSearchesCompositeShapedEnvValue(t *testing.T) {
+	// The process.env layer (the highest resolution layer) can deliver
+	// a JSON-shaped blob; the resolved value is a plain string and
+	// must be searched and reported — never dropped from the search
+	// set as "composite" (bug round 1, finding 1).
+	blob := `{"service-account":"secret-sa-blob-99"}`
+	scanProject(t, "API_TOKEN="+scanSecretValue+"\n", map[string]string{
+		"src/app.js": "const cfg = " + blob + "\n",
 	})
-	if set.skipped != 1 {
-		t.Errorf("skipped = %d, want 1", set.skipped)
+	env := scanEnv{
+		gitPaths:  func([]string) ([]string, error) { return []string{"src/app.js"}, nil },
+		lookupEnv: func(key string) (string, bool) {
+			if key == "API_TOKEN" {
+				return blob, true
+			}
+			return "", false
+		},
 	}
-	if len(set.secrets) != 1 || string(set.secrets[0].value) != scanSecretValue {
-		t.Errorf("search set = %+v, want only LONG", set.secrets)
+	code, stdout, stderr, _ := runScanCmd(t, env, "scan")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (the blob leaked) (stderr: %s)", code, stderr)
 	}
-	if _, ok := set.find([]byte("{first=1, second=2}")); ok {
-		t.Error("a composite value was searched although it is not substring-searchable")
+	wantMasked := "const cfg = " + strings.Repeat(string(sensitivity.MaskRune), len([]rune(blob)))
+	if !strings.Contains(stdout, "src/app.js:1:13: API_TOKEN: "+wantMasked) {
+		t.Errorf("stdout lacks the fully masked finding:\n%s", stdout)
 	}
+	if strings.Contains(stderr, "composite") {
+		t.Errorf("stderr = %q, want no composite-skip stat", stderr)
+	}
+	assertNoSecrets(t, []string{blob, `"service-account"`, "secret-sa-blob-99"}, stdout, stderr)
 }
 
 func TestScanSetEmpty(t *testing.T) {
