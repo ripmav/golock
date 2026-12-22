@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ripmav/golock/internal/blobcrypto"
 	"github.com/ripmav/golock/internal/cli"
@@ -53,8 +55,8 @@ func runScanCmd(t *testing.T, env scanEnv, args ...string) (code int, stdout, st
 			gitCalls = append(gitCalls, args)
 			return gitPaths(args)
 		},
-		stagedBytes: env.stagedBytes,
-		lookupEnv:   env.lookupEnv,
+		stagedReader: env.stagedReader,
+		lookupEnv:    env.lookupEnv,
 	}))
 	code = cli.New(reg).Run(args, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String(), gitCalls
@@ -806,7 +808,7 @@ func TestScanStagedScansStagedBytes(t *testing.T) {
 		}
 	}
 	// env uses the REAL git selection AND the real staged reader (the
-	// zero-value stagedBytes default): the drift behavior needs both.
+	// zero-value stagedReader default): the drift behavior needs both.
 	env := scanEnv{gitPaths: gitPaths, lookupEnv: func(string) (string, bool) { return "", false }}
 
 	t.Run("staged secret with a cleaned working-tree copy blocks", func(t *testing.T) {
@@ -890,6 +892,193 @@ func TestScanStagedScansStagedBytes(t *testing.T) {
 		}
 		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
 	})
+}
+
+func TestGitStagedReaderStreamsBlob(t *testing.T) {
+	// Bug round 2, finding 1 (LOW): the staged reader must NOT buffer
+	// the whole blob — a multi-GB staged asset must be scanned with
+	// bounded memory (E7S1's streaming design), never ballooning the
+	// pre-commit hook into an OOM kill. These subtests pin the
+	// streaming contract of the production reader against a fake git
+	// that produces blobs in a controlled way:
+	// (a) the reader is handed over BEFORE the producer finished
+	// (the old implementation ran `git cat-file` into a bytes.Buffer
+	// and blocked until EOF — full residency before the scan),
+	// (b) Close on a partially-read stream drains it without hanging
+	// (the binary-skip probe stops after the first 8 KiB; an
+	// undrained pipe would block the producer and Wait forever),
+	// (c) a failed `git cat-file` surfaces after the stream, with
+	// git's stderr (the fail-open warning posture).
+	shimDir := t.TempDir()
+	marker := filepath.Join(shimDir, "produced.done")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" != \"cat-file\" ]; then exit 1; fi\n" +
+		"case \"$3\" in\n" +
+		"*fail.txt)\n" +
+		"	echo \"fatal: not a valid object name\" >&2\n" +
+		"	exit 128\n" +
+		"	;;\n" +
+		"*fast.txt)\n" +
+		"	dd if=/dev/zero bs=1048576 count=16 2>/dev/null\n" +
+		"	exit 0\n" +
+		"	;;\n" +
+		"esac\n" +
+		// Fail fast on unknown paths — a mistyped case pattern must
+		// not silently stream the slow blob.
+		"case \"$3\" in\n" +
+		"*big.txt) ;;\n" +
+		"*) exit 1 ;;\n" +
+		"esac\n" +
+		"i=0\n" +
+		"while [ \"$i\" -lt 8 ]; do\n" +
+		"	dd if=/dev/zero bs=65536 count=16 2>/dev/null\n" +
+		"	sleep 0.5\n" +
+		"	i=$((i+1))\n" +
+		"done\n" +
+		"touch '" + marker + "'\n" +
+		"exit 0\n"
+	shim := filepath.Join(shimDir, "git")
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const slowBlobBytes = 8 * 65536 * 16 // 8 MiB, streamed in 8 slow chunks
+
+	t.Run("the reader streams: it returns before the blob is produced", func(t *testing.T) {
+		rc, err := gitStagedReader("big.txt")
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		// Deterministic anti-buffering pin: the producer signals only
+		// AFTER its last chunk — a whole-blob reader cannot return
+		// here at all (it would block until the stream ended).
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("the reader returned only after the whole blob was produced (buffered, not streamed)")
+		}
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read blob: %v", err)
+		}
+		if closeErr := rc.Close(); closeErr != nil {
+			t.Fatalf("Close: %v", closeErr)
+		}
+		if len(data) != slowBlobBytes {
+			t.Errorf("blob = %d bytes, want %d (the stream must carry the whole blob)", len(data), slowBlobBytes)
+		}
+	})
+
+	t.Run("Close drains a partially-read stream without hanging", func(t *testing.T) {
+		// The binary-skip shape: the scanner stops after the probe
+		// while the producer is still blocked writing the rest into
+		// the pipe — Close must drain it so Wait cannot hang.
+		rc, err := gitStagedReader("fast.txt") // 16 MiB, produced at once
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		head := make([]byte, binaryProbeLen)
+		if _, err := io.ReadFull(rc, head); err != nil {
+			t.Fatalf("read probe head: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- rc.Close() }()
+		select {
+		case closeErr := <-done:
+			if closeErr != nil {
+				t.Fatalf("Close: %v", closeErr)
+			}
+		case <-time.After(60 * time.Second):
+			t.Fatal("Close hung: the undrained pipe blocked the producer")
+		}
+	})
+
+	t.Run("a failed cat-file surfaces from Close with git's stderr", func(t *testing.T) {
+		rc, err := gitStagedReader("fail.txt")
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read blob: %v", err)
+		}
+		if len(data) != 0 {
+			t.Errorf("blob = %q, want empty", data)
+		}
+		closeErr := rc.Close()
+		if closeErr == nil {
+			t.Fatal("Close = nil, want the git failure")
+		}
+		if !strings.Contains(closeErr.Error(), "not a valid object name") {
+			t.Errorf("Close error = %q, want git's stderr in it", closeErr)
+		}
+	})
+
+	t.Run("runScan skips a streamed binary blob without hanging", func(t *testing.T) {
+		// The end-to-end drain path: the binary probe stops after the
+		// first 8 KiB while the (slow) producer keeps writing — the
+		// scan must finish with the binary-skip stat instead of
+		// deadlocking on the pipe or buffering the blob.
+		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", nil)
+		code, stdout, stderr, _ := runScanCmd(t, scanTestEnv("big.txt"), "scan", "--staged")
+		if code != 0 {
+			t.Errorf("exit code = %d, want 0 (stdout: %s)", code, stdout)
+		}
+		if !strings.Contains(stderr, "1 binary file(s) skipped") {
+			t.Errorf("stderr = %q, want the binary-skip stat", stderr)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+}
+
+func TestScanStagedScansLargeStagedBlob(t *testing.T) {
+	// Bug round 2, finding 1: the streamed staged reader keeps the
+	// E7S1 result contract for blobs far beyond any buffer — an
+	// 8 MiB staged file with the secret on its LAST line is found
+	// (correct line number, redacted), the scan neither hangs nor
+	// needs the blob resident (the streaming pin itself is
+	// TestGitStagedReaderStreamsBlob).
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available:", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN="+scanSecretValue+"\n"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, out)
+		}
+	}
+	git("init", "-q", ".")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "golock-test")
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	var blob strings.Builder
+	filler := strings.Repeat("x", 1023) + "\n"
+	for range 8192 {
+		blob.WriteString(filler)
+	}
+	blob.WriteString("leak " + scanSecretValue + "\n")
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(blob.String()), 0o644); err != nil {
+		t.Fatalf("write big.txt: %v", err)
+	}
+	git("add", "big.txt")
+	t.Chdir(dir)
+	env := scanEnv{gitPaths: gitPaths, lookupEnv: func(string) (string, bool) { return "", false }}
+	code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (the secret on the last line of an 8 MiB blob; stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "big.txt:8193:6: API_TOKEN:") {
+		t.Errorf("stdout lacks the finding on the blob's last line:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "1 leak(s) in 1 file(s)") {
+		t.Errorf("stderr = %q, want the one-leak summary", stderr)
+	}
+	assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
 }
 
 func TestEachScanLine(t *testing.T) {

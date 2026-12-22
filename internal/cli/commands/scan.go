@@ -74,12 +74,17 @@ type ScanArgs struct {
 type scanEnv struct {
 	// gitPaths runs git with args and returns the paths it printed.
 	gitPaths func(args []string) ([]string, error)
-	// stagedBytes returns the STAGED (index) bytes of one
+	// stagedReader opens a STREAM over the STAGED (index) bytes of one
 	// repo-relative selection path — exactly the content the next
-	// commit records for it. --staged scans these bytes instead of the
-	// working-tree file (bug round 1, finding 1). The zero value
-	// selects the production reader (gitStagedBytes).
-	stagedBytes func(path string) ([]byte, error)
+	// commit records for it. The bytes must be consumed as a stream,
+	// never fully buffered (bounded memory, bug round 2, finding 1):
+	// the caller reads until it stops (EOF, or the binary-skip probe)
+	// and Closes the reader — Close drains the rest of the stream and
+	// waits for the producer, so a git failure surfaces as the Close
+	// error. --staged scans these bytes instead of the working-tree
+	// file (bug round 1, finding 1). The zero value selects the
+	// production reader (gitStagedReader).
+	stagedReader func(path string) (io.ReadCloser, error)
 	// lookupEnv replaces the process-environment lookup used by the
 	// resolver (process.env is the highest resolution layer).
 	lookupEnv func(string) (string, bool)
@@ -99,8 +104,8 @@ func newScanCommand(stdout, stderr io.Writer, env scanEnv) *cli.Command {
 	if env.gitPaths == nil {
 		env.gitPaths = gitPaths
 	}
-	if env.stagedBytes == nil {
-		env.stagedBytes = gitStagedBytes
+	if env.stagedReader == nil {
+		env.stagedReader = gitStagedReader
 	}
 	if env.lookupEnv == nil {
 		env.lookupEnv = os.LookupEnv
@@ -185,10 +190,19 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 			// (cleaned or removed without re-staging) — the gate's core
 			// promise is "exit 1 blocks the commit" (bug round 1,
 			// finding 1).
-			var data []byte
-			data, err = env.stagedBytes(path)
+			// The blob streams through a reader and is NEVER buffered
+			// whole: a huge staged asset must not balloon the hook's
+			// memory into an OOM kill (bug round 2, finding 1).
+			var staged io.ReadCloser
+			staged, err = env.stagedReader(path)
 			if err == nil {
-				bin, err = scanContentForLeaks(path, bytes.NewReader(data), &set, &findings)
+				bin, err = scanContentForLeaks(path, staged, &set, &findings)
+				// Close drains whatever the scan stopped early (the
+				// binary-skip probe) and surfaces a git failure; a
+				// mid-stream read error already outranks it.
+				if closeErr := staged.Close(); err == nil {
+					err = closeErr
+				}
 			}
 		} else {
 			bin, err = scanFileForLeaks(path, &set, &findings)
@@ -310,27 +324,65 @@ func scanSelectionArgs(sa *ScanArgs) (string, [][]string) {
 	}
 }
 
-// gitStagedBytes reads the STAGED (index) bytes of one repo-relative
-// selection path: `git cat-file blob :./<path>` returns exactly the
-// blob the next commit records for that path — the working tree is
-// never consulted (bug round 1, finding 1). The `./` prefix makes the
-// index lookup cwd-relative, matching the --relative selection (a
-// plain `:<path>` resolves from the repository top-level; probed on
-// git 2.47.3). A path that left the index between the selection and
-// this read is an error the caller reports as a warning, like an
-// unreadable file.
-func gitStagedBytes(path string) ([]byte, error) {
+// gitStagedReader opens a STREAM over the STAGED (index) bytes of one
+// repo-relative selection path: `git cat-file blob :./<path>` returns
+// exactly the blob the next commit records for that path — the working
+// tree is never consulted (bug round 1, finding 1). The blob is NOT
+// buffered: the command's StdoutPipe is handed to the scanner
+// directly, so a multi-GB staged asset is scanned with bounded memory
+// instead of ballooning into an OOM kill (bug round 2, finding 1).
+// The `./` prefix makes the index lookup cwd-relative, matching the
+// --relative selection (a plain `:<path>` resolves from the repository
+// top-level; probed on git 2.47.3). A path that left the index between
+// the selection and this read fails when the producer exits — the
+// caller reports that as a warning, like an unreadable file.
+func gitStagedReader(path string) (io.ReadCloser, error) {
 	cmd := exec.Command("git", "cat-file", "blob", ":./"+path)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
-		}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
 		return nil, err
 	}
-	return stdout.Bytes(), nil
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &stagedBlobStream{stdout: stdout, cmd: cmd, stderr: &stderr}, nil
+}
+
+// stagedBlobStream is the io.ReadCloser over one `git cat-file`
+// stdout pipe: Read serves the streamed blob bytes; Close terminates
+// the producer safely. The caller MUST Close the reader even when it
+// stopped reading early (the binary-skip probe reads only the first
+// binaryProbeLen bytes).
+type stagedBlobStream struct {
+	stdout io.ReadCloser
+	cmd    *exec.Cmd
+	stderr *bytes.Buffer
+}
+
+// Read serves the next bytes of the staged blob from the git pipe.
+func (s *stagedBlobStream) Read(p []byte) (int, error) {
+	return s.stdout.Read(p)
+}
+
+// Close terminates the stream: it drains the pipe to EOF, closes it
+// and waits for git. The drain comes first so the producer cannot
+// block forever writing into a full pipe when the consumer stopped
+// early (Wait must not see an undrained StdoutPipe), and the Wait
+// result surfaces a failed `git cat-file` AFTER the stream ended —
+// with git's stderr, like the buffered reader it replaced. Close is
+// safe on an already fully-read stream (drain is a no-op then).
+func (s *stagedBlobStream) Close() error {
+	_, _ = io.Copy(io.Discard, s.stdout)
+	_ = s.stdout.Close()
+	if err := s.cmd.Wait(); err != nil {
+		if msg := strings.TrimSpace(s.stderr.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // gitPaths runs git with args and returns the NUL-separated paths it
