@@ -326,10 +326,13 @@ func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 
 // addScanPath adds one path to the selection: a file is added as it is
 // (an explicit PATH argument is followed, symlinks included), a
-// directory is walked recursively. Inside a walked directory only
-// regular files are added and scanSkipDirName is skipped: the walk never
-// follows links, so a tree full of links cannot turn into a loop or a
-// surprise.
+// directory is walked recursively — the argument itself is resolved
+// first (filepath.EvalSymlinks), because WalkDir lstats its root and a
+// symlinked directory root would otherwise arrive as a non-directory
+// entry and contribute no files at all, silently. Inside a walked
+// directory only regular files are added and scanSkipDirName is
+// skipped: the walk never follows links, so a tree full of links cannot
+// turn into a loop or a surprise.
 func addScanPath(path string, out *[]string) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -339,12 +342,16 @@ func addScanPath(path string, out *[]string) error {
 		*out = append(*out, path)
 		return nil
 	}
-	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+	root, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("scan: %w", err)
+	}
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if p != path && d.Name() == scanSkipDirName {
+			if p != root && d.Name() == scanSkipDirName {
 				return fs.SkipDir
 			}
 			return nil

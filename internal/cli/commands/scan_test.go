@@ -527,6 +527,48 @@ func TestScanExplicitPathsAndGlobs(t *testing.T) {
 		}
 	})
 
+	t.Run("a symlinked directory argument is walked", func(t *testing.T) {
+		// The explicit argument is followed, symlinks included (the doc
+		// contract): the argument is resolved before the walk, because
+		// WalkDir lstats its root — a symlinked root would arrive as a
+		// non-directory entry and contribute zero files silently
+		// (bug round 1, finding 3: „clean, 0 file(s) scanned", exit 0).
+		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", map[string]string{
+			"realdir/deep/a.js": "leak " + scanSecretValue + "\n",
+		})
+		if err := os.Symlink("realdir", "linkdir"); err != nil {
+			t.Skipf("symlinks not supported here: %v", err)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, scanTestEnv(), "scan", "linkdir")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the link target leaks) (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, filepath.Join("realdir", "deep", "a.js")+":1:6") {
+			t.Errorf("stdout lacks the finding below the symlinked directory:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
+	t.Run("a glob matching a symlinked directory walks it", func(t *testing.T) {
+		// Same silent skip for a glob result that is a symlinked
+		// directory (bug round 1, finding 3): the glob match goes
+		// through the same resolution.
+		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", map[string]string{
+			"realdir/deep/a.js": "leak " + scanSecretValue + "\n",
+		})
+		if err := os.Symlink("realdir", "linkdir"); err != nil {
+			t.Skipf("symlinks not supported here: %v", err)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, scanTestEnv(), "scan", "link*")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the globbed link target leaks) (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, filepath.Join("realdir", "deep", "a.js")+":1:6") {
+			t.Errorf("stdout lacks the finding below the globbed symlinked directory:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
 	t.Run("a literal path with glob metacharacters is scanned", func(t *testing.T) {
 		// `app/[id]/page.tsx` (Next.js/Remix/SvelteKit): `[id]` is a
 		// glob character class, so the empty glob match must fall back
