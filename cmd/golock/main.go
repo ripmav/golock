@@ -39,5 +39,8 @@ func main() {
 	// WP E7S1: the scan command (leak prevention: resolved sensitive
 	// values as substrings in the project files).
 	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
+	// WP E7S3: the audit command (code-vs-schema drift: env-var
+	// references in the source code vs the schema keys).
+	registry.Register(commands.NewAuditCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
