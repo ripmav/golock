@@ -1,12 +1,13 @@
 # AGENTS.md — golock
 
-`golock` ist die geplante Go-Neuimplementierung des Env-Var-Tools [varlock](https://github.com/dmno-dev/varlock)
-(schemadatei-getriebene `.env`-Verwaltung: `.env.schema`, Validierung, Secrets, Multi-Environment).
+`golock` is the Go reimplementation of the env-var tool [varlock](https://github.com/dmno-dev/varlock)
+(schema-file-driven `.env` management: `.env.schema`, validation, secrets, multi-environment).
 
-Stand: Planungsphase — es existiert noch kein Go-Code. Arbeitsgrundlage:
+Status: Milestone 1 (Core) and Milestone 2 (Secrets & Security) are implemented; Milestone 3
+(Ecosystem) is in progress. Working basis:
 
-- Funktionsanalyse des Originals: [`docs/varlock-functional-analysis.md`](./docs/varlock-functional-analysis.md)
-- Plan (Epics/Stories, Entscheidungen, Tenets): [`docs/epics.md`](./docs/epics.md),
+- Functional analysis of the original: [`docs/varlock-functional-analysis.md`](./docs/varlock-functional-analysis.md)
+- Plan (epics/stories, decisions, tenets): [`docs/epics.md`](./docs/epics.md),
   [`docs/decisions-open.md`](./docs/decisions-open.md), [`docs/tenets.md`](./docs/tenets.md)
 
 ## Product docs
@@ -16,11 +17,14 @@ Stories, epics, open decisions, ADRs, tenets and architecture in `docs/` follow 
 `docs/decisions-open.md`, `docs/adr/`, `docs/tenets.md` or `docs/architecture.md`,
 review code changes against the tenets, and run its docs-only check before a docs PR.
 
-## Go-Konventionen
+**Documentation language:** documentation in `docs/` and `README.md` is English. `README.de.md` is
+the German pendant of `README.md` and is maintained in lockstep with it — keep both in sync.
 
-Go-Arbeit folgt den Skills `go-guidelines`, `go-testing` und `go-precommit`
-(Standard-Library-first, minimal Dependencies, latest stable Go).
+## Go conventions
 
-**Go-Version: immer die latest stable Version** (User-Anweisung 2026-12-19; aktuell **go1.27.5**).
-`go.mod` targetet die latest stable Version; vor Commits nachschauen, ob eine neuere
-toolchain verfügbar ist (`go-precommit`).
+Go work follows the `go-guidelines`, `go-testing` and `go-precommit` skills
+(standard-library-first, minimal dependencies, latest stable Go).
+
+**Go version: always the latest stable version** (user instruction 2026-12-19; currently **go1.27.5**).
+`go.mod` targets the latest stable version; before commits check whether a newer toolchain is
+available (`go-precommit`).
