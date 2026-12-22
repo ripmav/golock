@@ -945,7 +945,7 @@ func TestScanSearchesCompositeShapedEnvValue(t *testing.T) {
 		"src/app.js": "const cfg = " + blob + "\n",
 	})
 	env := scanEnv{
-		gitPaths:  func([]string) ([]string, error) { return []string{"src/app.js"}, nil },
+		gitPaths: func([]string) ([]string, error) { return []string{"src/app.js"}, nil },
 		lookupEnv: func(key string) (string, bool) {
 			if key == "API_TOKEN" {
 				return blob, true
