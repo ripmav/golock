@@ -2,7 +2,7 @@
 // Milestone 2): the complete env graph is resolved ONCE at build/deploy
 // time, validated (including the boot-key restrictions) and serialized
 // as a JSON document so the runtime needs no CLI, no `.env` files and
-// no resolver credentials (docs/funktionsanalyse-varlock.md §7.1).
+// no resolver credentials (docs/varlock-functional-analysis.md §7.1).
 //
 // The freeze CLI command writes the document either as a file via
 // [WriteFile] — atomic temp+rename, mode 0600 — or as a blob on stdout;

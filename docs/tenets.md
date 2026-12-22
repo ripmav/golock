@@ -5,18 +5,18 @@ tenet, stop and ask.
 
 ---
 
-## T1 — Standard library first; jede Dependency braucht eine Ein-Zeilen-Begründung.
-User-Anweisung 2026-12-19: „so wenig Abhängigkeiten wie möglich". Gemäß `go-guidelines`:
-wenn die Stdlib es abdeckt, wird sie benutzt; fehlt sie, `golang.org/x/...` statt obskurer
-Third-Party-Pakete; jede neue Dependency wird im PR mit einer Zeile begründet. Typische
-Verletzung: eine Library für etwas, das `flag`, `text/template`, `crypto/*` oder
-`encoding/json` schon können. Ausnahmen nur per ADR. Bisherige Ausnahmen: `alecthomas/kong`
-(CLI-Framework, [ADR 0004](./adr/0004-cli-framework-kong.md)); `github.com/google/uuid`
-(UUID-Validierung, [ADR 0006](./adr/0006-uuid-validation.md)).
+## T1 — Standard library first; every dependency needs a one-line justification.
+User instruction 2026-12-19: "as few dependencies as possible". Per `go-guidelines`:
+if the stdlib covers it, it is used; if it does not, `golang.org/x/...` instead of
+obscure third-party packages; every new dependency is justified with one line in the
+PR. Typical violation: a library for something `flag`, `text/template`, `crypto/*` or
+`encoding/json` already do. Exceptions only via ADR. Exceptions so far:
+`alecthomas/kong` (CLI framework, [ADR 0004](./adr/0004-cli-framework-kong.md));
+`github.com/google/uuid` (UUID validation, [ADR 0006](./adr/0006-uuid-validation.md)).
 
-## T2 — Die Toolchain targetet immer die latest stable Go-Version.
-User-Anweisung 2026-12-19 („Nutze latest Go-Version, aktuell 1.27.5"), umgesetzt in
-[ADR 0001](./adr/0001-go-latest-stable.md). `go.mod` targetet die latest stable Version
-(aktuell `go 1.27.5`); vor jedem Commit und Release wird per `go-precommit` geprüft, ob eine
-neuere stable Version erschienen ist, und gebumpt. Typische Verletzung: ein PR, das eine
-ältere Version als die zum Merge-Zeitpunkt latest stable einführt, ohne sie zu begründen.
+## T2 — The toolchain always targets the latest stable Go version.
+User instruction 2026-12-19 ("Use latest Go version, currently 1.27.5"), implemented in
+[ADR 0001](./adr/0001-go-latest-stable.md). `go.mod` targets the latest stable version
+(currently `go 1.27.5`); before every commit and release, `go-precommit` checks whether
+a newer stable version has appeared, and bumps it. Typical violation: a PR that
+introduces an older version than the latest stable at merge time, without justifying it.

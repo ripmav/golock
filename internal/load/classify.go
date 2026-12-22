@@ -5,7 +5,7 @@ import "slices"
 import "strings"
 
 // Class is the classification of an env-spec file by its filename
-// suffix (WP E2S1, clean-room per docs/funktionsanalyse-varlock.md §5.2).
+// suffix (WP E2S1, clean-room per docs/varlock-functional-analysis.md §5.2).
 //
 // Filename pattern: `.env[.<env>][.<suffix>]`. The suffix determines the
 // class; any remaining part is the env qualifier (applyForEnv).

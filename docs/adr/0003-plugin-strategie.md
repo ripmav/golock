@@ -1,4 +1,4 @@
-# 3. Plugin-Strategie: zunächst keine; später In-Binary-Registry, dann Subprocess-Protokoll
+# 3. Plugin strategy: none for now; later an in-binary registry, then a subprocess protocol
 
 Date: 2026-12-19
 
@@ -8,31 +8,32 @@ Accepted
 
 ## Context
 
-D4 ([decisions-open.md](../decisions-open.md)): das Original varlock lädt Plugins dynamisch
-als JS-Module (npm-Tarballs, `new Function`/`import()`); Go hat kein dynamisches Modulladen.
-Plugins bringen die Secret-Backends (1Password, Vault, AWS, Kubernetes, …), einen großen Teil
-von varlocks Wert. Optionen: (a) In-Binary-Registry, (b) Subprocess-Protokoll (JSON-RPC über
-stdin/stdout), (c) WASM, (d) zunächst keine Plugins.
+D4 ([decisions-open.md](../decisions-open.md)): the original varlock loads plugins
+dynamically as JS modules (npm tarballs, `new Function`/`import()`); Go has no dynamic
+module loading. Plugins bring the secret backends (1Password, Vault, AWS, Kubernetes,
+…), a large part of varlock's value. Options: (a) in-binary registry, (b) subprocess
+protocol (JSON-RPC over stdin/stdout), (c) WASM, (d) no plugins for now.
 
-User-Entscheidung 2026-12-19: „D4: zunächst (d), Ins Backlog kommt die vorgeschlagene
-Kombination (a)+(b) wobei (a) vor (b) kommt."
+User decision 2026-12-19: "D4: (d) for now; the backlog gets the proposed combination
+(a)+(b), with (a) coming before (b)."
 
 ## Decision
 
-- **Jetzt (erste Lieferung und M3): kein Plugin-System (d).** Secret-Backends laufen über den
-  core `exec()`-Resolver (funktioniert mit jedem CLI-Tool — so auch im Original dokumentiert)
-  und die core-Resolvers (`varlock("local:…")`; Keychain ggf. nach D6).
-- **Backlog (E10): (a) zuerst, dann (b).** Erst In-Binary-Registry für offizielle Plugins
-  (kompiliert, Registry-Pattern); danach — nur falls ein Third-Party-Ekosystem gewünscht
-  wird — das Subprocess-Plugin-Protokoll (JSON-RPC, passend zum zwei-phasen
-  `process`/`resolve`-Schema der Original-Resolver-Defs).
-- WASM (c) wird nicht verfolgt.
+- **Now (first delivery and M3): no plugin system (d).** Secret backends run through
+  the core `exec()` resolver (works with any CLI tool — documented that way in the
+  original too) and the core resolvers (`varlock("local:…")`; keychain possibly after
+  D6).
+- **Backlog (E10): (a) first, then (b).** First an in-binary registry for official
+  plugins (compiled, registry pattern); afterwards — only if a third-party ecosystem is
+  wanted — the subprocess plugin protocol (JSON-RPC, fitting the two-phase
+  `process`/`resolve` schema of the original resolver defs).
+- WASM (c) is not pursued.
 
 ## Consequences
 
-- M1–M3 bleiben unverändert; E10 wandert als Epic ins Backlog-Milestone (M5).
-- `exec()` ist der dokumentierte Weg für alle CLI-basierten Backends, bis E10 geliefert ist.
-- Kein `@plugin()`-File-/npm-Loading, kein `install-plugin`, kein Plugin-Tarball-Cache
-  (bleibt out of scope).
-- Bei E10-Start wird das Contrib-Modell (Decorator-/Typ-/Resolver-Registrierung) als
-  interne Registry gebaut; öffentliches Third-Party-Loading erst mit (b).
+- M1–M3 remain unchanged; E10 moves as an epic into the backlog milestone (M5).
+- `exec()` is the documented path for all CLI-based backends until E10 is delivered.
+- No `@plugin()` file/npm loading, no `install-plugin`, no plugin tarball cache (stays
+  out of scope).
+- When E10 starts, the contrib model (decorator/type/resolver registration) is built as
+  an internal registry; public third-party loading only comes with (b).

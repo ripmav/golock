@@ -3,7 +3,7 @@
 // __GOLOCK_ENV blob and framework build output.
 //
 // The scheme is AES-256-GCM with a symmetric 256-bit key, inspired by
-// the design documented in docs/funktionsanalyse-varlock.md §6.3, but
+// the design documented in docs/varlock-functional-analysis.md §6.3, but
 // — per ADR 0002 (docs/adr/0002-clean-room-formate.md) — it is a
 // clean-room implementation with its own envelope: no varlock wire
 // compatibility, no interop fixtures, varlock magic and
