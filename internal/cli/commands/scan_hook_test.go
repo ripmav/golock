@@ -43,6 +43,28 @@ func hookGitCmd(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
+// hookBuildGolockBin builds the golock binary the end-to-end hook tests
+// need on PATH (the installed hook runs the real binary) and puts its
+// directory first on PATH. It skips when the go toolchain is
+// unavailable: a host without the go binary (a cross-built test binary,
+// a runtime-only CI image) cannot run the hook end-to-end — the feature
+// is untestable there, not broken (bug round 1, finding 3; same posture
+// as the git-missing skips). Call it BEFORE the fixture chdir: the
+// build runs in the test's working directory.
+func hookBuildGolockBin(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("the go toolchain is not available:", err)
+	}
+	binDir := t.TempDir()
+	bin := filepath.Join(binDir, "golock")
+	build := exec.Command("go", "build", "-o", bin, "github.com/ripmav/golock/cmd/golock")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the golock binary for the hook: %v (%s)", err, out)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // hookRealPath resolves symlinks (t.TempDir() may live under a linked
 // path) so the expected hook paths compare against what git prints.
 func hookRealPath(t *testing.T, path string) string {
@@ -559,17 +581,12 @@ func TestScanInstallHookBlocksCommitEndToEnd(t *testing.T) {
 	// whose staged files leak a resolved sensitive value is BLOCKED
 	// (the hook runs `golock scan --staged`, exit 1 => commit fails);
 	// a clean staged set commits. The hook needs the real binary on
-	// PATH, so the test builds it once.
+	// PATH, so the test builds it once (skipped without the go
+	// toolchain — see hookBuildGolockBin).
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not available:", err)
 	}
-	binDir := t.TempDir()
-	bin := filepath.Join(binDir, "golock")
-	build := exec.Command("go", "build", "-o", bin, "github.com/ripmav/golock/cmd/golock")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the golock binary for the hook: %v (%s)", err, out)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hookBuildGolockBin(t)
 
 	dir := hookGitFixture(t)
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN="+scanSecretValue+"\n"), 0o644); err != nil {
