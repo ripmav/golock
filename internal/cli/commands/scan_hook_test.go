@@ -634,3 +634,90 @@ func TestScanInstallHookBlocksCommitEndToEnd(t *testing.T) {
 		t.Error("HEAD did not move on the clean commit")
 	}
 }
+
+func TestScanInstallHookBlocksCommitWithWorkingTreeDrift(t *testing.T) {
+	// Bug round 1, finding 1 (MED), end to end: the hook's promise —
+	// "exit 1 blocks the commit" — must hold when the working tree
+	// DIVERGES from the index after `git add`. The gate scans the
+	// staged bytes, so a secret staged and then cleaned or removed
+	// WITHOUT re-staging still blocks the commit (the old working-tree
+	// read let the staged secret land).
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available:", err)
+	}
+	hookBuildGolockBin(t)
+
+	dir := hookGitFixture(t)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	write(".env", "API_TOKEN="+scanSecretValue+"\n")
+	code, _, stderr, _ := runScanCmd(t, scanTestEnv(), "scan", "--install-hook")
+	if code != 0 {
+		t.Fatalf("install: exit code = %d (stderr: %s)", code, stderr)
+	}
+
+	head := hookGitCmd(t, dir, "rev-parse", "HEAD")
+	commit := func(msg string) (string, error) {
+		cmd := exec.Command("git", "commit", "-m", msg)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// (a) Stage a secret, then clean the working-tree copy WITHOUT
+	// re-staging: the commit would record the staged secret.
+	write("leak.txt", "leak "+scanSecretValue+"\n")
+	hookGitCmd(t, dir, "add", "leak.txt")
+	write("leak.txt", "clean content\n")
+	out, err := commit("drifted secret")
+	if err == nil {
+		t.Fatalf("the drifted staged secret was NOT blocked:\n%s", out)
+	}
+	for _, want := range []string{"API_TOKEN", "leak.txt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the commit output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := hookGitCmd(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved (%s -> %s) despite the blocked commit", head, got)
+	}
+
+	// (b) `git add secret.txt && rm secret.txt`: the staged-added file
+	// is gone from the working tree, but the commit creates it from the
+	// index — with the secret.
+	write("secret.txt", "secret "+scanSecretValue+"\n")
+	hookGitCmd(t, dir, "add", "secret.txt")
+	if err := os.Remove(filepath.Join(dir, "secret.txt")); err != nil {
+		t.Fatalf("remove secret.txt: %v", err)
+	}
+	out, err = commit("added-then-removed secret")
+	if err == nil {
+		t.Fatalf("the added-then-removed staged secret was NOT blocked:\n%s", out)
+	}
+	if !strings.Contains(out, "secret.txt") {
+		t.Errorf("the commit output lacks %q:\n%s", "secret.txt", out)
+	}
+	if got := hookGitCmd(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved (%s -> %s) despite the blocked commit", head, got)
+	}
+
+	// Control: with the staged content itself clean, the commit lands —
+	// the gate scans the staged bytes, it does not over-block legitimate
+	// partial staging (the reviewer's `git add -p` concern).
+	if err := os.WriteFile(filepath.Join(dir, "leak.txt"), []byte("clean content\n"), 0o644); err != nil {
+		t.Fatalf("rewrite leak.txt: %v", err)
+	}
+	hookGitCmd(t, dir, "add", "leak.txt")
+	hookGitCmd(t, dir, "rm", "--cached", "-q", "secret.txt")
+	out, err = commit("clean staged set")
+	if err != nil {
+		t.Fatalf("the clean staged commit was blocked: %v (%s)", err, out)
+	}
+	if got := hookGitCmd(t, dir, "rev-parse", "HEAD"); got == head {
+		t.Error("HEAD did not move on the clean commit")
+	}
+}

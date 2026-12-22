@@ -28,7 +28,10 @@ import (
 // resolves the env graph, collects every resolved sensitive STRING
 // value and searches the project files for those values as substrings,
 // so a secret is caught before it is committed: exit 0 = clean, exit 1
-// = leak found (CI gate).
+// = leak found (CI gate). In --staged mode the STAGED (index) bytes are
+// searched, not the working-tree files: the commit records the index,
+// so the gate must check the index even when the working tree diverged
+// from it after `git add` (bug round 1, finding 1).
 //
 // Every report line carries the offending line REDACTED (the §6.2 mask
 // of internal/sensitivity through the existing E4S2 scrubbing route);
@@ -48,7 +51,12 @@ type ScanArgs struct {
 	// --staged/--include-ignored.
 	Paths []string `arg:"" optional:"" placeholder:"PATH" help:"Explicit files, directories or globs to scan (default: the files git lists)."`
 	// Staged restricts the selection to the files staged for the next
-	// commit (git diff --cached), the pre-commit-gate mode (E7S2).
+	// commit (git diff --cached), the pre-commit-gate mode (E7S2). The
+	// STAGED bytes of those files are scanned, not the working-tree
+	// copies: the working tree can diverge from the index after
+	// `git add` (cleaned or removed without re-staging), and the commit
+	// records the index content — reading the working tree would let a
+	// staged secret land (bug round 1, finding 1).
 	Staged bool `name:"staged" help:"Scan only the files staged for the next commit."`
 	// IncludeIgnored adds the git-ignored files to the selection.
 	IncludeIgnored bool `name:"include-ignored" help:"Also scan the git-ignored files."`
@@ -66,6 +74,12 @@ type ScanArgs struct {
 type scanEnv struct {
 	// gitPaths runs git with args and returns the paths it printed.
 	gitPaths func(args []string) ([]string, error)
+	// stagedBytes returns the STAGED (index) bytes of one
+	// repo-relative selection path — exactly the content the next
+	// commit records for it. --staged scans these bytes instead of the
+	// working-tree file (bug round 1, finding 1). The zero value
+	// selects the production reader (gitStagedBytes).
+	stagedBytes func(path string) ([]byte, error)
 	// lookupEnv replaces the process-environment lookup used by the
 	// resolver (process.env is the highest resolution layer).
 	lookupEnv func(string) (string, bool)
@@ -84,6 +98,9 @@ func NewScanCommand(stdout, stderr io.Writer) *cli.Command {
 func newScanCommand(stdout, stderr io.Writer, env scanEnv) *cli.Command {
 	if env.gitPaths == nil {
 		env.gitPaths = gitPaths
+	}
+	if env.stagedBytes == nil {
+		env.stagedBytes = gitStagedBytes
 	}
 	if env.lookupEnv == nil {
 		env.lookupEnv = os.LookupEnv
@@ -158,7 +175,24 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 	scanned, binary := 0, 0
 	for _, path := range files {
 		flagUnencryptedFrozenFile(path, stderr)
-		bin, err := scanFileForLeaks(path, &set, &findings)
+		var bin bool
+		var err error
+		if sa.Staged {
+			// --staged scans the STAGED bytes, not the working tree:
+			// the selection lists index entries and the commit records
+			// the index content, so reading the working tree would miss
+			// a secret whose staged copy diverged after `git add`
+			// (cleaned or removed without re-staging) — the gate's core
+			// promise is "exit 1 blocks the commit" (bug round 1,
+			// finding 1).
+			var data []byte
+			data, err = env.stagedBytes(path)
+			if err == nil {
+				bin, err = scanContentForLeaks(path, bytes.NewReader(data), &set, &findings)
+			}
+		} else {
+			bin, err = scanFileForLeaks(path, &set, &findings)
+		}
 		if err != nil {
 			// An unreadable file is a warning, not a scan failure: the
 			// gate reports what it could check. (The exit code stays
@@ -274,6 +308,29 @@ func scanSelectionArgs(sa *ScanArgs) (string, [][]string) {
 	default:
 		return "git ls-files", [][]string{{"ls-files", "--cached", "--others", "--exclude-standard", "-z"}}
 	}
+}
+
+// gitStagedBytes reads the STAGED (index) bytes of one repo-relative
+// selection path: `git cat-file blob :./<path>` returns exactly the
+// blob the next commit records for that path — the working tree is
+// never consulted (bug round 1, finding 1). The `./` prefix makes the
+// index lookup cwd-relative, matching the --relative selection (a
+// plain `:<path>` resolves from the repository top-level; probed on
+// git 2.47.3). A path that left the index between the selection and
+// this read is an error the caller reports as a warning, like an
+// unreadable file.
+func gitStagedBytes(path string) ([]byte, error) {
+	cmd := exec.Command("git", "cat-file", "blob", ":./"+path)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("%w: %s", err, msg)
+		}
+		return nil, err
+	}
+	return stdout.Bytes(), nil
 }
 
 // gitPaths runs git with args and returns the NUL-separated paths it
@@ -402,17 +459,28 @@ func distinctFiles(findings []scanFinding) int {
 	return len(slices.Compact(names))
 }
 
-// scanFileForLeaks searches one file for the secrets of set and
-// appends one finding per leaking line. It returns whether the file was
-// skipped as binary and a read error; binary detection reads only the
-// first binaryProbeLen bytes.
+// scanFileForLeaks searches one working-tree file for the secrets of
+// set and appends one finding per leaking line (the non-staged
+// selection modes). It returns whether the file was skipped as binary
+// and a read error.
 func scanFileForLeaks(path string, set *scanSet, findings *[]scanFinding) (binary bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	r := bufio.NewReaderSize(f, scanReadBuffer)
+	return scanContentForLeaks(path, f, set, findings)
+}
+
+// scanContentForLeaks searches one file's CONTENT for the secrets of
+// set and appends one finding per leaking line; path names the file in
+// the findings — the repo-relative selection path (never a temp or
+// snapshot path; the --staged reader hands over the staged bytes
+// directly, bug round 1, finding 1). It returns whether the content was
+// skipped as binary; binary detection reads only the first
+// binaryProbeLen bytes.
+func scanContentForLeaks(path string, content io.Reader, set *scanSet, findings *[]scanFinding) (binary bool, err error) {
+	r := bufio.NewReaderSize(content, scanReadBuffer)
 	head, peekErr := r.Peek(binaryProbeLen)
 	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
 		return false, peekErr

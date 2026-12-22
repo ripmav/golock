@@ -53,7 +53,8 @@ func runScanCmd(t *testing.T, env scanEnv, args ...string) (code int, stdout, st
 			gitCalls = append(gitCalls, args)
 			return gitPaths(args)
 		},
-		lookupEnv: env.lookupEnv,
+		stagedBytes: env.stagedBytes,
+		lookupEnv:   env.lookupEnv,
 	}))
 	code = cli.New(reg).Run(args, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String(), gitCalls
@@ -757,6 +758,135 @@ func TestScanGitignoreRespected(t *testing.T) {
 		}
 		if strings.Contains(stdout, "unstaged.txt") {
 			t.Errorf("stdout scanned the unstaged file:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+}
+
+func TestScanStagedScansStagedBytes(t *testing.T) {
+	// Bug round 1, finding 1 (MED): --staged must scan the STAGED
+	// (index) bytes, not the working-tree copies of the index-listed
+	// file names. The working tree can diverge from the index after
+	// `git add` (cleaned or removed WITHOUT re-staging), and the commit
+	// records the INDEX content — the gate (the pre-commit hook runs
+	// `golock scan --staged`) must catch the staged secret in both drift
+	// shapes. No-drift behavior is unchanged: staged bytes == working
+	// tree ⇒ the same report as the old working-tree read.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available:", err)
+	}
+	// newRepo builds a fresh git fixture (identity + empty init commit)
+	// with the secret .env and chdirs into it; each subtest gets its own
+	// repo so the staged sets stay independent.
+	newRepo := func(t *testing.T) (string, func(args ...string)) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN="+scanSecretValue+"\n"), 0o644); err != nil {
+			t.Fatalf("write .env: %v", err)
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, out)
+			}
+		}
+		git("init", "-q", ".")
+		git("config", "user.email", "test@example.com")
+		git("config", "user.name", "golock-test")
+		git("commit", "-q", "--allow-empty", "-m", "init")
+		t.Chdir(dir)
+		return dir, git
+	}
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	// env uses the REAL git selection AND the real staged reader (the
+	// zero-value stagedBytes default): the drift behavior needs both.
+	env := scanEnv{gitPaths: gitPaths, lookupEnv: func(string) (string, bool) { return "", false }}
+
+	t.Run("staged secret with a cleaned working-tree copy blocks", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "leak.txt"), "leak "+scanSecretValue+"\n")
+		git("add", "leak.txt")
+		// Diverge WITHOUT re-staging: the working-tree copy is clean,
+		// the index still holds the secret (the old working-tree read
+		// would find nothing and exit 0 here).
+		write(t, filepath.Join(dir, "leak.txt"), "clean content\n")
+		if got := hookReadFile(t, filepath.Join(dir, "leak.txt")); !strings.Contains(got, "clean") {
+			t.Fatalf("fixture broken: the working tree is not clean (%q)", got)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the STAGED secret must block; stderr: %s)", code, stderr)
+		}
+		// The finding names the repo-relative path (never a temp path —
+		// the report reads the staged blob directly, there is no
+		// snapshot to map back from).
+		if !strings.Contains(stdout, "leak.txt:1:6") {
+			t.Errorf("stdout lacks the staged finding with the repo-relative path:\n%s", stdout)
+		}
+		if strings.Contains(stdout, dir) {
+			t.Errorf("stdout reports a non-repo-relative path:\n%s", stdout)
+		}
+		if !strings.Contains(stderr, "1 leak(s)") {
+			t.Errorf("stderr = %q, want the one-leak summary", stderr)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
+	t.Run("staged-added file removed from the working tree blocks", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "secret.txt"), "secret "+scanSecretValue+"\n")
+		git("add", "secret.txt")
+		// `git add secret.txt && rm secret.txt`: the staged-added file is
+		// listed, but the working-tree copy is gone — the old os.Open
+		// failed, runScan warned and exited 0, and the commit created the
+		// file from the index WITH the secret.
+		if err := os.Remove(filepath.Join(dir, "secret.txt")); err != nil {
+			t.Fatalf("remove secret.txt: %v", err)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the staged blob is readable even though the working-tree file is gone; stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, "secret.txt:1:8") {
+			t.Errorf("stdout lacks the staged finding:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
+	t.Run("no drift: a clean staged set with a dirty untracked file stays clean", func(t *testing.T) {
+		// The E7S1 no-drift contract: the selection lists only the staged
+		// files, and staged bytes == working tree ⇒ the same result as
+		// the old working-tree read.
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "clean.txt"), "nothing to see\n")
+		git("add", "clean.txt")
+		write(t, filepath.Join(dir, "unstaged.txt"), "leak "+scanSecretValue+"\n")
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		assertScanClean(t, code, stdout, stderr, scanSecretValue)
+		if strings.Contains(stdout, "unstaged.txt") {
+			t.Errorf("stdout scanned the unstaged file:\n%s", stdout)
+		}
+	})
+
+	t.Run("no drift: a staged secret without divergence is caught as before", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "leak.txt"), "leak "+scanSecretValue+"\n")
+		git("add", "leak.txt")
+		// No divergence: the staged blob and the working-tree file are
+		// identical — the report must be the one E7S1 always produced.
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, "leak.txt:1:6: API_TOKEN:") {
+			t.Errorf("stdout lacks the unchanged no-drift report:\n%s", stdout)
 		}
 		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
 	})
