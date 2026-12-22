@@ -468,6 +468,13 @@ func parseAuditExtraPattern(d *envspec.Decorator) ([]*auditExtraPattern, error) 
 		if err != nil {
 			return nil, fmt.Errorf("audit: @%s: regex(%q) does not compile: %w", d.Name, pattern, err)
 		}
+		if re.NumSubexp() < 1 {
+			// The first capture group names the env key (§4.7); a
+			// group-less pattern has no m[1] at scan time (the submatch
+			// slice has NumSubexp()+1 elements), so reject it here as a
+			// hard error.
+			return nil, fmt.Errorf("audit: @%s: regex(%q) must capture the env key in its first capture group", d.Name, pattern)
+		}
 		res = append(res, &auditExtraPattern{keyRe: re, fileTypes: fileTypes})
 	}
 	return res, nil
@@ -567,12 +574,14 @@ func parseAuditFileTypes(leftover string) ([]string, error) {
 }
 
 // splitDecoratorArgs splits a decorator argument list on commas outside
-// quotes (' or ") and unquotes each argument; empty arguments are
-// dropped.
+// quotes and unquotes each argument; empty arguments are dropped. A
+// quoted region opens with ' or " and closes only on the SAME quote
+// char, so an apostrophe inside a "..." argument survives (mirroring
+// auditBalancedGroup and load.splitTopLevel).
 func splitDecoratorArgs(raw string) []string {
 	var args []string
 	var cur strings.Builder
-	quoted := false
+	quote := rune(0) // the opening quote of the current region; 0 outside quotes
 	flush := func() {
 		s := strings.TrimSpace(cur.String())
 		if s != "" {
@@ -582,14 +591,14 @@ func splitDecoratorArgs(raw string) []string {
 	}
 	for _, r := range raw {
 		switch {
-		case quoted:
-			if r == '\'' || r == '"' {
-				quoted = false
+		case quote != 0:
+			if r == quote {
+				quote = 0
 			} else {
 				cur.WriteRune(r)
 			}
 		case r == '\'' || r == '"':
-			quoted = true
+			quote = r
 		case r == ',':
 			flush()
 		default:
@@ -803,8 +812,11 @@ func auditScanFile(path string, patterns []*regexp.Regexp) ([]auditRef, error) {
 		text := string(line)
 		for _, re := range patterns {
 			for _, m := range re.FindAllStringSubmatch(text, -1) {
-				if key := m[1]; key != "" {
-					refs = append(refs, auditRef{key: key, file: path, line: lineNo})
+				// len(m) > 1 is defense in depth: parseAuditExtraPattern
+				// rejects group-less custom patterns and the ecosystem
+				// patterns all capture the key in group 1.
+				if len(m) > 1 && m[1] != "" {
+					refs = append(refs, auditRef{key: m[1], file: path, line: lineNo})
 				}
 			}
 		}

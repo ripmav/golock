@@ -249,6 +249,28 @@ func TestAuditExtraPatterns(t *testing.T) {
 			t.Errorf("stderr = %q, want the compile-error message", stderr)
 		}
 	})
+
+	t.Run("a regex without a capture group is a hard error", func(t *testing.T) {
+		// The first capture group names the env key (§4.7): a
+		// group-less pattern cannot report a key and must fail at
+		// parse time (exit 1), not panic at scan time when m[1] is
+		// indexed out of range.
+		schema := "# @auditExtraPatterns(regex(\"TODO_ENV\\([A-Z_]+\\)\"))\n" +
+			"\nAPI_TOKEN=x\n"
+		auditProject(t, schema, map[string]string{
+			"app.ts": "// TODO_ENV(CUSTOM_KEY)\n",
+		})
+		code, _, stderr := runAuditCmd(t, "audit")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+		if strings.Contains(stderr, "panicked") {
+			t.Errorf("audit panicked instead of failing cleanly: %s", stderr)
+		}
+		if !strings.Contains(stderr, "capture group") {
+			t.Errorf("stderr = %q, want the capture-group error message", stderr)
+		}
+	})
 }
 
 func TestAuditMissingAndUnused(t *testing.T) {
@@ -417,6 +439,22 @@ func TestAuditIgnoreKeysDecorator(t *testing.T) {
 		code, stdout, stderr := runAuditCmd(t, "audit")
 		if code != 0 {
 			t.Errorf("exit code = %d, want 0 (stdout: %s, stderr: %s)", code, stdout, stderr)
+		}
+	})
+
+	t.Run("a mismatched quote inside an argument keeps the split", func(t *testing.T) {
+		// The first pattern carries an apostrophe: it must not close
+		// the quoted region early and merge both arguments into one
+		// glob (the merged "NOISEKEY, BOT_TOKEN" ignores nothing and
+		// would leave BOT_TOKEN reported unused).
+		schema := "# @auditIgnoreKeys(\"NOISE'KEY\", \"BOT_TOKEN\")\n" +
+			"\nAPP_KEY=x\nBOT_TOKEN=y\n"
+		auditProject(t, schema, map[string]string{
+			"app.js": "process.env.APP_KEY;\n",
+		})
+		code, stdout, stderr := runAuditCmd(t, "audit")
+		if code != 0 {
+			t.Errorf("exit code = %d, want 0 (the apostrophe swallowed the argument split) (stdout: %s, stderr: %s)", code, stdout, stderr)
 		}
 	})
 
@@ -603,6 +641,11 @@ func TestAuditDecoratorArgParsing(t *testing.T) {
 			{raw: `  spaced  ,  "quoted arg"  `, want: []string{"spaced", "quoted arg"}},
 			{raw: ``, want: nil},
 			{raw: `"a",,`, want: []string{"a"}},
+			// A mismatched quote inside a region does not close it:
+			// the argument list stays two arguments.
+			{raw: `"A'B", "C"`, want: []string{"A'B", "C"}},
+			{raw: `'a"b', c'`, want: []string{`a"b`, "c"}},
+			{raw: `"don't-build/*"`, want: []string{"don't-build/*"}},
 		}
 		for _, tt := range tests {
 			if got := splitDecoratorArgs(tt.raw); !slices.Equal(got, tt.want) {
@@ -679,10 +722,10 @@ func TestAuditDecoratorArgParsing(t *testing.T) {
 			raw  string
 			want []string
 		}{
-			{raw: `regex("x"), fileTypes=.yaml`, want: []string{".yaml"}},
-			{raw: `regex("x"), fileTypes=".yaml"`, want: []string{".yaml"}},
-			{raw: `regex("x"), fileTypes=(yaml)`, want: []string{".yaml"}},
-			{raw: `regex("x"), fileTypes=YAML`, want: []string{".yaml"}},
+			{raw: `regex("(x)"), fileTypes=.yaml`, want: []string{".yaml"}},
+			{raw: `regex("(x)"), fileTypes=".yaml"`, want: []string{".yaml"}},
+			{raw: `regex("(x)"), fileTypes=(yaml)`, want: []string{".yaml"}},
+			{raw: `regex("(x)"), fileTypes=YAML`, want: []string{".yaml"}},
 		}
 		for _, tt := range tests {
 			d := &envspec.Decorator{Name: "auditExtraPatterns", Kind: envspec.DecoratorCall, Raw: tt.raw}
@@ -698,7 +741,7 @@ func TestAuditDecoratorArgParsing(t *testing.T) {
 	})
 
 	t.Run("no fileTypes yields nil (every recognized extension)", func(t *testing.T) {
-		d := &envspec.Decorator{Name: "auditExtraPatterns", Kind: envspec.DecoratorCall, Raw: `regex("x")`}
+		d := &envspec.Decorator{Name: "auditExtraPatterns", Kind: envspec.DecoratorCall, Raw: `regex("(x)")`}
 		pats, err := parseAuditExtraPattern(d)
 		if err != nil {
 			t.Fatalf("parseAuditExtraPattern: %v", err)
@@ -726,6 +769,16 @@ func TestAuditDecoratorArgParsing(t *testing.T) {
 		d := &envspec.Decorator{Name: "auditExtraPatterns", Kind: envspec.DecoratorCall, Raw: `regex("([A-Z_]+")`}
 		if _, err := parseAuditExtraPattern(d); err == nil || !strings.Contains(err.Error(), "does not compile") {
 			t.Errorf("err = %v, want the compile-error message", err)
+		}
+	})
+
+	t.Run("a regex without a capture group is an error", func(t *testing.T) {
+		// The key is the FIRST capture group: a group-less pattern is
+		// rejected at parse time (it would index m[1] out of range at
+		// scan time).
+		d := &envspec.Decorator{Name: "auditExtraPatterns", Kind: envspec.DecoratorCall, Raw: `regex("TODO_ENV\([A-Z_]+\)")`}
+		if _, err := parseAuditExtraPattern(d); err == nil || !strings.Contains(err.Error(), "capture group") {
+			t.Errorf("err = %v, want the capture-group error", err)
 		}
 	})
 
