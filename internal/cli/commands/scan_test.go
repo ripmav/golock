@@ -527,6 +527,27 @@ func TestScanExplicitPathsAndGlobs(t *testing.T) {
 		}
 	})
 
+	t.Run("a literal path with glob metacharacters is scanned", func(t *testing.T) {
+		// `app/[id]/page.tsx` (Next.js/Remix/SvelteKit): `[id]` is a
+		// glob character class, so the empty glob match must fall back
+		// to the literal path instead of dropping the file (bug round 1,
+		// finding 2 — a dropped path read as "clean", exit 0).
+		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", map[string]string{
+			"app/[id]/page.tsx": "leak " + scanSecretValue + "\n",
+		})
+		code, stdout, stderr, _ := runScanCmd(t, scanTestEnv(), "scan", "app/[id]/page.tsx")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the literal file leaks) (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, filepath.Join("app", "[id]", "page.tsx")+":1:6") {
+			t.Errorf("stdout lacks the finding of the metacharacter path:\n%s", stdout)
+		}
+		if strings.Contains(stderr, "matched no files") {
+			t.Errorf("stderr = %q, want no no-match warning for an existing literal", stderr)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
 	t.Run("a glob without a match warns and stays clean", func(t *testing.T) {
 		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", nil)
 		code, _, stderr, _ := runScanCmd(t, scanTestEnv(), "scan", "nope*.zzz")

@@ -284,8 +284,11 @@ func gitPaths(args []string) ([]string, error) {
 // expandScanPaths resolves explicit PATH arguments: globs
 // (filepath.Glob patterns), single files and directories (see
 // addScanPath). An explicit argument is stat'd and followed; a glob
-// without a match warns, a missing literal path is an error (a typo must
-// not read as "clean").
+// that matches nothing falls back to the literal argument first (a
+// literal name may contain metacharacters, e.g. `app/[id]/page.tsx`),
+// and only a glob without a match and without a literal file warns;
+// a missing literal path is an error (a typo must not read as
+// "clean").
 func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 	var out []string
 	for _, arg := range args {
@@ -295,11 +298,21 @@ func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 			if err != nil {
 				return nil, fmt.Errorf("scan: bad pattern %q: %w", arg, err)
 			}
-			if len(globbed) == 0 {
-				_, _ = fmt.Fprintf(stderr, "warning: %q matched no files\n", arg)
-				continue
+			switch {
+			case len(globbed) > 0:
+				matches = globbed
+			default:
+				// A literal name may contain glob metacharacters
+				// (e.g. `app/[id]/page.tsx` in a Next.js project):
+				// fall back to the literal path so such a file is
+				// never silently dropped.
+				if _, err := os.Lstat(arg); err == nil {
+					matches = []string{arg}
+				} else {
+					_, _ = fmt.Fprintf(stderr, "warning: %q matched no files\n", arg)
+					continue
+				}
 			}
-			matches = globbed
 		}
 		for _, match := range matches {
 			if err := addScanPath(match, &out); err != nil {
