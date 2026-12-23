@@ -25,14 +25,14 @@ import (
 )
 
 // The scan command (WP E7S1, Funktionsanalyse §7.4 leak prevention)
-// resolves the env graph, collects every resolved sensitive STRING
-// value and searches the project files for those values as substrings,
-// so a secret is caught before it is committed: exit 0 = clean, exit 1
-// = leak found (CI gate).
+// resolves the env graph, collects every resolved sensitive STRING value
+// and searches the project files for those values as substrings, so a
+// secret is caught before it is committed: exit 0 = clean, exit 1 = leak
+// found (CI gate).
 //
 // Every report line carries the offending line REDACTED (the §6.2 mask
-// of internal/sensitivity through the existing E4S2 scrubbing route);
-// the raw secret never reaches stdout or stderr. Unencrypted frozen env
+// of internal/sensitivity through the E4S2 scrubbing route); the raw
+// secret never reaches stdout or stderr. Unencrypted frozen env
 // artifacts (`.golock-frozen-env`, WP E6S2) are flagged by name, their
 // contents are never printed. scan is read-only on disk: it never
 // modifies project files (the golock() resolver is wired without the
@@ -40,39 +40,31 @@ import (
 
 // ScanArgs are the flags of the scan command (WP E7S1).
 type ScanArgs struct {
-	// Paths are explicit files, directories or globs to scan. They
-	// replace the git file selection entirely (§7.4: explicit paths
-	// bypass all filters) and are mutually exclusive with
+	// Paths replace the git file selection entirely (§7.4: explicit
+	// paths bypass all filters); mutually exclusive with
 	// --staged/--include-ignored.
 	Paths []string `arg:"" optional:"" placeholder:"PATH" help:"Explicit files, directories or globs to scan (default: the files git lists)."`
-	// Staged restricts the selection to the files staged for the next
-	// commit (git diff --cached), the pre-commit-gate mode (E7S2).
-	Staged bool `name:"staged" help:"Scan only the files staged for the next commit."`
-	// IncludeIgnored adds the git-ignored files to the selection.
+	// Staged selects `git diff --cached` — the pre-commit-gate mode
+	// (E7S2).
+	Staged         bool `name:"staged" help:"Scan only the files staged for the next commit."`
 	IncludeIgnored bool `name:"include-ignored" help:"Also scan the git-ignored files."`
 }
 
 // scanEnv carries the injectable dependencies of the scan command
-// (tests inject a fake git and a pinned environment); the zero values
-// select the production defaults.
+// (tests inject a fake git and a pinned environment); zero values select
+// the production defaults.
 type scanEnv struct {
-	// gitPaths runs git with args and returns the paths it printed.
 	gitPaths func(args []string) ([]string, error)
-	// lookupEnv replaces the process-environment lookup used by the
-	// resolver (process.env is the highest resolution layer).
+	// lookupEnv replaces the resolver's process-environment lookup (the
+	// highest resolution layer).
 	lookupEnv func(string) (string, bool)
 }
 
-// NewScanCommand returns the scan command (WP E7S1): it resolves the
-// env graph of the current directory, searches the project files for
-// every resolved sensitive string value and reports each leak as
-// file:line:col plus the redacted line (exit 1 when anything leaked).
+// NewScanCommand returns the scan command (WP E7S1); any leak exits 1.
 func NewScanCommand(stdout, stderr io.Writer) *cli.Command {
 	return newScanCommand(stdout, stderr, scanEnv{gitPaths: gitPaths, lookupEnv: os.LookupEnv})
 }
 
-// newScanCommand builds the scan command with the given dependencies
-// (see scanEnv).
 func newScanCommand(stdout, stderr io.Writer, env scanEnv) *cli.Command {
 	if env.gitPaths == nil {
 		env.gitPaths = gitPaths
@@ -92,30 +84,24 @@ func newScanCommand(stdout, stderr io.Writer, env scanEnv) *cli.Command {
 
 // Tuning constants of the file scan.
 const (
-	// scanReadBuffer is the line-reader buffer per file.
 	scanReadBuffer = 64 * 1024
-	// binaryProbeLen is the number of leading bytes inspected for a NUL
-	// byte: a NUL in the first kilobytes marks a binary file (the
-	// git/grep heuristic). Only the probe is read, so binary files are
-	// skipped without pulling them into memory.
+	// binaryProbeLen: leading bytes inspected for a NUL byte — a NUL in
+	// the first kilobytes marks a binary file (the git/grep heuristic).
+	// Only the probe is read, so binary files are skipped without being
+	// pulled into memory.
 	binaryProbeLen = 8 * 1024
-	// maxScanLineBytes caps the accumulation of a single line; the
-	// remainder of an over-long line is discarded (a minified asset
-	// must not grow memory without bound).
+	// maxScanLineBytes caps one line's accumulation; the remainder is
+	// discarded (a minified asset must not grow memory without bound).
 	maxScanLineBytes = 4 * 1024 * 1024
-	// reportRunes is the maximum number of runes of the redacted line
-	// one finding shows.
-	reportRunes = 200
-	// reportContextRunes is the context kept in front of the match when
-	// a long line is windowed, so the leak stays visible.
+	reportRunes      = 200
+	// reportContextRunes: context kept in front of the match when a long
+	// line is windowed, so the leak stays visible.
 	reportContextRunes = 40
-	// scanSkipDirName is the directory skipped when an explicit PATH
-	// argument is a directory: §7.4 bypasses the file filters, but the
-	// git object database is never a scan target.
+	// scanSkipDirName: skipped inside directories — §7.4 bypasses the
+	// file filters, but the git object database is never a scan target.
 	scanSkipDirName = ".git"
 )
 
-// runScan is the scan command implementation.
 func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 	if sa.Staged && sa.IncludeIgnored {
 		return errors.New("scan: --staged and --include-ignored are mutually exclusive")
@@ -143,8 +129,7 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 		bin, err := scanFileForLeaks(path, &set, &findings)
 		if err != nil {
 			// An unreadable file is a warning, not a scan failure: the
-			// gate reports what it could check. (The exit code stays
-			// driven by the leaks that were found.)
+			// gate reports what it could check.
 			_, _ = fmt.Fprintf(stderr, "warning: scan: could not read %s: %v\n", path, err)
 			continue
 		}
@@ -165,12 +150,11 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 	}
 	_, _ = fmt.Fprintf(stderr, "scan: %d leak(s) in %d file(s), %d file(s) scanned, %d secret(s) searched%s\n",
 		len(findings), distinctFiles(findings), scanned, len(set.secrets), scanExtraStats(binary))
-	// A leak is a RESULT, not a golock failure (cli.ExitError keeps the
-	// report on stdout and the summary on stderr without a usage hint).
+	// A leak is a RESULT, not a golock failure: cli.ExitError keeps the
+	// report on stdout without a usage hint.
 	return &cli.ExitError{Code: 1}
 }
 
-// scanExtraStats renders the optional summary suffix (binary files).
 func scanExtraStats(binary int) string {
 	if binary > 0 {
 		return fmt.Sprintf(", %d binary file(s) skipped", binary)
@@ -190,18 +174,17 @@ func loadScanSecrets(stderr io.Writer, env scanEnv) (scanSet, error) {
 	}
 	res, err := resolve.NewEngine(newReadOnlyLockOption(stderr), resolve.WithEnvLookup(env.lookupEnv)).Resolve(cfg)
 	if err != nil {
-		// Resolve errors can quote raw values (§6.2): scrub them like
-		// the load command does.
+		// §6.2: resolve errors can quote raw values — scrub them.
 		return scanSet{}, scrubbedError(cfg, nil, err)
 	}
 	return newScanSet(cfg, res), nil
 }
 
 // newReadOnlyLockOption wires the golock() resolver for the read-only
-// scan command: encrypted values are decrypted (their plaintext is a
-// secret like any other and belongs into the search set), but
-// placeholder values are neither prompted nor written back — scan never
-// modifies project files and must not block a non-interactive gate.
+// scan: encrypted values are decrypted (their plaintext is a secret
+// like any other and belongs into the search set), but placeholders are
+// neither prompted nor written back — scan never modifies project files
+// and must not block a non-interactive gate.
 func newReadOnlyLockOption(stderr io.Writer) resolve.Option {
 	store, err := encryption.NewStore()
 	if err != nil {
@@ -236,19 +219,19 @@ func selectScanFiles(sa *ScanArgs, stderr io.Writer, env scanEnv) ([]string, err
 }
 
 // scanSelectionArgs returns the git selection for the flag combination:
-// the command name (for error messages) and its argument vectors, whose
-// outputs are unioned. Every vector ends in -z so that exotic file names
+// the command name (for error messages) and argument vectors whose
+// outputs are unioned. Every vector ends in -z so exotic file names
 // survive unquoted.
 func scanSelectionArgs(sa *ScanArgs) (string, [][]string) {
 	switch {
 	case sa.Staged:
-		// The files staged for the next commit (deletions excluded);
-		// --relative keeps the paths cwd-relative like git ls-files.
+		// Deletions excluded; --relative keeps the paths cwd-relative
+		// like git ls-files.
 		return "git diff", [][]string{{"diff", "--cached", "--name-only", "--diff-filter=ACMR", "--relative", "-z"}}
 	case sa.IncludeIgnored:
-		// --ignored is RESTRICTIVE (git lists only the ignored files), so
-		// the ignored selection is the union of the default vector and
-		// the ignored-only one: the default selection is unchanged.
+		// --ignored is RESTRICTIVE (git lists only the ignored files),
+		// so the selection is the union of the default and the
+		// ignored-only vector.
 		return "git ls-files", [][]string{
 			{"ls-files", "--cached", "--others", "--exclude-standard", "-z"},
 			{"ls-files", "--cached", "--others", "--ignored", "--exclude-standard", "-z"},
@@ -258,8 +241,6 @@ func scanSelectionArgs(sa *ScanArgs) (string, [][]string) {
 	}
 }
 
-// gitPaths runs git with args and returns the NUL-separated paths it
-// printed.
 func gitPaths(args []string) ([]string, error) {
 	cmd := exec.Command("git", args...)
 	var stdout, stderr bytes.Buffer
@@ -281,14 +262,11 @@ func gitPaths(args []string) ([]string, error) {
 	return paths, nil
 }
 
-// expandScanPaths resolves explicit PATH arguments: globs
-// (filepath.Glob patterns), single files and directories (see
-// addScanPath). An explicit argument is stat'd and followed; a glob
-// that matches nothing falls back to the literal argument first (a
-// literal name may contain metacharacters, e.g. `app/[id]/page.tsx`),
-// and only a glob without a match and without a literal file warns;
-// a missing literal path is an error (a typo must not read as
-// "clean").
+// expandScanPaths resolves explicit PATH arguments: globs, single files
+// and directories (see addScanPath). A glob that matches nothing falls
+// back to the literal argument first (a literal name may contain
+// metacharacters, e.g. `app/[id]/page.tsx`); a missing literal path is
+// an error — a typo must not read as "clean".
 func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 	var out []string
 	for _, arg := range args {
@@ -302,10 +280,9 @@ func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 			case len(globbed) > 0:
 				matches = globbed
 			default:
-				// A literal name may contain glob metacharacters
-				// (e.g. `app/[id]/page.tsx` in a Next.js project):
-				// fall back to the literal path so such a file is
-				// never silently dropped.
+				// A literal name may contain glob metacharacters: fall
+				// back to the literal path so such a file is never
+				// silently dropped.
 				if _, err := os.Lstat(arg); err == nil {
 					matches = []string{arg}
 				} else {
@@ -325,14 +302,13 @@ func expandScanPaths(args []string, stderr io.Writer) ([]string, error) {
 }
 
 // addScanPath adds one path to the selection: a file is added as it is
-// (an explicit PATH argument is followed, symlinks included), a
-// directory is walked recursively — the argument itself is resolved
-// first (filepath.EvalSymlinks), because WalkDir lstats its root and a
-// symlinked directory root would otherwise arrive as a non-directory
-// entry and contribute no files at all, silently. Inside a walked
-// directory only regular files are added and scanSkipDirName is
-// skipped: the walk never follows links, so a tree full of links cannot
-// turn into a loop or a surprise.
+// (explicit PATH arguments are followed, symlinks included), a directory
+// is walked recursively. The argument itself is resolved first
+// (filepath.EvalSymlinks) because WalkDir lstats its root — a symlinked
+// directory root would otherwise arrive as a non-directory entry and
+// contribute no files at all, silently. Inside a walked directory only
+// regular files are added and scanSkipDirName is skipped; the walk never
+// follows links, so a tree full of links cannot turn into a loop.
 func addScanPath(path string, out *[]string) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -363,18 +339,16 @@ func addScanPath(path string, out *[]string) error {
 	})
 }
 
-// scanFinding is one leak: a sensitive value found in a file. text is
-// the REDACTED line (never the raw value).
+// scanFinding is one leak found in a file; text is the REDACTED line
+// (never the raw value).
 type scanFinding struct {
 	file string
 	line int
-	// col is the 1-based rune column of the first match in the line.
-	col  int
+	col  int // 1-based rune column of the first match
 	key  string
 	text string
 }
 
-// distinctFiles counts the files the findings came from.
 func distinctFiles(findings []scanFinding) int {
 	names := make([]string, 0, len(findings))
 	for _, f := range findings {
@@ -384,10 +358,9 @@ func distinctFiles(findings []scanFinding) int {
 	return len(slices.Compact(names))
 }
 
-// scanFileForLeaks searches one file for the secrets of set and
-// appends one finding per leaking line. It returns whether the file was
-// skipped as binary and a read error; binary detection reads only the
-// first binaryProbeLen bytes.
+// scanFileForLeaks searches one file for the secrets of set and appends
+// one finding per leaking line; it reports whether the file was skipped
+// as binary (detection reads only the first binaryProbeLen bytes).
 func scanFileForLeaks(path string, set *scanSet, findings *[]scanFinding) (binary bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -407,9 +380,9 @@ func scanFileForLeaks(path string, set *scanSet, findings *[]scanFinding) (binar
 		if !ok {
 			return
 		}
-		// The report line is redacted BEFORE it is windowed: masking is
-		// rune-length preserving, so the match column of the raw line is
-		// the match column of the redacted line.
+		// Redact BEFORE windowing: masking is rune-length preserving, so
+		// the match column of the raw line is the match column of the
+		// redacted line.
 		*findings = append(*findings, scanFinding{
 			file: path,
 			line: lineNo,
@@ -421,18 +394,17 @@ func scanFileForLeaks(path string, set *scanSet, findings *[]scanFinding) (binar
 	return false, scanErr
 }
 
-// scanMatch is one secret occurrence in a line: the item key the report
-// names and the 1-based rune column of the match.
+// scanMatch is one secret occurrence in a line: the item key and the
+// 1-based rune column of the match.
 type scanMatch struct {
 	key string
 	col int
 }
 
 // eachScanLine calls fn for every line of r (1-based line numbers,
-// trailing newline removed). fn must not retain the line slice (it is
-// reused between calls). A line longer than maxScanLineBytes is cut at
-// the cap and its remainder discarded, so a minified asset cannot grow
-// memory without bound.
+// trailing newline removed); fn must not retain the line slice (it is
+// reused between calls). Lines longer than maxScanLineBytes are cut at
+// the cap, the remainder discarded.
 func eachScanLine(r *bufio.Reader, fn func(lineNo int, line []byte)) error {
 	var line []byte
 	lineNo := 0
@@ -451,9 +423,8 @@ func eachScanLine(r *bufio.Reader, fn func(lineNo int, line []byte)) error {
 		}
 		switch {
 		case len(line) > maxScanLineBytes:
-			// Over-long line: cut at the cap (bounded memory, bounded
-			// report). An open line still needs its remainder discarded,
-			// so the next ReadBytes starts at the next line.
+			// An open line still needs its remainder discarded, so the
+			// next ReadBytes starts at the next line.
 			line = line[:maxScanLineBytes]
 			if !ended {
 				if err := drainScanLine(r); err != nil {
@@ -476,7 +447,7 @@ func eachScanLine(r *bufio.Reader, fn func(lineNo int, line []byte)) error {
 }
 
 // drainScanLine consumes the remainder of an over-long line so the next
-// ReadBytes starts at the next line (the line numbers stay correct).
+// ReadBytes starts at the next line.
 func drainScanLine(r *bufio.Reader) error {
 	for {
 		_, err := r.ReadBytes('\n')
@@ -489,9 +460,9 @@ func drainScanLine(r *bufio.Reader) error {
 	}
 }
 
-// windowLine cuts a redacted line down to reportRunes runes around the
-// match at matchRune (0-based), marking the cut sides with "...". Short
-// lines are returned unchanged.
+// windowLine cuts a redacted line to reportRunes runes around the match
+// at matchRune (0-based), marking the cut sides with "..."; short lines
+// pass through unchanged.
 func windowLine(redacted []rune, matchRune int) string {
 	if len(redacted) <= reportRunes {
 		return string(redacted)
@@ -516,9 +487,8 @@ func isFrozenArtifact(path string) bool {
 }
 
 // frozenFileEncrypted reports whether the file starts with the blob
-// envelope magic (WP E6S1). Only the first bytes are read; a file whose
-// contents cannot be read is reported as unencrypted (fail-safe: the
-// flag is the safe direction).
+// envelope magic (WP E6S1). An unreadable file reports as unencrypted —
+// fail-safe: the flag is the safe direction.
 func frozenFileEncrypted(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -529,13 +499,12 @@ func frozenFileEncrypted(path string) bool {
 	return blobcrypto.IsEnvelope(head)
 }
 
-// frozenMagicProbeBytes is the number of leading bytes read to detect
-// the envelope magic (the magic itself is 16 bytes; the probe leaves
-// room for a short file and stays far below any line limit).
+// frozenMagicProbeBytes: leading bytes read to detect the envelope magic
+// (the magic itself is 16 bytes; the probe leaves room for a short file).
 const frozenMagicProbeBytes = 64
 
-// flagUnencryptedFrozenFile warns (by name) when path is a frozen env
-// artifact that is not encrypted. The contents are never printed.
+// flagUnencryptedFrozenFile warns (by name) when path is an unencrypted
+// frozen env artifact; the contents are never printed.
 func flagUnencryptedFrozenFile(path string, stderr io.Writer) {
 	if !isFrozenArtifact(path) || frozenFileEncrypted(path) {
 		return
@@ -544,8 +513,8 @@ func flagUnencryptedFrozenFile(path string, stderr io.Writer) {
 		path, blobcrypto.KeyEnvVar)
 }
 
-// scanSecret is one entry of the scan search set: a resolved sensitive
-// value, its §6.2 mask and the item key the report names.
+// scanSecret is one search-set entry: a resolved sensitive value, its
+// §6.2 mask and the item key the report names.
 type scanSecret struct {
 	value  []byte
 	masked string
@@ -553,24 +522,21 @@ type scanSecret struct {
 }
 
 // scanSet is the search set of one scan run: the sensitive values to
-// look for (sorted longest-first, the scrubMasked contract).
+// look for, sorted longest-first (the scrubMasked contract).
 type scanSet struct {
 	secrets []scanSecret
 }
 
-// empty reports whether nothing can be found in any file.
 func (s scanSet) empty() bool { return len(s.secrets) == 0 }
 
-// newScanSet collects the search set from the resolved config: for
-// every item the sensitivity model marks SENSITIVE, its resolved
-// non-empty string value. Items marked @public/@sensitive=false and
-// empty values are not secrets. A resolved value is always a plain
-// string (resolve.Result is map[string]string), so a composite-SHAPED
-// value — e.g. a JSON blob from the process.env layer — stays in the
-// search set: it is fully substring-searchable, only its mask changes
-// to the full form (one MaskRune per rune, length preserving like
-// every other mask, so the report columns hold). The same value under
-// several keys is searched once, under the first key in key order.
+// newScanSet collects the search set: for every item the sensitivity
+// model marks SENSITIVE, its resolved non-empty string value (the same
+// value under several keys is searched once, under the first key in key
+// order). A resolved value is always a plain string (resolve.Result is
+// map[string]string), so a composite-SHAPED value — e.g. a JSON blob
+// from the process.env layer — stays in the search set: it is fully
+// substring-searchable, only its mask changes to the full form (length
+// preserving like every other mask, so the report columns hold).
 func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 	if cfg == nil {
 		return scanSet{}
@@ -589,11 +555,8 @@ func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 		}
 		masked := sensitivity.Mask(value, result.Options)
 		if masked == sensitivity.RedactedValue {
-			// Composite-shaped value (e.g. a JSON blob): the resolved
-			// value is a plain string and fully substring-searchable,
-			// so it stays in the search set (dropping it would let a
-			// real leak read as clean) — only the mask changes, to
-			// the full form.
+			// The value is a plain string and stays searchable — dropping
+			// it would let a real leak read as clean.
 			masked = strings.Repeat(string(sensitivity.MaskRune), len([]rune(value)))
 		}
 		seen[value] = true
@@ -608,10 +571,9 @@ func newScanSet(cfg *load.Config, res resolve.Result) scanSet {
 	return set
 }
 
-// find returns the leftmost secret occurrence in line (the secrets
-// are sorted longest-first, so on equal offsets the longer value wins;
-// equal-length values cannot start at the same offset — distinct
-// values of one length beginning at one offset would be one value).
+// find returns the leftmost secret occurrence in line. The secrets are
+// sorted longest-first, so on equal offsets the longer value wins
+// (distinct equal-length values cannot start at one offset).
 func (s scanSet) find(line []byte) (scanMatch, bool) {
 	bestIdx, bestOff := -1, -1
 	for i, secret := range s.secrets {

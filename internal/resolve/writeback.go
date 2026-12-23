@@ -2,17 +2,16 @@
 // (WP E5S3): line-oriented, structure-preserving, atomic.
 //
 // The edit model replaces ONLY the value region of one item line
-// (`KEY=<value>` → `KEY=<new value>`). Indentation, a tolerated
+// (`KEY=<value>` → `KEY=<new value>`); indentation, a tolerated
 // `export ` prefix, pre-comments, decorators, dividers and trailing
-// post-comments all stay untouched — the file keeps its structure
-// (Updater-Semantik, epics E5S3). Post-comment detection mirrors the
-// parser rule: a `#` outside quoted regions and bracket nesting starts
-// the comment.
+// post-comments stay untouched (Updater-Semantik, epics E5S3).
+// Post-comment detection mirrors the parser rule: a `#` outside quoted
+// regions and bracket nesting starts the comment.
 //
-// Atomicity: the modified file is written via temp file in the same
-// directory + fsync + chmod to the original mode + rename (same
-// pattern as the key store, E5S2). A failure leaves the original file
-// byte-identical and removes the temp file.
+// Atomicity: temp file in the same directory + fsync + chmod to the
+// original mode + rename (same pattern as the key store, E5S2). A
+// failure leaves the original file byte-identical and removes the temp
+// file.
 package resolve
 
 import (
@@ -25,10 +24,10 @@ import (
 
 // ValueEdit is one scheduled value replacement for a source file
 // (WP E5S4: the export of the write-back edit model for the
-// `encrypt --file` batch; same semantics as the internal pendingEdit).
+// `encrypt --file` batch).
 type ValueEdit struct {
-	// Key is the item key; OldValue is the item's raw value as loaded
-	// (both locate the line); NewValue replaces the value region.
+	// Key and OldValue locate the line (OldValue is the raw value as
+	// loaded); NewValue replaces the value region.
 	Key      string
 	OldValue string
 	NewValue string
@@ -36,11 +35,10 @@ type ValueEdit struct {
 
 // ApplyValueEdits applies value replacements to a file: line-oriented,
 // structure-preserving and atomic — the same edit model as the golock()
-// write-back (see the package comment of writeback.go). Each edit must
-// match one line (the LAST unused line carrying `KEY=OldValue`);
-// an unmatched edit fails the whole application and nothing is
-// written. Multi-line values never match a single line and must be
-// filtered out by the caller.
+// write-back. Each edit must match one line (the LAST unused line
+// carrying `KEY=OldValue`); an unmatched edit fails the whole
+// application and nothing is written. Multi-line values never match a
+// single line and must be filtered out by the caller.
 func ApplyValueEdits(path string, edits []ValueEdit) error {
 	pe := make([]pendingEdit, len(edits))
 	for i, ed := range edits {
@@ -49,20 +47,18 @@ func ApplyValueEdits(path string, edits []ValueEdit) error {
 	return applyEdits(path, pe)
 }
 
-// pendingEdit is one scheduled value replacement for a source file
-// (collected on the Scope, committed after a successful batch).
+// pendingEdit is one scheduled value replacement (collected on the
+// Scope, committed after a successful batch).
 type pendingEdit struct {
-	// key is the item key; oldValue is the item's raw value as loaded
-	// (both locate the line); newValue replaces the value region.
 	key      string
 	oldValue string
 	newValue string
 }
 
 // applyEdits applies all edits of one file to path in a single atomic
-// write. Every edit must match one line (the LAST unused line carrying
-// `KEY=oldValue`, matching the parser's later-item-wins merge); an
-// edit without a match is an error and nothing is written.
+// write; every edit must match one line (the LAST unused line carrying
+// `KEY=oldValue`, matching the parser's later-item-wins merge). An edit
+// without a match is an error and nothing is written.
 func applyEdits(path string, edits []pendingEdit) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -81,9 +77,9 @@ func applyEdits(path string, edits []pendingEdit) error {
 	return writeFileAtomic(path, []byte(strings.Join(lines, "")))
 }
 
-// findValueLine returns the index of the last unused line that carries
-// `KEY=<oldValue>` (value compared trimmed). No match → error (the
-// file changed underneath the load).
+// findValueLine returns the index of the last unused line carrying
+// `KEY=<oldValue>` (value compared trimmed); no match → error (the file
+// changed underneath the load).
 func findValueLine(lines []string, used []bool, ed pendingEdit) (int, error) {
 	found := -1
 	for i, line := range lines {
@@ -113,7 +109,7 @@ type itemLine struct {
 	eol    string // "\n", "\r\n" or "" (last line without newline)
 }
 
-// scanItemLine decomposes one line into its item parts. ok is false
+// scanItemLine decomposes one line into its item parts; ok is false
 // when the line is not a well-formed item line (comment, blank,
 // malformed key or missing "=").
 func scanItemLine(line string) (s itemLine, ok bool) {
@@ -144,8 +140,8 @@ func scanItemLine(line string) (s itemLine, ok bool) {
 	valueStart := i
 	s.prefix = body[:valueStart]
 
-	// Value region: scan to a post-comment `#` (nesting depth 0,
-	// outside quotes — parser rule) or end of line.
+	// Value region: scan to a post-comment `#` (nesting depth 0, outside
+	// quotes — parser rule) or end of line.
 	depth := 0
 	for i < len(body) {
 		c := body[i]
@@ -203,7 +199,7 @@ func lineEOL(line string) string {
 }
 
 // splitKeepEnd splits text after every \n, keeping the line endings
-// attached (a trailing line without \n stays as its own element).
+// attached.
 func splitKeepEnd(text string) []string {
 	if text == "" {
 		return nil

@@ -18,7 +18,6 @@ import (
 // (WP E3S6 scope item 2).
 var initScanFiles = []string{".env", ".env.example", ".env.sample", ".env.schema"}
 
-// initSchemaFile is the generated artifact.
 const initSchemaFile = ".env.schema"
 
 // initExampleFiles are the generation sources, in precedence order:
@@ -27,8 +26,8 @@ var initExampleFiles = []string{".env.example", ".env.sample"}
 
 // InitArgs are the flags of the init command (WP E3S6).
 type InitArgs struct {
-	// Path is the target directory to scan (--path). Empty selects
-	// the working directory (same contract as load/run/printenv).
+	// Path is the target directory to scan; empty selects the working
+	// directory.
 	Path string `name:"path" placeholder:"PATH" help:"Directory to scan. Defaults to the current directory."`
 	// Agent selects non-interactive, deterministic mode: no prompts,
 	// reproducible (sorted) output. Interactive prompt flows are a
@@ -37,13 +36,12 @@ type InitArgs struct {
 	Agent bool `name:"agent" help:"Non-interactive deterministic mode (no prompts, stable output)."`
 }
 
-// NewInitCommand returns the init command (WP E3S6): it scans the
-// .env files in --path (default cwd), reports what it found and
-// generates a .env.schema from .env.example (falling back to
-// .env.sample) when no .env.schema exists yet. Existing files are
-// never overwritten. An existing .env.schema is reported as a
-// warning with exit code 0 (init is a re-runnable onboarding helper;
-// see docs/tasks/E3S6.log.md for the rationale).
+// NewInitCommand returns the init command (WP E3S6): it scans the .env
+// files in --path (default cwd), reports what it found and generates a
+// .env.schema from .env.example (falling back to .env.sample) when no
+// .env.schema exists yet. Existing files are never overwritten; an
+// existing .env.schema is reported as a warning with exit code 0 (init
+// is a re-runnable onboarding helper; docs/tasks/E3S6.log.md).
 func NewInitCommand(stdout, stderr io.Writer) *cli.Command {
 	return &cli.Command{
 		Name: "init",
@@ -55,7 +53,6 @@ func NewInitCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runInit is the init command implementation.
 func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 	dir := ia.Path
 	if dir == "" {
@@ -69,9 +66,9 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		return fmt.Errorf("init: %s is not a directory", dir)
 	}
 
-	// Scan: report the known .env files present in dir, sorted. os.Stat
-	// follows symlinks: a dangling symlink yields an error (not found),
-	// and directories are skipped — only regular file entries count as
+	// Scan: report the known .env files present, sorted. os.Stat follows
+	// symlinks: a dangling symlink yields an error (not found), and
+	// directories are skipped — only regular file entries count as
 	// findings (bug review round 1, item 3).
 	var found []string
 	for _, name := range initScanFiles {
@@ -94,7 +91,6 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	// Pick the generation source: .env.example, else .env.sample.
 	source := ""
 	for _, name := range initExampleFiles {
 		if slices.Contains(found, name) {
@@ -124,15 +120,14 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "%s contains no keys; nothing to generate\n", source)
 		return nil
 	}
-	// Duplicate keys: the last value wins, but the override is
-	// surfaced instead of applied silently (bug review round 1, item 1).
+	// Duplicate keys: the last value wins, but the override is surfaced
+	// instead of applied silently (bug review round 1, item 1).
 	for _, dup := range dups {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", dup)
 	}
 	// Self-validation (WP E3S6 scope item 6): the generated schema must
-	// be parseable (E1S1) and every type must be a known builtin
-	// (E2S5). Validation runs before writing so a bug can never leave
-	// an invalid .env.schema behind.
+	// parse (E1S1) and every type must be a known builtin (E2S5) —
+	// before writing, so a bug can never leave an invalid .env.schema.
 	if err := validateSchema(content); err != nil {
 		return fmt.Errorf("init: generated schema failed self-validation: %w", err)
 	}
@@ -162,12 +157,11 @@ func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
 // content. Keys are taken in sorted order (deterministic output);
 // values are emitted empty (an example's placeholder values are not
 // defaults — real values belong in .env, and empty values skip type
-// validation). Types are derived from the example values via
-// envspec.InferType and mapped onto the typeconv builtin names
-// (docs/tasks/E3S6.log.md): bool→boolean, int/float→number,
-// everything else→string. Duplicate keys resolve last-value-wins;
-// each override is reported as a warning string (caller prints it).
-// Returns the schema content, the derived key count, and duplicate
+// validation). Types come from envspec.InferType mapped onto the
+// typeconv builtin names (docs/tasks/E3S6.log.md): bool→boolean,
+// int/float→number, everything else→string. Duplicate keys resolve
+// last-value-wins; each override is reported as a warning string.
+// Returns the schema content, the derived key count and duplicate
 // warnings.
 func buildSchema(example, source string) (content string, nkeys int, dups []string, err error) {
 	file, err := envspec.Parse(example)
@@ -201,8 +195,7 @@ func buildSchema(example, source string) (content string, nkeys int, dups []stri
 }
 
 // schemaTypeFor maps an inferred envspec type onto a typeconv builtin
-// type name. envspec.InferType never fails (unknown shapes yield
-// TypeString), so this mapping is total.
+// type name; envspec.InferType never fails, so the mapping is total.
 func schemaTypeFor(raw string) string {
 	switch envspec.InferType(raw) {
 	case envspec.TypeBool:
@@ -215,8 +208,8 @@ func schemaTypeFor(raw string) string {
 }
 
 // validateSchema checks that content parses as an env-spec document
-// (E1S1) and that every @type decorator carries a type spec whose type
-// name is a builtin of the typeconv registry (E2S5).
+// (E1S1) and that every @type decorator carries a spec whose type name
+// is a builtin of the typeconv registry (E2S5).
 func validateSchema(content string) error {
 	file, err := envspec.Parse(content)
 	if err != nil {
@@ -233,8 +226,7 @@ func validateSchema(content string) error {
 				continue
 			}
 			// Decorator.Raw holds the value behind `@type=` verbatim
-			// (E1S3); validate it as a type spec against the E2S5
-			// builtin registry.
+			// (E1S3); validate it against the E2S5 builtin registry.
 			ts, err := typeconv.ParseSpec(strings.TrimSpace(d.Raw))
 			if err != nil {
 				return fmt.Errorf("key %s: %w", item.Key, err)

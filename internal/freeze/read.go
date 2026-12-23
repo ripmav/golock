@@ -13,29 +13,27 @@ import (
 )
 
 // Runtime loading of the frozen artifact (WP E6S3): [Read] turns the
-// file back into a [Document] (decrypting the E6S1 envelope when the
-// file is encrypted; a plaintext file loads with a warning), and
-// [Apply] turns the document into the runtime result — the recorded
-// values are used as-is, so the frozen graph wins over the process
-// environment (no runtime resolution) except for boot keys, whose
+// file back into a [Document] (decrypting the E6S1 envelope when
+// encrypted; a plaintext file loads with a warning), and [Apply] turns
+// the document into the runtime result — recorded values win over the
+// process environment (no runtime resolution) except boot keys, whose
 // process.env value overrides the recorded default (§7.1).
 // [ParsePayload] (WP E6S4) is the format-contract half of Read, shared
 // with the __GOLOCK_ENV blob transport.
 //
-// Failure policy (§7.1): a requested frozen file that is missing,
-// wrongly encrypted, corrupt or format-incompatible is a HARD error —
-// callers must never fall back to runtime resolution (the E6S4
-// blob-injection transport adds one deliberate exception at a higher
-// layer: a DRIFTED data source re-resolves, see CheckDrift).
+// Failure policy (§7.1): a missing, wrongly encrypted, corrupt or
+// format-incompatible frozen file is a HARD error — callers must never
+// fall back to runtime resolution (the E6S4 blob-injection transport
+// adds one deliberate exception at a higher layer: a DRIFTED data
+// source re-resolves, see CheckDrift).
 
 // Read reads the frozen artifact at path and validates the document
 // markers (frozen flag and [BlobFormatVersion], fail-closed per the
-// E6S2 format contract). Encrypted files (blobcrypto envelope) are
-// decrypted with the key from getenv ([blobcrypto.KeyEnvVar]); a
-// missing or invalid key, a wrong key or a tampered file fail hard —
-// there is no plaintext fallback. A plaintext (unencrypted) document
-// loads with a warning on the returned warnings: the file contains
-// secrets in clear text.
+// E6S2 format contract). Encrypted files are decrypted with the key
+// from getenv ([blobcrypto.KeyEnvVar]); a missing or invalid key, a
+// wrong key or a tampered file fail hard — no plaintext fallback. A
+// plaintext document loads with a warning: it contains secrets in clear
+// text.
 func Read(path string, getenv func(string) string) (*Document, []string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -68,11 +66,9 @@ func Read(path string, getenv func(string) string) (*Document, []string, error) 
 }
 
 // ParsePayload parses and validates an already-decrypted frozen
-// document payload (WP E6S4: the __GOLOCK_ENV blob transport and
-// [Read] share the format contract). The name appears in error
-// messages (file path or env var name). Validation is fail-closed per
-// the E6S2 format contract: the frozen marker must be true and
-// [BlobFormatVersion] must match.
+// document payload (WP E6S4: shared by the __GOLOCK_ENV blob transport
+// and [Read]); name (file path or env var name) appears in error
+// messages. Validation is fail-closed per the E6S2 format contract.
 func ParsePayload(payload []byte, name string) (*Document, error) {
 	var doc Document
 	if err := json.Unmarshal(payload, &doc); err != nil {
@@ -91,19 +87,18 @@ func ParsePayload(payload []byte, name string) (*Document, error) {
 
 // Apply builds the runtime result from a frozen document: every
 // recorded value is used verbatim (the process environment is NOT
-// consulted — frozen wins over runtime env, and the runtime env value
-// for a frozen key is effectively cleared), except boot keys
-// (`@dynamic=boot`): the process.env value — set, even when empty —
-// overrides the recorded default and the effective value is validated
-// against the recorded boot metadata (§7.1, E6S2 contract):
+// consulted — frozen wins over runtime env), except boot keys
+// (`@dynamic=boot`), whose process.env value — set, even when empty —
+// overrides the recorded default and is validated against the recorded
+// boot metadata (§7.1, E6S2 contract):
 //
 //   - `@required` boot keys need a non-empty value (from the
 //     environment or the recorded default);
-//   - the effective value is validated against the recorded type
-//     (typeconv; empty values skip type validation per §4.4). The
-//     recorded default is validated too (fail-closed): a freeze did
-//     not type-check values (E6S2 scope note), so the boot is the
-//     first place the type contract is enforced.
+//   - the effective value AND the recorded default (fail-closed) are
+//     validated against the recorded type (typeconv; empty values skip
+//     type validation per §4.4). The default is validated because a
+//     freeze did not type-check values (E6S2 scope note), so the boot
+//     is the first place the type contract is enforced.
 //
 // All boot violations are collected and joined; values for the other
 // keys are still computed, so callers can use the result as scrubbing
@@ -141,10 +136,10 @@ func Apply(doc *Document, lookupEnv func(string) (string, bool)) (resolve.Result
 }
 
 // validateBoot checks one boot key's effective value against its
-// recorded boot metadata (§7.1): the required policy and the type
-// (empty values skip type validation, §4.4). The value is NOT
-// rewritten: validation only, the raw text stays the result (the
-// freeze records raw values; coercion is a documented follow-up).
+// recorded boot metadata (§7.1): required policy and type (empty values
+// skip type validation, §4.4). Validation only — the raw text stays the
+// result (the freeze records raw values; coercion is a documented
+// follow-up).
 func validateBoot(key string, boot *BootSpec, value string, overridden bool) error {
 	source := "recorded default"
 	if overridden {
@@ -166,8 +161,8 @@ func validateBoot(key string, boot *BootSpec, value string, overridden bool) err
 	return nil
 }
 
-// sortedEntryKeys lists document config keys in sorted order
-// (deterministic error output).
+// sortedEntryKeys lists document config keys in sorted order for
+// deterministic error output.
 func sortedEntryKeys(config map[string]*ConfigEntry) []string {
 	keys := make([]string, 0, len(config))
 	for key := range config {

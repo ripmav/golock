@@ -39,7 +39,6 @@ func NewPrintenvCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runPrintenv is the printenv command implementation.
 func runPrintenv(pa *PrintenvArgs, stdout, stderr io.Writer) error {
 	path := pa.Path
 	if path == "" {

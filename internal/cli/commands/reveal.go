@@ -41,8 +41,6 @@ func NewRevealCommand(stdout, stderr io.Writer) *cli.Command {
 	return newRevealCommand(stdout, stderr, revealEnv{})
 }
 
-// newRevealCommand builds the reveal command with the given
-// dependencies (see revealEnv).
 func newRevealCommand(stdout, stderr io.Writer, env revealEnv) *cli.Command {
 	if env.store == nil {
 		env.store = encryption.NewStore
@@ -57,7 +55,6 @@ func newRevealCommand(stdout, stderr io.Writer, env revealEnv) *cli.Command {
 	}
 }
 
-// runReveal is the reveal command implementation.
 func runReveal(ra *RevealArgs, stdout, stderr io.Writer, env revealEnv) error {
 	path := ra.Path
 	if path == "" {
