@@ -9,8 +9,12 @@
 //
 //   - Acquire: os.Mkdir(<Dir>/<hash(name)>.lock, 0700) — mkdir is
 //     atomic on every supported filesystem, so exactly one process
-//     wins the race. The winner writes owner.json (atomic
-//     temp+rename) and starts a heartbeat goroutine.
+//     wins the race. The winner pins the directory identity (inode),
+//     writes owner.json (atomic temp+rename) and starts a heartbeat
+//     goroutine; if the directory was reclaimed away mid-creation the
+//     identity check catches it and the winner retries instead of
+//     failing or removing a directory that may already belong to
+//     someone else.
 //   - owner.json: {"version":1, "pid", "host", "token",
 //     "created_at", "heartbeat"} — the token (16 random bytes, hex)
 //     identifies the holder; Release and heartbeat only ever act on a
@@ -23,7 +27,9 @@
 //     host-unreachable owners).
 //   - Stale reclaim: a stale lock directory is renamed to a
 //     quarantine name and removed — the rename is atomic, so two
-//     reclaimers cannot both remove the same lock.
+//     reclaimers cannot both remove the same lock. A lock directory
+//     without owner.json is only reclaimed once it is older than the
+//     creation grace (a winner may be mid-creation).
 //   - Heartbeat: the holder refreshes the heartbeat field
 //     periodically, so a slow operation (an interactive secret prompt
 //     can take minutes) never looks stale.
@@ -36,8 +42,11 @@
 // and a third process may reacquire the same path; the two-step check
 // (re-read the token, then rename-quarantine) narrows the window but
 // cannot close it without CAS semantics the filesystem does not
-// offer. The consequence is bounded exactly like the unlocked cache
-// store it replaces: at worst a redundant fetch, never a wrong value.
+// offer. Likewise a winner stalled between Mkdir and the owner write
+// may have its directory reclaimed — the inode identity check turns
+// that into a retry, and the narrow stat→rename window remains.
+// Consequences stay bounded exactly like the unlocked cache store it
+// replaces: at worst a redundant fetch, never a wrong value.
 package lockdir
 
 import (
@@ -82,8 +91,16 @@ const (
 	// owner.json is given to complete its creation before it is
 	// reclaimed (a winner creates the directory and writes owner.json
 	// in two steps; a contender must not steal the in-flight lock).
-	missingGrace = 250 * time.Millisecond
+	// A winner stalled beyond the grace is reclaimed — its identity
+	// check then turns the theft into a retry, not a failure.
+	missingGrace = time.Second
 )
+
+// errStolen reports that the lock directory changed identity (or
+// vanished) while its creator was writing the owner file: the
+// directory was reclaimed and possibly recreated by someone else.
+// Winners retry; heartbeats stop.
+var errStolen = errors.New("lockdir: lock directory was reclaimed mid-creation")
 
 // Errors reported by this package.
 var (
@@ -142,11 +159,12 @@ type owner struct {
 // Lock is an acquired directory lock. Release is idempotent and safe
 // to call via defer; a Lock is owned by one goroutine.
 type Lock struct {
-	path  string
-	token string
-	stop  chan struct{}
-	once  sync.Once
-	err   error
+	path    string
+	token   string
+	stop    chan struct{}
+	dirInfo os.FileInfo // the directory identity pinned at creation
+	once    sync.Once
+	err     error
 }
 
 // Acquire takes the lock named opts.Name under opts.Dir, waiting up to
@@ -197,7 +215,11 @@ func Acquire(ctx context.Context, opts Options) (*Lock, error) {
 		err := os.Mkdir(path, dirPerm)
 		switch {
 		case err == nil:
-			// Won the race: claim the directory.
+			// Won the race: pin the directory identity and claim it.
+			fi, serr := os.Stat(path)
+			if serr != nil {
+				continue // vanished before pinning; retry.
+			}
 			own := owner{
 				Version:   1,
 				PID:       os.Getpid(),
@@ -206,14 +228,17 @@ func Acquire(ctx context.Context, opts Options) (*Lock, error) {
 				CreatedAt: now().UTC().Format(time.RFC3339Nano),
 				Heartbeat: now().UTC().Format(time.RFC3339Nano),
 			}
-			if werr := writeOwner(path, own); werr != nil {
-				// Nobody may use a half-created lock: remove it and
-				// report the failure.
-				_ = os.RemoveAll(path)
+			if werr := writeOwnerIn(path, own, &fi); werr != nil {
+				if errors.Is(werr, errStolen) {
+					// The directory was reclaimed away mid-creation;
+					// retry from scratch. Never remove the path: it
+					// may already belong to a new holder.
+					continue
+				}
 				return nil, werr
 			}
-			l := &Lock{path: path, token: token, stop: make(chan struct{})}
-			l.startHeartbeat(opts, own)
+			l := &Lock{path: path, token: token, stop: make(chan struct{}), dirInfo: fi}
+			l.startHeartbeat(opts)
 			return l, nil
 		case errors.Is(err, os.ErrExist):
 			// Somebody holds (or is creating) the lock: judge it.
@@ -221,14 +246,10 @@ func Acquire(ctx context.Context, opts Options) (*Lock, error) {
 			switch {
 			case oerr != nil:
 				// No readable owner: either a winner is mid-creation
-				// (grace) or the directory is an orphan. Give the
-				// creator the grace window, then reclaim.
+				// (grace, measured from the first observation) or the
+				// directory is an orphan. Reclaim only true orphans.
 				if missingSince.IsZero() {
 					missingSince = now()
-					if werr := wait(ctx, deadline, retry); werr != nil {
-						return nil, werr
-					}
-					continue
 				}
 				if now().Sub(missingSince) < missingGrace {
 					if werr := wait(ctx, deadline, retry); werr != nil {
@@ -249,7 +270,6 @@ func Acquire(ctx context.Context, opts Options) (*Lock, error) {
 				continue
 			default:
 				// Dead owner (dead pid or stale heartbeat): reclaim.
-				missingSince = time.Time{}
 				if rerr := reclaim(path); rerr != nil {
 					return nil, rerr
 				}
@@ -287,9 +307,10 @@ func (l *Lock) Release() error {
 }
 
 // startHeartbeat refreshes the heartbeat field of owner.json until the
-// lock is released or the document stops carrying our token (the lock
-// was reclaimed — the goroutine then exits quietly).
-func (l *Lock) startHeartbeat(opts Options, own owner) {
+// lock is released or the lock is lost (the owner document stops
+// carrying our token, or the directory changed identity — the
+// goroutine then exits quietly).
+func (l *Lock) startHeartbeat(opts Options) {
 	interval := opts.HeartbeatInterval
 	if interval <= 0 {
 		interval = opts.StaleAfter / 3
@@ -314,8 +335,8 @@ func (l *Lock) startHeartbeat(opts Options, own owner) {
 					return // lock lost; stop beating.
 				}
 				cur.Heartbeat = now().UTC().Format(time.RFC3339Nano)
-				if writeOwnerErr := writeOwner(l.path, *cur); writeOwnerErr != nil {
-					return // unrecoverable; the lock will go stale and be reclaimed.
+				if writeOwnerErr := writeOwnerIn(l.path, *cur, &l.dirInfo); writeOwnerErr != nil {
+					return // lock lost or unwritable; it will go stale and be reclaimed.
 				}
 			}
 		}
@@ -417,7 +438,12 @@ func readOwner(path string) (*owner, error) {
 	return &own, nil
 }
 
-func writeOwner(path string, own owner) (err error) {
+// writeOwnerIn writes own as the owner document of the lock directory
+// path, atomically (temp + rename). When expect is non-nil, the
+// directory identity is verified before the final rename: a directory
+// that changed identity (reclaimed and recreated) answers with
+// errStolen instead of planting an owner into someone else's lock.
+func writeOwnerIn(path string, own owner, expect *os.FileInfo) (err error) {
 	data, err := json.Marshal(own)
 	if err != nil {
 		return fmt.Errorf("lockdir: marshal owner file: %w", err)
@@ -425,6 +451,9 @@ func writeOwner(path string, own owner) (err error) {
 	data = append(data, '\n')
 	tmp, err := os.CreateTemp(path, ".owner-*.tmp")
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errStolen
+		}
 		return fmt.Errorf("lockdir: create temp owner file in %s: %w", path, err)
 	}
 	tmpName := tmp.Name()
@@ -444,7 +473,16 @@ func writeOwner(path string, own owner) (err error) {
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("lockdir: close temp owner file %s: %w", tmpName, err)
 	}
+	if expect != nil {
+		cur, serr := os.Stat(path)
+		if serr != nil || !os.SameFile(*expect, cur) {
+			return errStolen
+		}
+	}
 	if err = os.Rename(tmpName, filepath.Join(path, ownerFileName)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errStolen
+		}
 		return fmt.Errorf("lockdir: rename temp owner file to %s: %w", path, err)
 	}
 	return nil
