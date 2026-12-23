@@ -181,14 +181,18 @@ func renderGoEnv(pkg string, fields []goEnvField, sensitive []string) ([]byte, e
 // key is split at underscores; every segment contributes its first
 // rune uppercased and its remaining runes lowercased (API_KEY ->
 // ApiKey, DATABASE_URL -> DatabaseUrl, apiKey -> Apikey). Empty
-// segments are skipped; an empty result falls back to "Key".
+// segments are skipped; an empty or digit-leading result falls back
+// to "Key".
 //
 // Determinism and safety: the first rune is always uppercased, so
-// the result can never collide with a Go keyword (all lowercase) and,
-// given the schema key grammar ([A-Za-z_][A-Za-z0-9_]*), is always a
-// valid exported identifier. Initialism handling (URL/ID/…) is
-// deliberately NOT done (no magic tables; predictable beats clever —
-// docs/tasks/E8S2.log.md).
+// the result can never collide with a Go keyword (all lowercase),
+// and the digit-leading fallback ("_123" would yield "123", which
+// is not a valid identifier) upholds the guarantee that, given the
+// schema key grammar ([A-Za-z_][A-Za-z0-9_]*), the result is always
+// a valid exported identifier — uniqueFieldName dedupes the
+// collisions (e.g. "_123" and "_456" both Go-ify to Key, Key2).
+// Initialism handling (URL/ID/…) is deliberately NOT done (no magic
+// tables; predictable beats clever — docs/tasks/E8S2.log.md).
 func goify(key string) string {
 	var b strings.Builder
 	for seg := range strings.SplitSeq(key, "_") {
@@ -199,10 +203,11 @@ func goify(key string) string {
 		b.WriteString(strings.ToUpper(string(r)))
 		b.WriteString(strings.ToLower(seg[size:]))
 	}
-	if b.Len() == 0 {
+	out := b.String()
+	if !isGoIdentifier(out) {
 		return "Key"
 	}
-	return b.String()
+	return out
 }
 
 // uniqueFieldName returns name, or name with a numeric suffix (name2,

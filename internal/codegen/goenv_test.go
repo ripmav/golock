@@ -217,6 +217,11 @@ func TestGoify(t *testing.T) {
 		{key: "PORT8080", want: "Port8080"},
 		{key: "_", want: "Key"},
 		{key: "___", want: "Key"},
+		// Digit-leading results are not valid Go identifiers; they
+		// fall back to "Key" (uniqueFieldName dedupes collisions).
+		{key: "_123", want: "Key"},
+		{key: "_2FA_SECRET", want: "Key"},
+		{key: "__9X", want: "Key"},
 	}
 	for _, tt := range tests {
 		if got := goify(tt.key); got != tt.want {

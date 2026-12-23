@@ -2,6 +2,8 @@ package commands
 
 import (
 	"bytes"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,6 +93,41 @@ func TestCodegenGolden(t *testing.T) {
 	}
 	if strings.Contains(src, `"PUBLIC_URL": true`) {
 		t.Error("PUBLIC_URL must not be sensitive (root @defaultSensitive=false)")
+	}
+}
+
+func TestCodegenDigitLeadingKeys(t *testing.T) {
+	// Regression (bug review 1, Bug 1): keys like _123 and
+	// _2FA_SECRET are valid in the schema grammar
+	// ([A-Za-z_][A-Za-z0-9_]*, env-spec §2) but used to Go-ify to
+	// digit-leading names (123, 2faSecret) — not valid Go field
+	// names — so format.Source rejected the output and the whole
+	// command aborted with a misleading "internal" error. The D-4
+	// guarantee: every schema-grammar key Go-ifies to a valid
+	// exported identifier (collisions deduped), so the command must
+	// succeed and the generated file must parse; the env: tag keeps
+	// the original key name.
+	dir := writeCodegenFixture(t, map[string]string{
+		".env.schema": "# @defaultSensitive=false\n" +
+			"# @generateGoEnv(path=\"env.go\", package=\"env\")\n" +
+			"\n_123=x\n_2FA_SECRET=y\n",
+	})
+	code, _, stderr := runCodegenCLI(t, "--path", dir)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "env.go"))
+	if err != nil {
+		t.Fatalf("read generated file: %v", err)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "env.go", data, 0); err != nil {
+		t.Fatalf("generated code does not parse: %v\n%s", err, data)
+	}
+	src := string(data)
+	for _, key := range []string{"_123", "_2FA_SECRET"} {
+		if !strings.Contains(src, `env:"`+key+`"`) {
+			t.Errorf("generated file misses the mapping for %s:\n%s", key, src)
+		}
 	}
 }
 
