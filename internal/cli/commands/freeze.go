@@ -106,10 +106,14 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 	}
 
 	res, err := freeze.Run(freeze.Options{
-		Path:        path,
-		Env:         fa.Env,
-		Version:     cli.Version,
-		ResolveOpts: []resolve.Option{newLockOption(stderr)},
+		Path:    path,
+		Env:     fa.Env,
+		Version: cli.Version,
+		// The cache() resolver joins EVERY resolve engine (D-7, E9S2 bug
+		// review 1, bug 2): without it, any cache() schema failed the
+		// whole freeze run with "resolver \"cache\" is not registered".
+		// newCacheOption also makes freeze honor --skip-cache.
+		ResolveOpts: []resolve.Option{newLockOption(stderr), newCacheOption(&fa.CacheFlags)},
 	})
 	if err != nil {
 		// Resolve errors are already scrubbed by freeze.Run (§6.2); load/
