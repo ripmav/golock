@@ -38,6 +38,17 @@ func flattenFixture(t *testing.T, files map[string]string) string {
 	return proj
 }
 
+// flattenCwd returns the current working directory (the fixture
+// project), failing the test when it cannot be determined.
+func flattenCwd(t *testing.T) string {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	return cwd
+}
+
 // runFlattenCmd runs the flatten command through the full CLI stack;
 // it returns exit code, stdout and stderr.
 func runFlattenCmd(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -511,5 +522,183 @@ func TestFlattenRefusesRootOutDir(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "project root") {
 		t.Errorf("stderr missing the root refusal:\n%s", stderr)
+	}
+}
+
+// TestFlattenLocalViaSymlinkSkipped covers the canonical-name `.local`
+// gate: a `.local` file reached through a symlink (base auto-load via
+// `.env` -> `.env.local`, or an explicit `@import` alias resolving to
+// `secrets.local`) stays out of the artifact without --include-local
+// and is warned about; with --include-local it rides along.
+func TestFlattenLocalViaSymlinkSkipped(t *testing.T) {
+	t.Run("base auto-load", func(t *testing.T) {
+		flattenFixture(t, map[string]string{
+			".env.local": "LOCAL=1\n",
+		})
+		if err := os.Symlink(".env.local", filepath.Join(flattenCwd(t), ".env")); err != nil {
+			t.Fatalf("symlink .env -> .env.local: %v", err)
+		}
+
+		code, _, stderr := runFlattenCmd(t)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stderr, ".local file skipped") {
+			t.Errorf("stderr missing the .local skip warning:\n%s", stderr)
+		}
+		tree := flattenReadTree(t, filepath.Join(flattenCwd(t), ".env-flat"))
+		if _, ok := tree[".env.local"]; ok {
+			t.Errorf("symlink-resolved .env.local leaked into the artifact: %#v", tree)
+		}
+
+		code, _, stderr = runFlattenCmd(t, "--include-local", "--out-dir", "with-local")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		cfg, err := load.Load(filepath.Join(flattenCwd(t), "with-local"), load.LoadOptions{})
+		if err != nil {
+			t.Fatalf("load flat dir: %v", err)
+		}
+		if cfg.Get("LOCAL") == nil {
+			t.Errorf("--include-local run dropped the symlinked .local file")
+		}
+	})
+
+	t.Run("explicit alias", func(t *testing.T) {
+		proj := flattenFixture(t, map[string]string{
+			".env":          "# @import(./alias)\n\nENV=1\n",
+			"secrets.local": "SECRET=1\n",
+		})
+		if err := os.Symlink("secrets.local", filepath.Join(proj, "alias")); err != nil {
+			t.Fatalf("symlink alias -> secrets.local: %v", err)
+		}
+
+		code, _, stderr := runFlattenCmd(t)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stderr, ".local file skipped") {
+			t.Errorf("stderr missing the .local skip warning:\n%s", stderr)
+		}
+		assertTree(t, filepath.Join(proj, ".env-flat"), map[string]string{
+			".env": "# @import(./alias)\n\nENV=1\n",
+		})
+		// The skipped import is left unchanged (the artifact behaves
+		// like the source: the alias target is absent there too), so no
+		// reload equivalence is asserted here — the tree proves the
+		// symlink-resolved secrets.local did not leak.
+
+		code, _, stderr = runFlattenCmd(t, "--include-local", "--out-dir", "with-local")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		cfg, err := load.Load(filepath.Join(proj, "with-local"), load.LoadOptions{})
+		if err != nil {
+			t.Fatalf("load flat dir: %v", err)
+		}
+		if cfg.Get("SECRET") == nil {
+			t.Errorf("--include-local run dropped the symlinked .local import")
+		}
+	})
+}
+
+// TestFlattenSymlinkedBaseFileKeepsSlot covers the base-file name slot:
+// a symlinked base file (`.env` -> an in-root target, or an imported
+// directory's `.env` -> an in-root target) keeps its slot name in the
+// artifact, so a reload by base-file name finds the same keys.
+func TestFlattenSymlinkedBaseFileKeepsSlot(t *testing.T) {
+	t.Run("root base file", func(t *testing.T) {
+		proj := flattenFixture(t, map[string]string{
+			"prod/base.env": "BASE=1\n",
+		})
+		if err := os.Symlink("prod/base.env", filepath.Join(proj, ".env")); err != nil {
+			t.Fatalf("symlink .env -> prod/base.env: %v", err)
+		}
+
+		code, _, stderr := runFlattenCmd(t)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		// The `.env` slot survives; the target's own name is NOT
+		// duplicated into the artifact.
+		assertTree(t, filepath.Join(proj, ".env-flat"), map[string]string{
+			".env": "BASE=1\n",
+		})
+		cfg, err := load.Load(filepath.Join(proj, ".env-flat"), load.LoadOptions{})
+		if err != nil {
+			t.Fatalf("load flat dir: %v", err)
+		}
+		if cfg.Get("BASE") == nil {
+			t.Errorf("flat reload: key BASE missing (slot name lost)")
+		}
+	})
+
+	t.Run("imported dir base file", func(t *testing.T) {
+		proj := flattenFixture(t, map[string]string{
+			".env":       "# @import(./cfg/)\n\nENV=1\n",
+			"prod/d.env": "DIR_BASE=1\n",
+		})
+		if err := os.MkdirAll(filepath.Join(proj, "cfg"), 0o755); err != nil {
+			t.Fatalf("mkdir cfg: %v", err)
+		}
+		if err := os.Symlink("../prod/d.env", filepath.Join(proj, "cfg", ".env")); err != nil {
+			t.Fatalf("symlink cfg/.env -> ../prod/d.env: %v", err)
+		}
+
+		code, _, stderr := runFlattenCmd(t)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+		}
+		assertTree(t, filepath.Join(proj, ".env-flat"), map[string]string{
+			".env":     "# @import(./cfg/)\n\nENV=1\n",
+			"cfg/.env": "DIR_BASE=1\n",
+		})
+		cfg, err := load.Load(filepath.Join(proj, ".env-flat"), load.LoadOptions{})
+		if err != nil {
+			t.Fatalf("load flat dir: %v", err)
+		}
+		if cfg.Get("ENV") == nil || cfg.Get("DIR_BASE") == nil {
+			t.Errorf("flat reload: imported-dir base file keys missing")
+		}
+	})
+}
+
+// TestFlattenCommonAncestorRootCase pins the root case of the mirror
+// mapping: a file whose only common component with the root is the
+// empty leading element (e.g. root /x/proj, file /f) mirrors at its
+// root-relative path, exactly like the filesystem root "/" ancestor
+// would give.
+func TestFlattenCommonAncestorRootCase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b string
+		want string
+	}{
+		{"root vs top-level file", "/x/proj", "/f", "/"},
+		{"shared parent", "/x/proj", "/x/f", "/x"},
+		{"disjoint trees", "/x/proj", "/y/f", "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := flattenCommonAncestor(tc.a, tc.b); got != tc.want {
+				t.Errorf("flattenCommonAncestor(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFlattenRefusesSymlinkedRootOutDir pins the canonical root-refusal
+// guard: an --out-dir that resolves (through a symlink) to the project
+// root is refused as the root, not merely as a non-empty directory.
+func TestFlattenRefusesSymlinkedRootOutDir(t *testing.T) {
+	proj := flattenFixture(t, map[string]string{".env": "ENV=1\n"})
+	if err := os.Symlink(proj, filepath.Join(proj, "flat-link")); err != nil {
+		t.Fatalf("symlink flat-link -> project root: %v", err)
+	}
+	code, _, stderr := runFlattenCmd(t, "--out-dir", "flat-link")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr, "project root") {
+		t.Errorf("stderr missing the root refusal (got the non-empty fallback?):\n%s", stderr)
 	}
 }

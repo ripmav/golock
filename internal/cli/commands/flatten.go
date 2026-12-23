@@ -46,10 +46,13 @@ import (
 // the root under the out dir; files OUTSIDE the project root are
 // mirrored under `.env-imports/` inside the out dir, at the path
 // relative to the common ancestor directory of root and file (this
-// rule is deterministic, collision-free and never yields `..`; see
-// docs/tasks/E8S1.log.md). The run ends with a gitignoring hint for
-// the artifact (flattened env files can contain secrets) — flatten
-// never edits .gitignore itself.
+// rule is deterministic and never yields `..`; a collision would take
+// pathological root-privileged sibling files, see
+// docs/tasks/E8S1.log.md). Base-file slots and directory targets are
+// mapped by their GIVEN path (a symlinked `.env` keeps its `.env`
+// slot); only dedup and cycle detection key off the canonical path.
+// The run ends with a gitignoring hint for the artifact (flattened env
+// files can contain secrets) — flatten never edits .gitignore itself.
 
 // defaultFlattenOutDir is the default --out-dir, resolved against the
 // data-source directory (the freeze command's artifact-default
@@ -159,7 +162,10 @@ func runFlatten(fa *FlattenArgs, stdout, stderr io.Writer) error {
 // stale artifacts would silently merge into a reload of the out dir,
 // and flatten never deletes files it did not create.
 func checkFlattenOutDir(outAbs, root, display string) error {
-	if outAbs == root {
+	// Canonicalize before comparing: an --out-dir that reaches the
+	// root through a symlink must be refused as the root, not slip
+	// past into the non-empty-directory check below.
+	if flattenCanonicalPath(outAbs) == root {
 		return fmt.Errorf("flatten: refusing to flatten into the project root (--out-dir %s)", display)
 	}
 	info, err := os.Stat(outAbs)
@@ -189,6 +195,12 @@ type flattenFile struct {
 	path string
 	// canon is the canonical (absolute, symlink-resolved) dedup key.
 	canon string
+	// slot is the absolute path of the BASE-FILE SLOT the file fills
+	// (a run root or an imported directory's base file); it is empty
+	// for explicit-import targets. The out-dir location derives from
+	// the slot, not the canon, so a symlinked base file keeps its slot
+	// name in the artifact (a reload discovers base files BY NAME).
+	slot string
 	// data is the verbatim source content (bytes; never interpreted).
 	data []byte
 	// mode is the source file's permission bits (preserved on copy).
@@ -201,6 +213,11 @@ type flattenFile struct {
 // contributes its base files and is mirrored/rewritten as a unit).
 type flattenDir struct {
 	canon string
+	// slot is the absolute directory path as given (see
+	// flattenFile.slot): the mirror location derives from it so the
+	// mirrored directory and its base-file slots stay consistent when
+	// the directory target is a symlink.
+	slot string
 }
 
 // flattenEdge is one `@import(...)` edge of the graph: the decorator
@@ -276,17 +293,27 @@ func (w *flattenWalker) run(src *load.Source) error {
 		roots = []string{src.Path}
 	case load.KindDir:
 		for _, name := range flattenBaseFileOrder {
-			if !w.g.includeLocal && strings.HasSuffix(name, ".local") {
-				continue // silent, like the imported-directory skip
-			}
 			p := filepath.Join(src.Path, name)
-			if flattenFileExists(p) {
-				roots = append(roots, p)
+			if !flattenFileExists(p) {
+				continue
 			}
+			if !w.g.includeLocal && flattenIsLocalBase(p) {
+				// The skip keys off the CANONICAL name: a `.env`
+				// symlink resolving to `.env.local` is still a `.local`
+				// file. The skip stays silent for a literal `.local` base
+				// name (by design), but a resolved `.local` behind a
+				// non-`.local` name would vanish without a trace and
+				// deserves a warning.
+				if !strings.HasSuffix(name, ".local") {
+					w.g.warnf("flatten: %s: .local file skipped (use --include-local)", flattenDisplayPath(p))
+				}
+				continue
+			}
+			roots = append(roots, p)
 		}
 	}
 	for _, p := range roots {
-		if err := w.visitFile(p); err != nil {
+		if err := w.visitFile(p, p); err != nil {
 			return err
 		}
 	}
@@ -296,8 +323,9 @@ func (w *flattenWalker) run(src *load.Source) error {
 // visitFile reads, parses and records one file, then processes its root
 // @import edges (recursing into file targets). The caller has already
 // checked the dedup/cycle conditions for import targets; roots are
-// fresh by construction.
-func (w *flattenWalker) visitFile(path string) error {
+// fresh by construction. slot names the base-file slot the file fills
+// (the given path); it is empty for explicit-import targets.
+func (w *flattenWalker) visitFile(path, slot string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("flatten: %s: %w", path, err)
@@ -312,6 +340,11 @@ func (w *flattenWalker) visitFile(path string) error {
 		return fmt.Errorf("flatten: %s: %w", abs, err)
 	}
 	ff := &flattenFile{path: abs, canon: canon, data: data, mode: 0o644}
+	if slot != "" {
+		if absSlot, slotErr := filepath.Abs(slot); slotErr == nil {
+			ff.slot = absSlot
+		}
+	}
 	if info, statErr := os.Stat(abs); statErr == nil {
 		ff.mode = info.Mode().Perm()
 	}
@@ -397,8 +430,10 @@ func (w *flattenWalker) visitFileEdge(ff *flattenFile, d *envspec.Decorator, cal
 		pathEnd:   call.pathEnd,
 		pathQuote: call.pathQuote,
 	}
-	if !w.g.includeLocal && strings.HasSuffix(filepath.Base(target), ".local") {
+	if !w.g.includeLocal && flattenIsLocalBase(target) {
 		// `.local` files stay out of the artifact unless requested.
+		// The gate keys off the CANONICAL name too: an alias symlink
+		// resolving to `secrets.local` is still a `.local` file.
 		// The base-file auto-load skip (e.g. `.env.local`) is silent by
 		// design; an EXPLICIT import that vanishes deserves a trace.
 		w.g.warnf("flatten: %s:%d: @import %q: .local file skipped (use --include-local); import left unchanged",
@@ -421,7 +456,7 @@ func (w *flattenWalker) visitFileEdge(ff *flattenFile, d *envspec.Decorator, cal
 		return nil
 	}
 	ff.edges = append(ff.edges, edge)
-	return w.visitFile(target)
+	return w.visitFile(target, "")
 }
 
 // visitDirEdge records a directory-target edge and recurses into the
@@ -432,7 +467,7 @@ func (w *flattenWalker) visitFileEdge(ff *flattenFile, d *envspec.Decorator, cal
 func (w *flattenWalker) visitDirEdge(ff *flattenFile, d *envspec.Decorator, call *flattenImportCall, target string) error {
 	tcanon := flattenCanonicalPath(target)
 	if _, ok := w.g.dirsByCanon[tcanon]; !ok {
-		nd := &flattenDir{canon: tcanon}
+		nd := &flattenDir{canon: tcanon, slot: target}
 		w.g.dirsByCanon[tcanon] = nd
 		w.g.dirs = append(w.g.dirs, nd)
 	}
@@ -454,17 +489,23 @@ func (w *flattenWalker) visitDirEdge(ff *flattenFile, d *envspec.Decorator, call
 		if !flattenFileExists(p) {
 			continue
 		}
-		if !w.g.includeLocal && strings.HasSuffix(name, ".local") {
-			continue // silent, like the base-file auto-load skip
-		}
 		pcanon := flattenCanonicalPath(p)
+		if !w.g.includeLocal && flattenIsLocalBase(p) {
+			// Canonical-name gate (like the run-root skip): a literal
+			// `.local` base name stays skipped silently, a symlink
+			// resolving to one gets a trace.
+			if !strings.HasSuffix(name, ".local") {
+				w.g.warnf("flatten: %s: .local file skipped (use --include-local)", flattenDisplayPath(p))
+			}
+			continue
+		}
 		if _, seen := w.g.filesByCanon[pcanon]; seen {
 			continue
 		}
 		if slices.Contains(w.stack, pcanon) {
 			continue // a cycle through the directory; the file edges carry the rewrite
 		}
-		if err := w.visitFile(p); err != nil {
+		if err := w.visitFile(p, p); err != nil {
 			return err
 		}
 	}
@@ -708,6 +749,13 @@ func flattenCanonicalPath(path string) string {
 	return abs
 }
 
+// flattenIsLocalBase reports whether path — with symlinks resolved —
+// names a `.local` file: the `.local` skip keys off the canonical name
+// so a symlink cannot smuggle a local file into the artifact.
+func flattenIsLocalBase(path string) bool {
+	return strings.HasSuffix(filepath.Base(flattenCanonicalPath(path)), ".local")
+}
+
 // flattenFileExists reports whether path names an existing regular
 // file (symlinks are followed, like the load pipeline).
 func flattenFileExists(path string) bool {
@@ -756,10 +804,10 @@ func (w *flattenWriter) write() error {
 		return fmt.Errorf("flatten: create %s: %w", flattenDisplayPath(w.outDir), err)
 	}
 	for _, f := range w.g.files {
-		w.fileOut[f.canon] = w.outPathFor(f.canon)
+		w.fileOut[f.canon] = w.outPathForSlot(f.slot, f.canon)
 	}
 	for _, d := range w.g.dirs {
-		w.dirOut[d.canon] = w.outPathFor(d.canon)
+		w.dirOut[d.canon] = w.outPathForSlot(d.slot, d.canon)
 	}
 	// Directories first: an empty mirror must exist even when the
 	// directory contributes no files (a rewritten directory import
@@ -789,6 +837,21 @@ func (w *flattenWriter) write() error {
 	return nil
 }
 
+// outPathForSlot maps a graph element (file or directory) to its
+// out-dir location: the SLOT path (the element as given, when it is a
+// base-file slot / directory target and lives inside the project root)
+// decides the location, so a symlinked base file keeps its slot name
+// in the artifact; the canonical path is the dedup/identity key and
+// the fallback for slots outside the root.
+func (w *flattenWriter) outPathForSlot(slot, canon string) string {
+	if slot != "" && flattenIsUnder(w.g.root, slot) {
+		if rel, err := filepath.Rel(w.g.root, slot); err == nil {
+			return filepath.Join(w.outDir, rel)
+		}
+	}
+	return w.outPathFor(canon)
+}
+
 // outPathFor maps a canonical path to its location under the out dir:
 // inside the project root the path relative to the root is kept (the
 // relative structure is what makes the rewritten imports resolve);
@@ -804,8 +867,9 @@ func (w *flattenWriter) outPathFor(canon string) string {
 	ancestor := flattenCommonAncestor(w.g.root, canon)
 	rel, err := filepath.Rel(ancestor, canon)
 	if err != nil {
-		// Unreachable for two absolute same-host paths; the fallback
-		// keeps the mapping total (collision-free) anyway.
+		// Defensive: the common ancestor is a component-wise prefix of
+		// canon, so Rel cannot fail for absolute paths; the fallback
+		// keeps the mapping total anyway.
 		return filepath.Join(w.outDir, flattenImportsDirName, strings.TrimPrefix(canon, "/"))
 	}
 	return filepath.Join(w.outDir, flattenImportsDirName, rel)
@@ -821,7 +885,11 @@ func flattenCommonAncestor(a, b string) string {
 	for i < n && as[i] == bs[i] {
 		i++
 	}
-	if i == 0 {
+	if i <= 1 {
+		// The only shared component (if any) is the empty leading
+		// element of an absolute path: the deepest shared directory is
+		// the filesystem root. (Normalizing i==1 to "/" keeps the
+		// result a usable directory — Rel("") would fail.)
 		return string(os.PathSeparator)
 	}
 	return strings.Join(as[:i], string(os.PathSeparator))
