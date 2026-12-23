@@ -32,7 +32,9 @@
 //     creation grace (a winner may be mid-creation).
 //   - Heartbeat: the holder refreshes the heartbeat field
 //     periodically, so a slow operation (an interactive secret prompt
-//     can take minutes) never looks stale.
+//     can take minutes) never looks stale. Transient read/write errors
+//     do not stop the beating — only Release, a token mismatch or a
+//     reclaimed (stolen) lock directory do (E9S2 bug review 1, bug 3).
 //   - Fail-open: Acquire gives up after Timeout with ErrTimeout (or
 //     the context error); the CALLER decides what to do — the cache
 //     resolver proceeds without the lock rather than hanging.
@@ -307,9 +309,14 @@ func (l *Lock) Release() error {
 }
 
 // startHeartbeat refreshes the heartbeat field of owner.json until the
-// lock is released or the lock is lost (the owner document stops
-// carrying our token, or the directory changed identity — the
-// goroutine then exits quietly).
+// lock is released or the lock is genuinely lost. Transient errors (a
+// failed read, a failed write — ENOSPC/EIO class) do NOT stop the
+// beating (E9S2 bug review 1, bug 3): the holder is still working, and
+// going quiet would make the lock look stale after StaleAfter and
+// invite a reclaim while the work continues — two concurrent holders.
+// The goroutine stops only on the stop channel (Release), a token
+// mismatch (reclaimed and reacquired by someone else) or errStolen
+// (the directory changed identity or vanished).
 func (l *Lock) startHeartbeat(opts Options) {
 	interval := opts.HeartbeatInterval
 	if interval <= 0 {
@@ -331,12 +338,30 @@ func (l *Lock) startHeartbeat(opts Options) {
 				return
 			case <-ticker.C:
 				cur, err := readOwner(l.path)
-				if err != nil || cur.Token != l.token {
-					return // lock lost; stop beating.
+				if err != nil {
+					// Transient read failure: the lock may still be
+					// ours — keep beating and retry on the next tick.
+					// A genuine loss surfaces via the token check
+					// below or errStolen from the write.
+					continue
+				}
+				if cur.Token != l.token {
+					// Reclaimed and reacquired by someone else:
+					// stop beating.
+					return
 				}
 				cur.Heartbeat = now().UTC().Format(time.RFC3339Nano)
 				if writeOwnerErr := writeOwnerIn(l.path, *cur, &l.dirInfo); writeOwnerErr != nil {
-					return // lock lost or unwritable; it will go stale and be reclaimed.
+					if errors.Is(writeOwnerErr, errStolen) {
+						// The lock directory changed identity or
+						// vanished: the lock is genuinely lost;
+						// stop beating.
+						return
+					}
+					// Transient write failure: keep beating and
+					// retry on the next tick — a quiet holder
+					// looks stale and gets reclaimed while it is
+					// still working.
 				}
 			}
 		}
