@@ -109,9 +109,16 @@ Every command documents itself: `golock <command> --help`.
 
 Global cache flags (every command): `--skip-cache` skips the cache for
 this invocation; `--clear-cache` clears the cache file of the current
-cache key (`GOLOCK_CACHE_KEY`) before running. The cache store, TTL
-and mode machinery are in place (epic E9); the `cache()` resolver that
-fills the cache from secret-backend calls is being built (E9S2).
+cache key (`GOLOCK_CACHE_KEY`) before running. The
+`cache(<expression>, ttl=…, key=…)` resolver caches the value of a
+wrapped resolver (e.g. `cache($(cmd))` or `cache(golock(...))`): a hit
+returns the cached value, a miss fetches under a per-value lock
+(concurrent processes wait instead of re-fetching); `ttl=` defaults to
+`forever`; `key=` pins the entry (editing the wrapped expression does
+not invalidate a pinned key) — otherwise editing the expression
+invalidates automatically. `cache(generateOtp(...))` is rejected —
+one-time passwords are never cached. Set `GOLOCK_CACHE_KEY` (256-bit
+hex) for a persistent disk cache; without it the cache is memory-only.
 
 ## Schema format
 
