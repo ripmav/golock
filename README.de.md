@@ -104,7 +104,8 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
-| `codegen [--path PFAD]` | Führt die Codegen-Dekoratoren (`@generateGoEnv`, …) aus den Schema-Headern aus und schreibt die erzeugten Dateien (nur Schema-Definitionen; Keys nur in `.env` werden ignoriert + gemeldet). |
+| `codegen [--path PFAD]` | Führt die Codegen-Dekoratoren (`@generateGoEnv`, `@generateTsTypes`, `@generatePythonEnv`, `@generateRustEnv`, `@generatePhpEnv`, `@generateJavaEnv`, `@generateCsharpEnv`, `@generatePwshEnv`) aus den Schema-Headern aus und schreibt die erzeugten Dateien (nur Schema-Definitionen; Keys nur in `.env` werden ignoriert + gemeldet). |
+| `typegen` | Veralteter Alias von `codegen` (warnt). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 

@@ -104,7 +104,8 @@ API_KEY=golock("Enter API key")
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
 | `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
-| `codegen [--path PATH]` | Run the codegen decorators (`@generateGoEnv`, …) from the schema headers and write the generated files (schema definitions only; keys only in `.env` are ignored + reported). |
+| `codegen [--path PATH]` | Run the codegen decorators (`@generateGoEnv`, `@generateTsTypes`, `@generatePythonEnv`, `@generateRustEnv`, `@generatePhpEnv`, `@generateJavaEnv`, `@generateCsharpEnv`, `@generatePwshEnv`) from the schema headers and write the generated files (schema definitions only; keys only in `.env` are ignored + reported). |
+| `typegen` | Deprecated alias of `codegen` (warns). |
 
 Every command documents itself: `golock <command> --help`.
 
