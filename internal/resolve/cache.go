@@ -30,9 +30,16 @@
 //
 // # Auto-invalidation (decision, docs/tasks/E9S2.log.md)
 //
-// Without key=, the cache key is derived from the wrapped expression
-// itself: item key + a SHA-256 fingerprint of the expression's
-// canonical AST serialization. Editing the wrapped expression (a
+// Without key=, the cache key is derived from the item and the wrapped
+// expression: item key + a SHA-256 fingerprint over the item's SOURCE
+// FILE and the expression's canonical AST serialization. The source
+// scopes the key to the project (E9S2 bug review 1, bug 1): the store
+// is shared per user (GOLOCK_CACHE_KEY), and a context-dependent
+// expression ($(git rev-parse HEAD), $(pwd), $(date ...)) derives a
+// different value per project — without the source in the key, two
+// projects with the same item key and an identical wrapped expression
+// would collide on one store key and the second project would silently
+// receive the first project's value. Editing the wrapped expression (a
 // different command, prompt, ref or argument) changes the fingerprint,
 // so the new expression reads a different cache key — the old entry is
 // bypassed automatically (it expires by TTL in the background). An
@@ -106,8 +113,10 @@ const (
 	keyPrefix = "resolve:key:"
 
 	// autoFingerprintSalt domain-separates the auto-invalidation
-	// fingerprint (bump on canonical-form changes).
-	autoFingerprintSalt = "golock-cache-auto-v1"
+	// fingerprint (bump on canonical-form changes; v2 folds the item's
+	// source file into the fingerprint input — E9S2 bug review 1,
+	// bug 1 — so v1 entries are bypassed, not migrated).
+	autoFingerprintSalt = "golock-cache-auto-v2"
 )
 
 // ErrCacheOTP reports a cache() expression that wraps (or nests) a
@@ -231,7 +240,10 @@ func parseCacheArgs(ex envspec.Expr) (cacheArgs, error) {
 				if entry.Value.Kind != envspec.ExprLiteral {
 					return ca, errors.New("resolve: cache(): ttl= requires a literal duration (e.g. ttl=1h, ttl=forever)")
 				}
-				ttl, err := cache.ParseTTL(entry.Value.Text)
+				// The ttl literal is unquoted like the key= literal
+				// (E9S2 bug review 1, bug 5): ttl="1h" parses exactly
+				// like ttl=1h.
+				ttl, err := cache.ParseTTL(unquoteOuter(entry.Value.Text))
 				if err != nil {
 					return ca, fmt.Errorf("resolve: cache(): %w", err)
 				}
@@ -299,6 +311,17 @@ func cacheResolver(s *Scope, ex envspec.Expr, depth int) (string, error) {
 	// needs it — memory/disabled stores are in-process and the engine
 	// resolves sequentially. Fail open on timeout: proceed without
 	// the lock rather than hang.
+	//
+	// Known bounded stall (E9S2 bug review 1, bug 4 — documented, not
+	// "fixed"): a NESTED cache() that derives the SAME key
+	// (cache(cache(X, key=K), key=K)) re-enters this Acquire while the
+	// outer call already holds the lock: the inner Acquire waits the
+	// full LockTimeout, then fails open (proceeds without the lock)
+	// and resolves the correct value — a bounded stall, never a
+	// deadlock and never a wrong value. Per-process re-entrancy
+	// tracking is deliberately NOT implemented: the pathological case
+	// does not justify the held-name bookkeeping and release-order
+	// machinery it would need.
 	if store.Mode() == cache.ModeDisk {
 		lockRoot, lerr := cfg.lockRoot()
 		if lerr != nil {
@@ -352,18 +375,24 @@ func cachedString(ctx context.Context, store cache.Store, key string) (string, b
 
 // cacheKeyFor computes the store key of a cache() resolution: an
 // explicit key= pins the entry (bypassing auto-invalidation), without
-// one the key is derived from the item key plus the fingerprint of the
-// wrapped expression (editing the expression changes the key — the
-// auto-invalidation of §4.5).
+// one the key is derived from the item (key + source file) plus the
+// fingerprint of the wrapped expression (editing the expression — or
+// moving the item to another project file — changes the key; the
+// source scopes the auto key to the project, E9S2 bug review 1,
+// bug 1).
 func cacheKeyFor(item *load.Item, wrapped envspec.Expr, key string, hasKey bool) string {
 	if hasKey {
 		return keyPrefix + key
 	}
-	itemKey := ""
+	itemKey, itemSource := "", ""
 	if item != nil {
 		itemKey = item.Key
+		itemSource = item.Source
 	}
-	sum := sha256.Sum256([]byte(autoFingerprintSalt + "\x00" + canonExpr(wrapped)))
+	// The fingerprint covers the item's source file as well as the
+	// expression: the store is shared per user, and a context-dependent
+	// expression must not receive another project's cached value.
+	sum := sha256.Sum256([]byte(autoFingerprintSalt + "\x00" + itemSource + "\x00" + canonExpr(wrapped)))
 	return autoKeyPrefix + itemKey + ":" + hex.EncodeToString(sum[:])[:16]
 }
 

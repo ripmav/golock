@@ -75,11 +75,21 @@ func (s *countingStore) Clear(ctx context.Context) error {
 func (s *countingStore) Mode() cache.Mode { return s.inner.Mode() }
 
 // resolveRaw resolves a single-item config with the given options and
-// returns the value of item "K".
+// returns the value of item "K" (a fresh temp source file per call).
 func resolveRaw(t *testing.T, raw string, opts ...Option) (string, error) {
 	t.Helper()
+	return resolveRawSource(t, raw, filepath.Join(t.TempDir(), ".env.schema"), opts...)
+}
+
+// resolveRawSource is resolveRaw with an explicit item source file:
+// the auto cache key folds the item's source in (E9S2 bug review 1,
+// bug 1), so tests that resolve the same value repeatedly (hit/miss),
+// compare keys across items, or share a stampede lock must control
+// the source explicitly.
+func resolveRawSource(t *testing.T, raw, source string, opts ...Option) (string, error) {
+	t.Helper()
 	cfg := &load.Config{Items: map[string]*load.Item{
-		"K": {Key: "K", RawValue: raw, Source: filepath.Join(t.TempDir(), ".env.schema")},
+		"K": {Key: "K", RawValue: raw, Source: source},
 	}}
 	eng := NewEngine(opts...)
 	res, err := eng.Resolve(cfg)
@@ -109,9 +119,10 @@ func TestCacheHitMissAndTTLExpiry(t *testing.T) {
 	inner := newTestDiskStore(t, dir, func() time.Time { return now })
 	store := &countingStore{inner: inner}
 	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	source := filepath.Join(t.TempDir(), ".env.schema")
 
 	// Miss: fetch + store.
-	v, err := resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	v, err := resolveRawSource(t, `cache($(echo one),ttl=1h)`, source, opts...)
 	if err != nil {
 		t.Fatalf("first resolve: %v", err)
 	}
@@ -123,7 +134,7 @@ func TestCacheHitMissAndTTLExpiry(t *testing.T) {
 	}
 
 	// Hit: no new fetch (no Set), the stored value comes back.
-	v, err = resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	v, err = resolveRawSource(t, `cache($(echo one),ttl=1h)`, source, opts...)
 	if err != nil {
 		t.Fatalf("second resolve: %v", err)
 	}
@@ -134,7 +145,7 @@ func TestCacheHitMissAndTTLExpiry(t *testing.T) {
 	// TTL expiry: the entry is gone (lazy delete) and the value is
 	// re-fetched.
 	now = now.Add(2 * time.Hour)
-	v, err = resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	v, err = resolveRawSource(t, `cache($(echo one),ttl=1h)`, source, opts...)
 	if err != nil {
 		t.Fatalf("resolve after expiry: %v", err)
 	}
@@ -152,12 +163,13 @@ func TestCacheDefaultTTLIsForever(t *testing.T) {
 	inner := newTestDiskStore(t, dir, func() time.Time { return now })
 	store := &countingStore{inner: inner}
 	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	source := filepath.Join(t.TempDir(), ".env.schema")
 
-	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil {
+	if _, err := resolveRawSource(t, `cache($(echo one))`, source, opts...); err != nil {
 		t.Fatalf("first resolve: %v", err)
 	}
 	now = now.Add(50 * 365 * 24 * time.Hour)
-	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil {
+	if _, err := resolveRawSource(t, `cache($(echo one))`, source, opts...); err != nil {
 		t.Fatalf("resolve 50 years later: %v", err)
 	}
 	if store.sets != 1 {
@@ -176,21 +188,22 @@ func TestCacheAutoInvalidationOnExpressionChange(t *testing.T) {
 	inner := newTestDiskStore(t, dir, func() time.Time { return now })
 	store := &countingStore{inner: inner}
 	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	source := filepath.Join(t.TempDir(), ".env.schema")
 
 	// Expression A: fetch.
-	if v, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || v != "one" {
+	if v, err := resolveRawSource(t, `cache($(echo one))`, source, opts...); err != nil || v != "one" {
 		t.Fatalf("A: %q %v", v, err)
 	}
 	// Same expression: hit.
-	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || store.sets != 1 {
+	if _, err := resolveRawSource(t, `cache($(echo one))`, source, opts...); err != nil || store.sets != 1 {
 		t.Fatalf("A repeat: sets %d %v", store.sets, err)
 	}
 	// Changed expression (different command): new key, fresh fetch.
-	if v, err := resolveRaw(t, `cache($(echo two))`, opts...); err != nil || v != "two" || store.sets != 2 {
+	if v, err := resolveRawSource(t, `cache($(echo two))`, source, opts...); err != nil || v != "two" || store.sets != 2 {
 		t.Fatalf("changed expression: %q sets %d %v", v, store.sets, err)
 	}
 	// Changed ttl only: NOT an expression change — same key, hit.
-	if v, err := resolveRaw(t, `cache($(echo one),ttl=2h)`, opts...); err != nil || v != "one" || store.sets != 2 {
+	if v, err := resolveRawSource(t, `cache($(echo one),ttl=2h)`, source, opts...); err != nil || v != "one" || store.sets != 2 {
 		t.Fatalf("ttl-only change: %q sets %d %v", v, store.sets, err)
 	}
 }
@@ -284,6 +297,33 @@ func TestCacheArgValidation(t *testing.T) {
 	}
 }
 
+// TestCacheQuotedTTLParses is the regression test for E9S2 bug review
+// 1 (bug 5): the ttl= literal is unquoted like the key= literal, so
+// ttl="1h" parses exactly like ttl=1h (before the fix it failed with
+// the confusing `invalid TTL "\"1h\""` error while key="PINNED"
+// worked).
+func TestCacheQuotedTTLParses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	store := &countingStore{inner: newTestDiskStore(t, dir, func() time.Time { return now })}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	// Miss: the quoted TTL parses and the entry is stored.
+	if v, err := resolveRaw(t, `cache($(echo one),ttl="1h")`, opts...); err != nil || v != "one" {
+		t.Fatalf("quoted ttl: %q %v", v, err)
+	}
+	if store.sets != 1 {
+		t.Fatalf("sets = %d, want 1", store.sets)
+	}
+	// The TTL is real (not the forever default): after 2h the entry is
+	// gone and the value is re-fetched.
+	now = now.Add(2 * time.Hour)
+	if v, err := resolveRaw(t, `cache($(echo one),ttl="1h")`, opts...); err != nil || v != "one" || store.sets != 2 {
+		t.Fatalf("after expiry: %q sets %d %v", v, store.sets, err)
+	}
+}
+
 // TestCacheSkipCache is the acceptance test for --skip-cache: the
 // store is bypassed entirely (no reads, no writes) and the value is
 // resolved every time.
@@ -315,13 +355,16 @@ func TestCacheLockFailOpen(t *testing.T) {
 	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: lockRoot, LockTimeout: 100 * time.Millisecond})}
 
 	// Hold the stampede lock of the very key the resolution derives
-	// (same pid → the owner reads as alive to the waiter).
+	// (same pid → the owner reads as alive to the waiter). The item
+	// source must match the resolution's source: the auto key folds it
+	// in (bug review 1, bug 1).
 	raw := `cache($(echo one),ttl=1h)`
 	ex, err := envspec.ParseValueExpr(raw)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	ckey := cacheKeyFor(&load.Item{Key: "K"}, ex.Args[0], "", false)
+	source := filepath.Join(t.TempDir(), ".env.schema")
+	ckey := cacheKeyFor(&load.Item{Key: "K", Source: source}, ex.Args[0], "", false)
 	holder, err := lockdir.Acquire(t.Context(), lockdir.Options{Dir: lockRoot, Name: ckey, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("hold stampede lock: %v", err)
@@ -329,7 +372,7 @@ func TestCacheLockFailOpen(t *testing.T) {
 	defer func() { _ = holder.Release() }()
 
 	start := time.Now()
-	v, err := resolveRaw(t, raw, opts...)
+	v, err := resolveRawSource(t, raw, source, opts...)
 	if err != nil || v != "one" {
 		t.Fatalf("fail-open resolve: %q %v", v, err)
 	}
@@ -355,7 +398,8 @@ func TestCacheLockStaleReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	ckey := cacheKeyFor(&load.Item{Key: "K"}, ex.Args[0], "", false)
+	source := filepath.Join(t.TempDir(), ".env.schema")
+	ckey := cacheKeyFor(&load.Item{Key: "K", Source: source}, ex.Args[0], "", false)
 
 	// Seed a stale lock: acquire it, then rewrite its owner document
 	// to a foreign host with a heartbeat from two hours ago (the
@@ -376,7 +420,7 @@ func TestCacheLockStaleReclaim(t *testing.T) {
 		t.Fatalf("write stale owner: %v", err)
 	}
 
-	v, err := resolveRaw(t, raw, opts...)
+	v, err := resolveRawSource(t, raw, source, opts...)
 	if err != nil || v != "one" {
 		t.Fatalf("resolve over a stale lock: %q %v", v, err)
 	}
@@ -397,13 +441,17 @@ func TestCacheStampedeSerializesFetches(t *testing.T) {
 		return []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
 	}
 	const raw = `cache($(echo one),ttl=1h)`
+	// Both processes resolve the SAME project (one shared source file):
+	// the auto key folds the source in (bug review 1, bug 1), so a
+	// shared source derives the shared stampede lock the test needs.
+	source := filepath.Join(t.TempDir(), ".env.schema")
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for range 2 {
 		wg.Go(func() {
 			cfg := &load.Config{Items: map[string]*load.Item{
-				"K": {Key: "K", RawValue: raw, Source: filepath.Join(t.TempDir(), ".env.schema")},
+				"K": {Key: "K", RawValue: raw, Source: source},
 			}}
 			res, err := NewEngine(mkOpts()...).Resolve(cfg)
 			if err == nil && res["K"] != "one" {
@@ -545,6 +593,72 @@ func TestCacheKeyFor(t *testing.T) {
 	// Same expression → same key (stability).
 	if cacheKeyFor(item, exA, "", false) != autoA {
 		t.Error("same expression mapped to different keys")
+	}
+}
+
+// TestCacheAutoKeyIsProjectScoped is the regression test for E9S2 bug
+// review 1 (bug 1): the auto-invalidation key folds in the item's
+// SOURCE FILE, so two projects of the same user (shared
+// GOLOCK_CACHE_KEY store) that use the same item key and an identical
+// wrapped expression derive DIFFERENT store keys — a
+// context-dependent expression ($(git rev-parse HEAD), $(pwd),
+// $(date ...)) can no longer receive the first project's cached
+// value.
+func TestCacheAutoKeyIsProjectScoped(t *testing.T) {
+	t.Parallel()
+	ex, err := envspec.ParseValueExpr(`$(git rev-parse HEAD)`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	itemA := &load.Item{Key: "COMMIT", Source: filepath.Join("/proj/a", ".env.schema")}
+	itemB := &load.Item{Key: "COMMIT", Source: filepath.Join("/proj/b", ".env.schema")}
+	keyA := cacheKeyFor(itemA, ex, "", false)
+	keyB := cacheKeyFor(itemB, ex, "", false)
+	if keyA == keyB {
+		t.Errorf("auto keys of two projects collide: %q", keyA)
+	}
+	if cacheKeyFor(itemA, ex, "", false) != keyA {
+		t.Error("same item + source + expression is not stable")
+	}
+	other := &load.Item{Key: "OTHER", Source: itemA.Source}
+	if cacheKeyFor(other, ex, "", false) == keyA {
+		t.Error("a changed item key did not change the auto key")
+	}
+}
+
+// TestCacheNoCrossProjectValueCollision is the behavioral form of bug
+// 1: a context-dependent expression — $(cat <marker>) stands in for
+// $(git rev-parse HEAD) / $(pwd), whose value depends on the project —
+// in two projects that share the store, the item key and the
+// expression text. Before the fix both projects derived the same
+// store key and the second project silently received the first
+// project's cached value.
+func TestCacheNoCrossProjectValueCollision(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	marker := filepath.Join(dir, "marker")
+	writeMarker := func(v string) {
+		if err := os.WriteFile(marker, []byte(v), 0o600); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+	}
+	writeMarker("value-of-project-A")
+	vA, err := resolveRawSource(t, `cache($(cat `+marker+`))`, filepath.Join(dir, "projA", ".env.schema"), opts...)
+	if err != nil || vA != "value-of-project-A" {
+		t.Fatalf("project A: %q %v", vA, err)
+	}
+	// The second project: a different source file, the same item key
+	// and the same expression text — but its context yields a different
+	// value, which must NOT be served from project A's entry.
+	writeMarker("value-of-project-B")
+	vB, err := resolveRawSource(t, `cache($(cat `+marker+`))`, filepath.Join(dir, "projB", ".env.schema"), opts...)
+	if err != nil || vB != "value-of-project-B" {
+		t.Fatalf("project B: %q %v (want its own value, not project A's cached one)", vB, err)
+	}
+	if store.sets != 2 {
+		t.Errorf("sets = %d, want 2 (the projects must not share one cache entry)", store.sets)
 	}
 }
 
