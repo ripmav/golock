@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -46,6 +47,16 @@ func applyCacheFlags(f *CacheFlags, stderr io.Writer, getenv func(string) string
 		_, _ = fmt.Fprintf(stderr, "cache: cleared the cache file of the current cache key (%s)\n", cache.KeyEnvVar)
 		return nil
 	}
-	_, _ = fmt.Fprintln(stderr, "warning: --clear-cache: no cache key set ("+cache.KeyEnvVar+"); nothing cleared")
+	// ClearKey reports removed=false both when no key is set and when
+	// the key IS set but its cache file does not exist; tell the two
+	// cases apart so the diagnostic is not misleading. KeyIDFromEnv
+	// only fails with ErrNoKey or ErrInvalidKey here (a malformed key
+	// is a hard error above), and the messages never echo key
+	// material.
+	if _, kerr := cache.KeyIDFromEnv(getenv); errors.Is(kerr, cache.ErrNoKey) {
+		_, _ = fmt.Fprintln(stderr, "warning: --clear-cache: no cache key set ("+cache.KeyEnvVar+"); nothing cleared")
+	} else {
+		_, _ = fmt.Fprintln(stderr, "cache: nothing to clear (no cache file for the current cache key)")
+	}
 	return nil
 }

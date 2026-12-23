@@ -48,6 +48,22 @@ type cacheEntry struct {
 
 // diskStore persists encrypted entries as one JSON file per cache key
 // under the cache directory: <dir>/<keyID>.json, mode 0600.
+//
+// # Concurrency (known limitation, bug review 1 of E9S1)
+//
+// The disk store has no inter-process locking: Set is an unlocked
+// read-modify-write of the whole cache file, and Get's lazy delete
+// rewrites it the same way. Two concurrent golock processes sharing
+// GOLOCK_CACHE_KEY therefore race lost-update style — last writer
+// wins, and one process's freshly sealed entry can be silently
+// dropped (likewise a lazy delete can erase a concurrent Set). The
+// consequence is bounded: a lost entry becomes a cache miss and the
+// backend is re-fetched (at worst a redundant prompt) — never a wrong
+// value, never plaintext, because every read re-verifies the file
+// identity (key id), the envelope k and the GCM AAD. E9S2 introduces
+// per-value locking (stampede lock / flock) before the cache()
+// resolver performs concurrent Sets; until then this limitation is
+// accepted and documented (docs/tasks/E9S1.log.md).
 type diskStore struct {
 	dir   string
 	keyID string
@@ -71,7 +87,9 @@ func (s *diskStore) emptyFile() *cacheFile {
 // Get returns the cached JSON value of key. A missing file is a miss;
 // an expired, corrupt or foreign entry is a miss and is deleted lazily
 // (the removal is persisted; a failed removal is reported alongside
-// the miss — found=false stays authoritative).
+// the miss — found=false stays authoritative). The lazy-delete
+// rewrite is an unlocked read-modify-write: see the diskStore
+// concurrency note (cross-process lost-update, fixed by E9S2 locking).
 func (s *diskStore) Get(ctx context.Context, key string) (json.RawMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -99,7 +117,10 @@ func (s *diskStore) Get(ctx context.Context, key string) (json.RawMessage, bool,
 }
 
 // Set encrypts and stores value under key with the given TTL, merging
-// into the existing cache file.
+// into the existing cache file. The merge is an unlocked
+// read-modify-write: concurrent processes sharing GOLOCK_CACHE_KEY
+// can lose each other's entries (see the diskStore concurrency note —
+// bounded consequence, locking lands with E9S2).
 func (s *diskStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -234,6 +255,19 @@ func (s *diskStore) write(file *cacheFile) (err error) {
 	data = append(data, '\n')
 	if err := os.MkdirAll(s.dir, dirPerm); err != nil {
 		return fmt.Errorf("cache: create cache directory %s: %w", s.dir, err)
+	}
+	// MkdirAll applies dirPerm only to directories it creates; a
+	// pre-existing looser directory (manual setup, restored backup,
+	// another tool) would keep its mode forever and expose the cache
+	// listing (keyID file names) to other local users. Re-tighten it
+	// best-effort: ignore ENOENT (a racing removal) and EPERM/EACCES
+	// (a directory we do not own) so a directory we do not own never
+	// breaks the write; any other failure surfaces instead.
+	if fi, serr := os.Stat(s.dir); serr == nil && fi.Mode().Perm()&^dirPerm != 0 {
+		if cerr := os.Chmod(s.dir, dirPerm); cerr != nil &&
+			!errors.Is(cerr, os.ErrNotExist) && !errors.Is(cerr, os.ErrPermission) {
+			return fmt.Errorf("cache: tighten cache directory %s: %w", s.dir, cerr)
+		}
 	}
 	tmp, err := os.CreateTemp(s.dir, ".golock-cache-*.tmp")
 	if err != nil {

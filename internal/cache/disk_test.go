@@ -250,6 +250,49 @@ func TestDiskFileModesAndPath(t *testing.T) {
 	}
 }
 
+// TestDiskTightensLooseDirMode pins the pre-existing-directory fix
+// (bug review 2): MkdirAll applies dirPerm only to directories it
+// creates, so a cache directory that already exists with a looser
+// mode (manual setup, restored backup, another tool) must be
+// re-tightened to 0700 when the store writes.
+func TestDiskTightensLooseDirMode(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "cache") // not created yet
+	// Pre-create the directory looser than 0700. Chmod (not just
+	// MkdirAll's perm) enforces the mode regardless of umask.
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("precondition: dir mode = %v (stat: %v), want 755", fi.Mode().Perm(), err)
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s := newDiskStoreFor(t, testKeyA, dir, func() time.Time { return now })
+	if err := s.Set(t.Context(), "k", "v", time.Hour); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat cache dir: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		t.Errorf("cache dir mode = %o, want 700 (a pre-existing loose dir must be re-tightened)", perm)
+	}
+	// The cache file itself stays 0600.
+	ff, err := os.Stat(diskPath(t, testKeyA, dir))
+	if err != nil {
+		t.Fatalf("stat cache file: %v", err)
+	}
+	if perm := ff.Mode().Perm(); perm != 0o600 {
+		t.Errorf("cache file mode = %o, want 600", perm)
+	}
+}
+
 // TestDiskSwapProtection pins the envelope binding: swapping two
 // entries' ciphertexts (or forging the envelope k) fails
 // authentication and lazily deletes the corrupted entries — no value

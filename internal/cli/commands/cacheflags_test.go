@@ -63,6 +63,8 @@ func TestApplyCacheFlagsClearsCurrentKey(t *testing.T) {
 
 // TestApplyCacheFlagsNoKey warns and continues when no cache key is
 // set (nothing scoped to clear; the full clear is E9S3's `cache clear`).
+// Pins the exact warning: it must not morph into the "nothing to
+// clear" message of the key-set-but-no-file case.
 func TestApplyCacheFlagsNoKey(t *testing.T) {
 	t.Parallel()
 	var errBuf bytes.Buffer
@@ -70,8 +72,55 @@ func TestApplyCacheFlagsNoKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyCacheFlags without key: %v", err)
 	}
-	if !strings.Contains(errBuf.String(), "warning") || !strings.Contains(errBuf.String(), cache.KeyEnvVar) {
-		t.Errorf("stderr = %q, want a warning naming %s", errBuf.String(), cache.KeyEnvVar)
+	want := "warning: --clear-cache: no cache key set (" + cache.KeyEnvVar + "); nothing cleared\n"
+	if errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+}
+
+// TestApplyCacheFlagsKeySetNoFile pins the diagnostic split for the
+// two "nothing removed" cases (bug review 1): ClearKey reports
+// removed=false both when no key is set and when the key IS set but
+// its cache file does not exist yet. With the key set and no cache
+// file, --clear-cache must say there is nothing to clear (the file is
+// absent) — it must NOT claim the key is unset. The message must
+// never echo the key material.
+func TestApplyCacheFlagsKeySetNoFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	getenv := func(name string) string {
+		switch name {
+		case cache.KeyEnvVar:
+			return testCacheKey
+		case "XDG_CONFIG_HOME":
+			return dir
+		}
+		return ""
+	}
+
+	// Key set, cache file absent (nothing ever written).
+	var errBuf bytes.Buffer
+	if err := applyCacheFlags(&CacheFlags{ClearCache: true}, &errBuf, getenv); err != nil {
+		t.Fatalf("applyCacheFlags with key set but no cache file: %v", err)
+	}
+	want := "cache: nothing to clear (no cache file for the current cache key)\n"
+	if errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+	if strings.Contains(errBuf.String(), "no cache key set") {
+		t.Error("stderr wrongly claims the cache key is unset")
+	}
+	if strings.Contains(errBuf.String(), testCacheKey) {
+		t.Error("stderr echoes the cache key material")
+	}
+
+	// A second run reports the same message (the file is still absent).
+	errBuf.Reset()
+	if err := applyCacheFlags(&CacheFlags{ClearCache: true}, &errBuf, getenv); err != nil {
+		t.Fatalf("applyCacheFlags second run: %v", err)
+	}
+	if got := errBuf.String(); got != want {
+		t.Errorf("second run stderr = %q, want %q", got, want)
 	}
 }
 
