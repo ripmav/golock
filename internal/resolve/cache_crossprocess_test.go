@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
 )
 
@@ -40,6 +41,21 @@ const (
 
 // helperKey is a fixed 64-hex test cache key.
 var helperKey = strings.Repeat("cd", 32)
+
+// helperCommandExpr builds the cache() expression of the helper roles:
+// the test-binary path is single-quoted — the exec resolver's command
+// splitter honors single quotes (literal content, no escape processing)
+// and the envspec call grammar carries them through `$(...)` — so a
+// bin path containing spaces, backslashes or double quotes (Windows
+// paths and quoted filenames carry them) runs on every host. Before
+// the fix (E9S2 bug review 1, bug 6) the expression was unquoted and
+// the whole acceptance test skipped on hosts whose test-binary path
+// contained a space. A path containing a single quote itself has no
+// representation in the command grammar (pathological; the go test
+// cache path never produces one).
+func helperCommandExpr(bin string) string {
+	return fmt.Sprintf("cache($('%s' %s),ttl=1h)", bin, helperFetchRun)
+}
 
 // TestMain dispatches the helper roles before running the tests; the
 // env unset (normal runs) falls through to the regular suite.
@@ -109,14 +125,13 @@ func helperMain(role string) int {
 func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 	t.Parallel()
 	bin := os.Args[0]
-	if strings.Contains(bin, " ") {
-		t.Skip("test binary path contains a space (exec resolver splits on whitespace)")
-	}
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "fetches")
 	// The wrapped "resolver to cache" re-executes this test binary in
-	// fetch mode: a slow, observable backend stand-in.
-	expr := fmt.Sprintf("cache($(%s %s),ttl=1h)", bin, helperFetchRun)
+	// fetch mode: a slow, observable backend stand-in. The bin path is
+	// quoted (helperCommandExpr), so spaced paths work too (E9S2 bug
+	// review 1, bug 6 — no skip).
+	expr := helperCommandExpr(bin)
 
 	baseEnv := append(os.Environ(),
 		helperEnv+"=resolve",
@@ -212,4 +227,86 @@ func parseResultElapsed(t *testing.T, out string) time.Duration {
 	}
 	t.Fatalf("no RESULT line in %q", out)
 	return 0
+}
+
+// TestHelperCommandExprQuotesSpacedBin is the unit regression test for
+// E9S2 bug review 1 (bug 6): the helper expression must survive the
+// real envspec parse AND the exec resolver's quote-aware command split
+// for a bin path containing spaces — the condition under which the
+// cross-process acceptance test used to skip entirely.
+func TestHelperCommandExprQuotesSpacedBin(t *testing.T) {
+	t.Parallel()
+	for _, bin := range []string{
+		"/tmp/go test cache/bined.exe", // spaces: the original skip condition.
+		`/tmp/a\b"c/go.test`,           // backslash + double quote: literal in single quotes.
+	} {
+		ex, err := envspec.ParseValueExpr(helperCommandExpr(bin))
+		if err != nil {
+			t.Fatalf("parse expr for %q: %v", bin, err)
+		}
+		if ex.Kind != envspec.ExprCall || ex.Name != CacheResolverName || len(ex.Args) != 2 {
+			t.Fatalf("expr for %q = %+v, want a cache() call with two arguments", bin, ex)
+		}
+		wrapped := ex.Args[0]
+		if wrapped.Kind != envspec.ExprExec {
+			t.Fatalf("first argument for %q = %+v, want the exec expression", bin, wrapped)
+		}
+		fields, err := splitCommand(wrapped.Text)
+		if err != nil {
+			t.Fatalf("splitCommand(%q) for %q: %v", wrapped.Text, bin, err)
+		}
+		if len(fields) != 2 || fields[0] != bin || fields[1] != helperFetchRun {
+			t.Errorf("splitCommand(%q) = %q, want [%q %s]", wrapped.Text, fields, bin, helperFetchRun)
+		}
+	}
+}
+
+// TestCacheCrossProcessSpacedBinPath runs the helper-resolution path
+// with the test binary copied to a path containing a space (E9S2 bug
+// review 1, bug 6): the quoted helper expression lets the exec
+// resolver run the spaced binary on every host. Before the fix the
+// unquoted expression made the exec resolver split the path on
+// whitespace and the acceptance test skipped such hosts.
+func TestCacheCrossProcessSpacedBinPath(t *testing.T) {
+	t.Parallel()
+	src, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatalf("abs bin path: %v", err)
+	}
+	spacedBin := filepath.Join(t.TempDir(), "bin with space", "golock-test.bin")
+	if err := os.MkdirAll(filepath.Dir(spacedBin), 0o700); err != nil {
+		t.Fatalf("mkdir spaced dir: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read test binary: %v", err)
+	}
+	if err := os.WriteFile(spacedBin, data, 0o700); err != nil {
+		t.Fatalf("write spaced binary: %v", err)
+	}
+
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "fetches")
+	cmd := exec.Command(spacedBin, helperResolveRun) //nolint:gosec // self re-exec in a test.
+	cmd.Env = append(os.Environ(),
+		helperEnv+"=resolve",
+		"GOLOCK_E9S2_DIR="+dir,
+		"GOLOCK_E9S2_FETCHES="+counter,
+		"GOLOCK_E9S2_EXPR="+helperCommandExpr(spacedBin),
+		"GOLOCK_CACHE_KEY="+helperKey,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("spaced-bin resolve: %v (output: %s)", err, out)
+	}
+	if !strings.Contains(string(out), "RESULT "+helperValue) {
+		t.Errorf("output = %q, want the fetched value", out)
+	}
+	data, err = os.ReadFile(counter)
+	if err != nil {
+		t.Fatalf("read fetch counter: %v", err)
+	}
+	if n := strings.Count(string(data), "fetch"); n != 1 {
+		t.Errorf("fetch count = %d, want exactly 1", n)
+	}
 }
