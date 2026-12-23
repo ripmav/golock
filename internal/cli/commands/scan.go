@@ -116,7 +116,7 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 		return errors.New("scan: PATH arguments replace the file selection; --staged/--include-ignored cannot be combined with them")
 	}
 
-	set, err := loadScanSecrets(stderr, env)
+	set, err := loadScanSecrets(stderr, env, &sa.CacheFlags)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func scanExtraStats(binary int) string {
 
 // loadScanSecrets runs the load → resolve → sensitivity pipeline (the
 // E4S1 model) over the current directory and builds the search set.
-func loadScanSecrets(stderr io.Writer, env scanEnv) (scanSet, error) {
+func loadScanSecrets(stderr io.Writer, env scanEnv, f *CacheFlags) (scanSet, error) {
 	cfg, err := load.Load(".", load.LoadOptions{})
 	if err != nil {
 		return scanSet{}, fmt.Errorf("scan: %w", err)
@@ -178,7 +178,7 @@ func loadScanSecrets(stderr io.Writer, env scanEnv) (scanSet, error) {
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	res, err := resolve.NewEngine(newReadOnlyLockOption(stderr), resolve.WithEnvLookup(env.lookupEnv)).Resolve(cfg)
+	res, err := resolve.NewEngine(newReadOnlyLockOption(stderr), newCacheOption(f), resolve.WithEnvLookup(env.lookupEnv)).Resolve(cfg)
 	if err != nil {
 		// §6.2: resolve errors can quote raw values — scrub them.
 		return scanSet{}, scrubbedError(cfg, nil, err)

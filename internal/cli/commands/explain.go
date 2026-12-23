@@ -59,7 +59,7 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	res, err := resolve.NewEngine().Resolve(cfg)
+	res, err := resolve.NewEngine(newCacheOption(&ea.CacheFlags)).Resolve(cfg)
 	if err != nil {
 		// WP E4S2: resolve errors can quote raw values (§6.2 error
 		// scrubbing); secrets are removed with the *** placeholder.

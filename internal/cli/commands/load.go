@@ -130,7 +130,7 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		res, err = resolve.NewEngine(newLockOption(stderr), newCacheOption(&la.CacheFlags)).Resolve(cfg)
 		if err != nil {
 			// §6.2: resolve errors can quote raw values — scrub secrets
 			// with the *** placeholder.
