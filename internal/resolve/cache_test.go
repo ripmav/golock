@@ -1,0 +1,612 @@
+package resolve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ripmav/golock/internal/cache"
+	"github.com/ripmav/golock/internal/envspec"
+	"github.com/ripmav/golock/internal/load"
+	"github.com/ripmav/golock/internal/lockdir"
+)
+
+// testCacheKey is a fixed 256-bit hex test cache key (64 hex
+// characters) for the disk-store tests.
+var testCacheKey = strings.Repeat("ab", 32)
+
+// newTestDiskStore opens a disk-mode cache store with an explicit
+// cache key, directory and injectable clock.
+func newTestDiskStore(t *testing.T, dir string, now func() time.Time) cache.Store {
+	t.Helper()
+	s, err := cache.Open(cache.Options{
+		Mode:   cache.ModeDisk,
+		Dir:    dir,
+		Getenv: func(name string) string { return map[string]string{cache.KeyEnvVar: testCacheKey}[name] },
+		Now:    now,
+	})
+	if err != nil {
+		t.Fatalf("open test cache store: %v", err)
+	}
+	return s
+}
+
+// countingStore wraps a store and counts the interactions; the error
+// fields inject failures.
+type countingStore struct {
+	inner  cache.Store
+	gets   int
+	sets   int
+	getErr error
+	setErr error
+}
+
+func (s *countingStore) Get(ctx context.Context, key string) (json.RawMessage, bool, error) {
+	s.gets++
+	if s.getErr != nil {
+		return nil, false, s.getErr
+	}
+	return s.inner.Get(ctx, key)
+}
+
+func (s *countingStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.sets++
+	if s.setErr != nil {
+		return s.setErr
+	}
+	return s.inner.Set(ctx, key, value, ttl)
+}
+
+func (s *countingStore) Delete(ctx context.Context, key string) error {
+	return s.inner.Delete(ctx, key)
+}
+
+func (s *countingStore) Clear(ctx context.Context) error {
+	return s.inner.Clear(ctx)
+}
+
+func (s *countingStore) Mode() cache.Mode { return s.inner.Mode() }
+
+// resolveRaw resolves a single-item config with the given options and
+// returns the value of item "K".
+func resolveRaw(t *testing.T, raw string, opts ...Option) (string, error) {
+	t.Helper()
+	cfg := &load.Config{Items: map[string]*load.Item{
+		"K": {Key: "K", RawValue: raw, Source: filepath.Join(t.TempDir(), ".env.schema")},
+	}}
+	eng := NewEngine(opts...)
+	res, err := eng.Resolve(cfg)
+	if err != nil {
+		return "", err
+	}
+	return res["K"], nil
+}
+
+// TestCacheResolverNotConfigured: without WithCache the registry is
+// unchanged — cache() is an unknown resolver, not a silent passthrough.
+func TestCacheResolverNotConfigured(t *testing.T) {
+	t.Parallel()
+	_, err := resolveRaw(t, `cache($(echo one))`)
+	if err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("err = %v, want the resolver-not-registered error", err)
+	}
+}
+
+// TestCacheHitMissAndTTLExpiry is the core acceptance flow: miss
+// fetches + stores, hit returns the stored value without a fetch, TTL
+// expiry re-fetches.
+func TestCacheHitMissAndTTLExpiry(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	inner := newTestDiskStore(t, dir, func() time.Time { return now })
+	store := &countingStore{inner: inner}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	// Miss: fetch + store.
+	v, err := resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	if err != nil {
+		t.Fatalf("first resolve: %v", err)
+	}
+	if v != "one" {
+		t.Fatalf("value = %q, want %q", v, "one")
+	}
+	if store.sets != 1 {
+		t.Errorf("sets after miss = %d, want 1", store.sets)
+	}
+
+	// Hit: no new fetch (no Set), the stored value comes back.
+	v, err = resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	if err != nil {
+		t.Fatalf("second resolve: %v", err)
+	}
+	if v != "one" || store.sets != 1 {
+		t.Errorf("hit: value %q, sets %d; want %q, 1", v, store.sets, "one")
+	}
+
+	// TTL expiry: the entry is gone (lazy delete) and the value is
+	// re-fetched.
+	now = now.Add(2 * time.Hour)
+	v, err = resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...)
+	if err != nil {
+		t.Fatalf("resolve after expiry: %v", err)
+	}
+	if v != "one" || store.sets != 2 {
+		t.Errorf("after expiry: value %q, sets %d; want %q, 2", v, store.sets, "one")
+	}
+}
+
+// TestCacheDefaultTTLIsForever: without ttl= the entry lives ~100
+// years (cache.ForeverTTL); 50 years later it is still a hit.
+func TestCacheDefaultTTLIsForever(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	inner := newTestDiskStore(t, dir, func() time.Time { return now })
+	store := &countingStore{inner: inner}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil {
+		t.Fatalf("first resolve: %v", err)
+	}
+	now = now.Add(50 * 365 * 24 * time.Hour)
+	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil {
+		t.Fatalf("resolve 50 years later: %v", err)
+	}
+	if store.sets != 1 {
+		t.Errorf("sets = %d, want 1 (default TTL is forever)", store.sets)
+	}
+}
+
+// TestCacheAutoInvalidationOnExpressionChange: editing the wrapped
+// expression changes the derived cache key, so the new expression
+// fetches (the old entry is bypassed); unchanged expressions keep
+// hitting; the ttl=/key= options themselves do NOT change the key.
+func TestCacheAutoInvalidationOnExpressionChange(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	inner := newTestDiskStore(t, dir, func() time.Time { return now })
+	store := &countingStore{inner: inner}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	// Expression A: fetch.
+	if v, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || v != "one" {
+		t.Fatalf("A: %q %v", v, err)
+	}
+	// Same expression: hit.
+	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || store.sets != 1 {
+		t.Fatalf("A repeat: sets %d %v", store.sets, err)
+	}
+	// Changed expression (different command): new key, fresh fetch.
+	if v, err := resolveRaw(t, `cache($(echo two))`, opts...); err != nil || v != "two" || store.sets != 2 {
+		t.Fatalf("changed expression: %q sets %d %v", v, store.sets, err)
+	}
+	// Changed ttl only: NOT an expression change — same key, hit.
+	if v, err := resolveRaw(t, `cache($(echo one),ttl=2h)`, opts...); err != nil || v != "one" || store.sets != 2 {
+		t.Fatalf("ttl-only change: %q sets %d %v", v, store.sets, err)
+	}
+}
+
+// TestCacheExplicitKeyBypassesAutoInvalidation is the acceptance test
+// for key=: the entry is pinned to the explicit key, so a changed
+// expression keeps serving the cached value (no auto-invalidation).
+func TestCacheExplicitKeyBypassesAutoInvalidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	inner := newTestDiskStore(t, dir, func() time.Time { return now })
+	store := &countingStore{inner: inner}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	// First expression fills the pinned key.
+	if v, err := resolveRaw(t, `cache($(echo one),key=PINNED)`, opts...); err != nil || v != "one" {
+		t.Fatalf("fill: %q %v", v, err)
+	}
+	// A DIFFERENT expression under the same explicit key: the pinned
+	// entry wins — auto-invalidation is bypassed by design.
+	if v, err := resolveRaw(t, `cache($(echo two),key=PINNED)`, opts...); err != nil || v != "one" || store.sets != 1 {
+		t.Fatalf("pinned key after expression change: %q sets %d %v", v, store.sets, err)
+	}
+	// The auto key of the changed expression is untouched (miss → its
+	// own fetch).
+	if v, err := resolveRaw(t, `cache($(echo two))`, opts...); err != nil || v != "two" || store.sets != 2 {
+		t.Fatalf("auto key of changed expression: %q sets %d %v", v, store.sets, err)
+	}
+}
+
+// TestCacheOTPError is the acceptance test for the generateOtp guard:
+// cache(generateOtp(...)) fails — at the root, nested inside another
+// expression, and case-insensitively — before the store is touched
+// (the guard fires even while generateOtp itself is not registered).
+func TestCacheOTPError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	for _, tc := range []struct{ name, raw string }{
+		{"root", `cache(generateOtp("BASE32SECRET"))`},
+		{"nested in concat", `cache(concat(prefix-,generateOtp(SECRET)))`},
+		{"case-insensitive", `cache(generateotp(SECRET))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resolveRaw(t, tc.raw, opts...)
+			if !errors.Is(err, ErrCacheOTP) {
+				t.Fatalf("err = %v, want ErrCacheOTP", err)
+			}
+		})
+	}
+	if store.gets != 0 || store.sets != 0 {
+		t.Errorf("store touched by rejected expressions: gets %d sets %d", store.gets, store.sets)
+	}
+}
+
+// TestCacheArgValidation covers the argument grammar of cache().
+func TestCacheArgValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{"no argument", `cache()`, "requires the expression"},
+		{"two positional expressions", `cache($(echo a),$(echo b))`, "at most one"},
+		{"unknown option", `cache($(echo a),foo=1)`, `unknown option "foo"`},
+		{"duplicate ttl", `cache($(echo a),ttl=1h,ttl=2h)`, "duplicate ttl="},
+		{"duplicate key", `cache($(echo a),key=x,key=y)`, "duplicate key="},
+		{"zero ttl", `cache($(echo a),ttl=0)`, cache.ErrZeroTTL.Error()},
+		{"malformed ttl", `cache($(echo a),ttl=soon)`, "invalid TTL"},
+		{"non-literal ttl", `cache($(echo a),ttl=$SOMEVAR)`, "literal duration"},
+		{"empty key", `cache($(echo a),key=)`, "must not be empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resolveRaw(t, tc.raw, opts...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+	// Named options may precede the positional expression.
+	if v, err := resolveRaw(t, `cache(ttl=1h,$(echo a))`, opts...); err != nil || v != "a" {
+		t.Fatalf("named-first: %q %v", v, err)
+	}
+}
+
+// TestCacheSkipCache is the acceptance test for --skip-cache: the
+// store is bypassed entirely (no reads, no writes) and the value is
+// resolved every time.
+func TestCacheSkipCache(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inner := newTestDiskStore(t, dir, time.Now)
+	store := &countingStore{inner: inner}
+	opts := []Option{WithCache(CacheOptions{Store: store, SkipCache: true, LockDir: filepath.Join(dir, "locks")})}
+
+	for range 2 {
+		if v, err := resolveRaw(t, `cache($(echo one),ttl=1h)`, opts...); err != nil || v != "one" {
+			t.Fatalf("resolve: %q %v", v, err)
+		}
+	}
+	if store.gets != 0 || store.sets != 0 {
+		t.Errorf("skip-cache touched the store: gets %d sets %d", store.gets, store.sets)
+	}
+}
+
+// TestCacheLockFailOpen: when the stampede lock cannot be taken within
+// the timeout, the resolution fails open — it proceeds (and fetches)
+// instead of hanging.
+func TestCacheLockFailOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lockRoot := filepath.Join(dir, "locks")
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: lockRoot, LockTimeout: 100 * time.Millisecond})}
+
+	// Hold the stampede lock of the very key the resolution derives
+	// (same pid → the owner reads as alive to the waiter).
+	raw := `cache($(echo one),ttl=1h)`
+	ex, err := envspec.ParseValueExpr(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ckey := cacheKeyFor(&load.Item{Key: "K"}, ex.Args[0], "", false)
+	holder, err := lockdir.Acquire(t.Context(), lockdir.Options{Dir: lockRoot, Name: ckey, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("hold stampede lock: %v", err)
+	}
+	defer func() { _ = holder.Release() }()
+
+	start := time.Now()
+	v, err := resolveRaw(t, raw, opts...)
+	if err != nil || v != "one" {
+		t.Fatalf("fail-open resolve: %q %v", v, err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("fail-open resolve took %v — it did not fail open", elapsed)
+	}
+	if store.sets != 1 {
+		t.Errorf("sets = %d, want 1 (the fetch happened without the lock)", store.sets)
+	}
+}
+
+// TestCacheLockStaleReclaim: a stale stampede lock (foreign host,
+// heartbeat long gone) is reclaimed and the resolution proceeds.
+func TestCacheLockStaleReclaim(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lockRoot := filepath.Join(dir, "locks")
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: lockRoot, LockTimeout: 5 * time.Second})}
+
+	raw := `cache($(echo one),ttl=1h)`
+	ex, err := envspec.ParseValueExpr(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ckey := cacheKeyFor(&load.Item{Key: "K"}, ex.Args[0], "", false)
+
+	// Seed a stale lock: acquire it, then rewrite its owner document
+	// to a foreign host with a heartbeat from two hours ago (the
+	// holder is "dead"; deliberately not released).
+	holder, err := lockdir.Acquire(t.Context(), lockdir.Options{Dir: lockRoot, Name: ckey, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("seed stampede lock: %v", err)
+	}
+	_ = holder
+	entries, err := os.ReadDir(lockRoot)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("lock root entries: %d %v", len(entries), err)
+	}
+	lockPath := filepath.Join(lockRoot, entries[0].Name())
+	old := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	ownerDoc := fmt.Sprintf(`{"version":1,"pid":424242,"host":"foreign-host","token":"stale","created_at":%q,"heartbeat":%q}`, old, old)
+	if err := os.WriteFile(filepath.Join(lockPath, "owner.json"), []byte(ownerDoc), 0o600); err != nil {
+		t.Fatalf("write stale owner: %v", err)
+	}
+
+	v, err := resolveRaw(t, raw, opts...)
+	if err != nil || v != "one" {
+		t.Fatalf("resolve over a stale lock: %q %v", v, err)
+	}
+	if store.sets != 1 {
+		t.Errorf("sets = %d, want 1", store.sets)
+	}
+}
+
+// TestCacheStampedeSerializesFetches: two engines sharing the disk
+// store and the lock root resolve the same cache() value
+// concurrently; the stampede lock + double-check make exactly ONE
+// fetch happen (the loser waits and finds the winner's entry).
+func TestCacheStampedeSerializesFetches(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now)}
+	mkOpts := func() []Option {
+		return []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	}
+	const raw = `cache($(echo one),ttl=1h)`
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Go(func() {
+			cfg := &load.Config{Items: map[string]*load.Item{
+				"K": {Key: "K", RawValue: raw, Source: filepath.Join(t.TempDir(), ".env.schema")},
+			}}
+			res, err := NewEngine(mkOpts()...).Resolve(cfg)
+			if err == nil && res["K"] != "one" {
+				err = fmt.Errorf("value = %q, want %q", res["K"], "one")
+			}
+			if err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent resolve: %v", err)
+	}
+	if store.sets != 1 {
+		t.Errorf("sets = %d, want exactly 1 (the second process must wait, not re-fetch)", store.sets)
+	}
+}
+
+// TestCacheMemoryStoreTakesNoStampedeLock: memory/disabled stores are
+// in-process; the engine resolves sequentially, so no lock directory
+// is created for them.
+func TestCacheMemoryStoreTakesNoStampedeLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	mem, err := cache.Open(cache.Options{Mode: cache.ModeMemory})
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	lockRoot := filepath.Join(dir, "locks")
+	opts := []Option{WithCache(CacheOptions{Store: mem, LockDir: lockRoot})}
+	if v, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || v != "one" {
+		t.Fatalf("resolve: %q %v", v, err)
+	}
+	if _, err := os.Stat(lockRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("memory-mode store created the lock root: %v", err)
+	}
+}
+
+// TestCacheLazyStoreOpen: the store opens on the first cache()
+// resolution — a malformed cache key fails only cache() resolutions,
+// and configs without cache() are unaffected.
+func TestCacheLazyStoreOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := map[string]string{cache.KeyEnvVar: testCacheKey}
+	getenv := func(name string) string { return env[name] }
+	opts := []Option{WithCache(CacheOptions{Dir: dir, Getenv: getenv, LockDir: filepath.Join(dir, "locks")})}
+
+	// A config without cache() never opens the store: even a broken
+	// key does not disturb it.
+	env[cache.KeyEnvVar] = "not-a-key"
+	if v, err := resolveRaw(t, `plain value`, opts...); err != nil || v != "plain value" {
+		t.Fatalf("non-cache resolve with broken key: %q %v", v, err)
+	}
+	if _, err := resolveRaw(t, `cache($(echo one))`, opts...); err == nil {
+		t.Fatal("cache() with a malformed cache key succeeded, want a loud failure")
+	}
+
+	// A valid key opens the disk store lazily: the entry lands in dir.
+	env[cache.KeyEnvVar] = testCacheKey
+	if v, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || v != "one" {
+		t.Fatalf("lazy-open resolve: %q %v", v, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read cache dir: %v", err)
+	}
+	var cacheFiles int
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			cacheFiles++
+		}
+	}
+	if cacheFiles != 1 {
+		t.Errorf("cache files in %s = %d, want 1", dir, cacheFiles)
+	}
+}
+
+// TestCacheStoreWriteErrorPropagates: a failed store write fails the
+// resolution loudly (a requested cache must not silently miss).
+func TestCacheStoreWriteErrorPropagates(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now), setErr: errors.New("disk full")}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	_, err := resolveRaw(t, `cache($(echo one))`, opts...)
+	if err == nil || !strings.Contains(err.Error(), "store value") {
+		t.Fatalf("err = %v, want the store-write error", err)
+	}
+}
+
+// TestCacheStoreReadErrorIsMiss: a failing store read degrades to a
+// miss (fail open) — the value still resolves via the fetch.
+func TestCacheStoreReadErrorIsMiss(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := &countingStore{inner: newTestDiskStore(t, dir, time.Now), getErr: errors.New("unreadable")}
+	opts := []Option{WithCache(CacheOptions{Store: store, LockDir: filepath.Join(dir, "locks")})}
+	if v, err := resolveRaw(t, `cache($(echo one))`, opts...); err != nil || v != "one" {
+		t.Fatalf("read-error resolve: %q %v", v, err)
+	}
+}
+
+// TestCacheKeyFor checks the key derivation: explicit vs auto
+// namespaces, expression fingerprinting, item namespacing.
+func TestCacheKeyFor(t *testing.T) {
+	t.Parallel()
+	item := &load.Item{Key: "DB_URL"}
+	exA, err := envspec.ParseValueExpr(`$(echo one)`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	exB, err := envspec.ParseValueExpr(`$(echo two)`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	explicit := cacheKeyFor(item, exA, "PINNED", true)
+	if explicit != keyPrefix+"PINNED" {
+		t.Errorf("explicit key = %q, want %q", explicit, keyPrefix+"PINNED")
+	}
+	autoA := cacheKeyFor(item, exA, "", false)
+	autoB := cacheKeyFor(item, exB, "", false)
+	autoOtherItem := cacheKeyFor(&load.Item{Key: "OTHER"}, exA, "", false)
+	if !strings.HasPrefix(autoA, autoKeyPrefix+"DB_URL:") {
+		t.Errorf("auto key = %q, want the item-prefixed auto namespace", autoA)
+	}
+	if autoA == autoB {
+		t.Error("changed expression did not change the auto key")
+	}
+	if autoA == autoOtherItem {
+		t.Error("changed item did not change the auto key")
+	}
+	if autoA == explicit || explicit == autoB {
+		t.Error("explicit and auto keys collide")
+	}
+	// Same expression → same key (stability).
+	if cacheKeyFor(item, exA, "", false) != autoA {
+		t.Error("same expression mapped to different keys")
+	}
+}
+
+// TestCanonExprNoCollisions checks that structurally different
+// expressions get different canonical forms (the fingerprint input).
+func TestCanonExprNoCollisions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ a, b string }{
+		{`f(a,b)`, `f(a\,b)`},
+		{`f("a")`, `f(a)`},
+		{`${X:-y}`, `${X:-z}`},
+		{`{k=v}`, `{k=w}`},
+		{`[a,b]`, `[a,c]`},
+		{`$(echo a)`, `$(echo b)`},
+		{`$X`, `$(echo a)`},
+		{`concat(a,b)`, `a,b`},
+	} {
+		exA, err := envspec.ParseValueExpr(tc.a)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.a, err)
+		}
+		exB, err := envspec.ParseValueExpr(tc.b)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.b, err)
+		}
+		if canonExpr(exA) == canonExpr(exB) {
+			t.Errorf("canonical forms collide: %q vs %q", tc.a, tc.b)
+		}
+	}
+}
+
+// TestContainsOtpCall covers the AST-level generateOtp detection.
+func TestContainsOtpCall(t *testing.T) {
+	t.Parallel()
+	yes := []string{
+		`generateOtp(S)`,
+		`generateOTP(S)`,
+		`concat(a,generateOtp(S))`,
+		`{k=generateOtp(S)}`,
+		`[generateOtp(S)]`,
+		`golock(generateOtp(S))`,
+	}
+	// A fallback default is Expand-parsed (literal text, never a
+	// call), so generateOtp(...) inside ${X:-...} is just text — the
+	// guard fires on real call expressions only.
+	for _, raw := range yes {
+		ex, err := envspec.ParseValueExpr(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if !containsOtpCall(ex) {
+			t.Errorf("containsOtpCall(%q) = false, want true", raw)
+		}
+	}
+	no := []string{`literal`, `$(echo generateOtp)`, `$GENERATEOTP`, `concat(a,b)`, `f(g(S))`}
+	for _, raw := range no {
+		ex, err := envspec.ParseValueExpr(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if containsOtpCall(ex) {
+			t.Errorf("containsOtpCall(%q) = true, want false", raw)
+		}
+	}
+}
