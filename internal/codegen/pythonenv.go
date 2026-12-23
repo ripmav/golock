@@ -20,10 +20,13 @@ const PythonEnvEmitterName = "generatePythonEnv"
 // contract, mirrored here; E8S2 D-4). Schema keys are grammar-safe
 // ([A-Za-z_][A-Za-z0-9_]*), so lowercasing yields valid Python member
 // names; Python keywords get a trailing underscore (the Python
-// convention for keyword collisions). The generated code requires
-// Python 3.9+ (builtin generic annotations). No emitter-specific
-// options (the analysis lists only the common args); unknown
-// arguments are rejected (requireNoOptions).
+// convention for keyword collisions). The `os` import is emitted only
+// when the schema has at least one key — the properties are its only
+// users (the E8S2 Go-template precedent: import "os" only when the
+// struct has fields; E8S3 bug round 1, bug 3). The generated code
+// requires Python 3.9+ (builtin generic annotations). No
+// emitter-specific options (the analysis lists only the common args);
+// unknown arguments are rejected (requireNoOptions).
 type PythonEnvEmitter struct{}
 
 // NewPythonEnvEmitter returns the built-in @generatePythonEnv emitter.
@@ -89,9 +92,15 @@ func (*PythonEnvEmitter) Generate(req Request) ([]byte, error) {
 		"only). The Env accessors read the process environment; a missing variable\n" +
 		"yields the empty string. Requires Python 3.9+.\n" +
 		"\"\"\"\n" +
-		"\n" +
-		"import os\n" +
-		"from typing import Final\n" +
+		"\n")
+	if len(req.Keys) > 0 {
+		// os is only referenced by the per-key properties — a
+		// key-less class would carry the import unused (the E8S2
+		// Go-template precedent: import "os" only when the struct
+		// has fields).
+		sb.WriteString("import os\n")
+	}
+	sb.WriteString("from typing import Final\n" +
 		"\n" +
 		"\n" +
 		"class Env:\n" +

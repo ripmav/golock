@@ -23,9 +23,15 @@ const JavaEnvEmitterName = "generateJavaEnv"
 // camelCase name differs from the key carries
 // @JsonProperty("KEY"). Schema keys are grammar-safe
 // ([A-Za-z_][A-Za-z0-9_]*); Java keywords get a trailing underscore
-// (the Java convention for keyword collisions in generated code). No
-// emitter-specific options (the analysis lists only the common args);
-// unknown arguments are rejected (requireNoOptions).
+// (the Java convention for keyword collisions in generated code), and
+// so do the names a record component cannot take without breaking the
+// compilation — the emitter's static load() and Object's no-arg method
+// names (javaReservedComponents, E8S3 bug round 1, bug 2) — so the
+// generated record compiles for every grammar-valid key. The Jackson
+// import is emitted only when the record has components (the E8S2
+// Go-template precedent: import "os" only when the struct has
+// fields). No emitter-specific options (the analysis lists only the
+// common args); unknown arguments are rejected (requireNoOptions).
 type JavaEnvEmitter struct{}
 
 // NewJavaEnvEmitter returns the built-in @generateJavaEnv emitter.
@@ -35,14 +41,15 @@ func NewJavaEnvEmitter() *JavaEnvEmitter { return &JavaEnvEmitter{} }
 func (*JavaEnvEmitter) Name() string { return JavaEnvEmitterName }
 
 // javaMember renders a schema key as a Java component name: camelCase
-// (API_KEY → apiKey, DATABASE_URL → databaseUrl); Java keywords get a
+// (API_KEY → apiKey, DATABASE_URL → databaseUrl); Java keywords and
+// the reserved record component names (javaReservedComponents) get a
 // trailing underscore; the bare "_" key cannot be rendered.
 func javaMember(key string) (string, bool) {
 	name, ok := camelCase(key)
 	if !ok {
 		return "", false
 	}
-	if javaKeywords[name] {
+	if javaKeywords[name] || javaReservedComponents[name] {
 		name += "_"
 	}
 	return name, true
@@ -68,6 +75,26 @@ var javaKeywords = map[string]bool{
 	"null": true,
 }
 
+// javaReservedComponents are the names a record component cannot take
+// without breaking the compilation of the generated record (E8S3 bug
+// round 1, bug 2); a key rendering to one of them gets a trailing
+// underscore (the javaKeywords mechanism):
+//
+//   - load: the emitter's static load() factory — the record accessor
+//     load() of a component named load clashes with it ("invalid
+//     accessor method in record Env", verified with javac 21).
+//   - hashCode, toString, wait, getClass, clone, finalize, notify,
+//     notifyAll: the no-arg method names of java.lang.Object — javac
+//     rejects them as record component names outright ("illegal record
+//     component name", verified with javac 21). equals is NOT
+//     reserved: Object.equals takes a parameter, so the no-arg accessor
+//     of an equals component does not clash (javac accepts it).
+var javaReservedComponents = map[string]bool{
+	"clone": true, "finalize": true, "getClass": true, "hashCode": true,
+	"load": true, "notify": true, "notifyAll": true, "toString": true,
+	"wait": true,
+}
+
 // Generate implements Emitter: it renders the generated Java record.
 // The output is deterministic and always ends in a newline, so the
 // same Request always produces byte-identical output.
@@ -87,9 +114,15 @@ func (*JavaEnvEmitter) Generate(req Request) ([]byte, error) {
 	}
 	var sb strings.Builder
 	sb.WriteString("// " + doNotEdit + "\n" +
-		"\n" +
-		"import com.fasterxml.jackson.annotation.JsonProperty;\n" +
-		"import java.util.Set;\n" +
+		"\n")
+	if len(req.Keys) > 0 {
+		// The Jackson import is only referenced by the @JsonProperty
+		// annotations of the components — a key-less record would
+		// carry it unused (the E8S2 Go-template precedent: import
+		// "os" only when the struct has fields).
+		sb.WriteString("import com.fasterxml.jackson.annotation.JsonProperty;\n")
+	}
+	sb.WriteString("import java.util.Set;\n" +
 		"\n" +
 		"/**\n" +
 		" * Env holds the environment variables defined in the golock schema.\n" +

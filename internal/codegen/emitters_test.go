@@ -126,6 +126,17 @@ func TestJavaEnvGolden(t *testing.T) {
 			req:    Request{},
 			golden: "java_empty.golden",
 		},
+		{
+			name: "reserved components: LOAD -> load_, HASH_CODE -> hashCode_, TO_STRING -> toString_",
+			req: Request{Keys: []Key{
+				{Name: "GET_CLASS"},
+				{Name: "HASH_CODE"},
+				{Name: "LOAD", Sensitive: true},
+				{Name: "TO_STRING"},
+				{Name: "WAIT"},
+			}},
+			golden: "java_reserved.golden",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -154,6 +165,18 @@ func TestCsharpEnvGolden(t *testing.T) {
 			name:   "no keys: class with empty SensitiveKeys",
 			req:    Request{},
 			golden: "csharp_empty.golden",
+		},
+		{
+			name: "reserved members: LOAD/_load -> Load_/Load_2, SENSITIVE_KEYS -> SensitiveKeys_",
+			req: Request{Keys: []Key{
+				{Name: "ARRAY"},
+				{Name: "ENV"},
+				{Name: "ENVIRONMENT"},
+				{Name: "LOAD", Sensitive: true},
+				{Name: "SENSITIVE_KEYS"},
+				{Name: "_load"},
+			}},
+			golden: "csharp_reserved.golden",
 		},
 	}
 	for _, tt := range tests {
@@ -308,6 +331,21 @@ func TestMemberConversions(t *testing.T) {
 		{name: "java keyword", convert: javaMember, key: "class", want: "class_", wantOK: true},
 		{name: "java underscore-leading", convert: javaMember, key: "_123", want: "_123", wantOK: true},
 		{name: "java bare underscore", convert: javaMember, key: "_", want: "", wantOK: false},
+		// Java: the reserved record component names (the emitter's
+		// static load() and Object's no-arg method names) get the
+		// trailing underscore too (E8S3 bug round 1, bug 2).
+		{name: "java reserved load", convert: javaMember, key: "LOAD", want: "load_", wantOK: true},
+		{name: "java reserved load lowercase", convert: javaMember, key: "load", want: "load_", wantOK: true},
+		{name: "java reserved hashCode", convert: javaMember, key: "HASH_CODE", want: "hashCode_", wantOK: true},
+		{name: "java reserved toString", convert: javaMember, key: "TO_STRING", want: "toString_", wantOK: true},
+		{name: "java reserved wait", convert: javaMember, key: "WAIT", want: "wait_", wantOK: true},
+		{name: "java reserved getClass", convert: javaMember, key: "GET_CLASS", want: "getClass_", wantOK: true},
+		{name: "java reserved clone", convert: javaMember, key: "CLONE", want: "clone_", wantOK: true},
+		{name: "java reserved finalize", convert: javaMember, key: "FINALIZE", want: "finalize_", wantOK: true},
+		{name: "java reserved notify", convert: javaMember, key: "NOTIFY", want: "notify_", wantOK: true},
+		{name: "java reserved notifyAll", convert: javaMember, key: "NOTIFY_ALL", want: "notifyAll_", wantOK: true},
+		{name: "java equals is not reserved", convert: javaMember, key: "EQUALS", want: "equals", wantOK: true},
+		{name: "java record is not a keyword", convert: javaMember, key: "RECORD", want: "record", wantOK: true},
 		// PHP: camelCase, no keyword restriction.
 		{name: "php SCREAMING_SNAKE", convert: phpMember, key: "API_KEY", want: "apiKey", wantOK: true},
 		{name: "php DATABASE_URL", convert: phpMember, key: "DATABASE_URL", want: "databaseUrl", wantOK: true},
@@ -315,14 +353,29 @@ func TestMemberConversions(t *testing.T) {
 		{name: "php keyword is a legal property", convert: phpMember, key: "class", want: "class", wantOK: true},
 		{name: "php underscore-leading", convert: phpMember, key: "_123", want: "_123", wantOK: true},
 		{name: "php bare underscore", convert: phpMember, key: "_", want: "", wantOK: false},
-		// PascalCase (C#, PowerShell): no keyword collision possible
-		// (the first rune is uppercased, keywords are lowercase).
+		// PascalCase (PowerShell; C# adds the reserved-member suffix
+		// on top via csharpMember — see below): no keyword collision
+		// possible (the first rune is uppercased, keywords are
+		// lowercase).
 		{name: "pascal SCREAMING_SNAKE", convert: pascalCase, key: "API_KEY", want: "ApiKey", wantOK: true},
 		{name: "pascal DATABASE_URL", convert: pascalCase, key: "DATABASE_URL", want: "DatabaseUrl", wantOK: true},
 		{name: "pascal lower key", convert: pascalCase, key: "apiKey", want: "Apikey", wantOK: true},
 		{name: "pascal underscore-leading", convert: pascalCase, key: "_123", want: "_123", wantOK: true},
 		{name: "pascal bare underscore", convert: pascalCase, key: "_", want: "", wantOK: false},
 		{name: "pascal outside grammar", convert: pascalCase, key: "a-b", want: "", wantOK: false},
+		// C#: PascalCase + the reserved-member suffix (E8S3 bug round
+		// 1, bug 1); pascalCase itself stays suffix-free — it is
+		// shared with the PowerShell emitter.
+		{name: "csharp reserved Load", convert: csharpMember, key: "LOAD", want: "Load_", wantOK: true},
+		{name: "csharp reserved Load lowercase", convert: csharpMember, key: "load", want: "Load_", wantOK: true},
+		{name: "csharp reserved Load underscore-leading", convert: csharpMember, key: "_load", want: "Load_", wantOK: true},
+		{name: "csharp reserved SensitiveKeys", convert: csharpMember, key: "SENSITIVE_KEYS", want: "SensitiveKeys_", wantOK: true},
+		{name: "csharp reserved Env", convert: csharpMember, key: "ENV", want: "Env_", wantOK: true},
+		{name: "csharp reserved Array", convert: csharpMember, key: "ARRAY", want: "Array_", wantOK: true},
+		{name: "csharp reserved Environment", convert: csharpMember, key: "ENVIRONMENT", want: "Environment_", wantOK: true},
+		{name: "csharp plain key unchanged", convert: csharpMember, key: "API_KEY", want: "ApiKey", wantOK: true},
+		{name: "csharp bare underscore", convert: csharpMember, key: "_", want: "", wantOK: false},
+		{name: "pascal stays suffix-free (pwsh shares it)", convert: pascalCase, key: "LOAD", want: "Load", wantOK: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
