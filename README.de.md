@@ -104,6 +104,7 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
+| `flatten [<path>]` | Den `@import`-Graphen strukturell in ein Verzeichnis flatten (`--out-dir`, `--include-local`; keine Wertauflösung). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
