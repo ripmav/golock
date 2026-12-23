@@ -14,6 +14,9 @@ import (
 
 // ExplainArgs are the flags of the explain command (WP E3S4).
 type ExplainArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path (--path): a directory (base
 	// auto-load) or a single file. Empty selects the working
 	// directory (same contract as run/load).
@@ -42,6 +45,9 @@ func NewExplainCommand(stdout, stderr io.Writer) *cli.Command {
 }
 
 func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
+	if err := applyCacheFlags(&ea.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	path := ea.Path
 	if path == "" {
 		path = "."

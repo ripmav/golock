@@ -31,6 +31,9 @@ const RunRedactEnvVar = "_GOLOCK_REDACT_STDOUT"
 
 // RunArgs are the flags of the run command (WP E3S3, E4S3).
 type RunArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path (--path): a directory or a single
 	// file; empty selects the working directory. Unlike load, run uses
 	// a flag because its positional slot belongs to the child command.
@@ -98,6 +101,9 @@ func newRunCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, env fro
 // freeze.Apply (boot-key overrides included, synthetic config feeds the
 // redaction routes); any frozen error is hard (no runtime fallback).
 func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) error {
+	if err := applyCacheFlags(&ra.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	cmdArgs := childArgs(ra.Cmd)
 	if len(cmdArgs) == 0 {
 		return fmt.Errorf("no command given (usage: golock run [flags] -- <cmd> [args...])")

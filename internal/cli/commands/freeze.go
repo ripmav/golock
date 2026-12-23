@@ -24,6 +24,9 @@ import (
 
 // FreezeArgs are the flags of the freeze command.
 type FreezeArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path: a directory or a single file; empty
 	// selects the working directory.
 	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
@@ -69,6 +72,9 @@ func newFreezeCommand(stdout, stderr io.Writer, env freezeEnv) *cli.Command {
 }
 
 func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
+	if err := applyCacheFlags(&fa.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	path := fa.Path
 	if path == "" {
 		path = "."
