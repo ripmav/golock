@@ -41,7 +41,14 @@ func newTestDiskStore(t *testing.T, dir string, now func() time.Time) cache.Stor
 // countingStore wraps a store and counts the interactions; the error
 // fields inject failures.
 type countingStore struct {
-	inner  cache.Store
+	inner cache.Store
+	// mu guards gets/sets: TestCacheStampedeSerializesFetches drives
+	// two concurrent engines through one store. The sequential tests
+	// read the counters in the same goroutine that wrote them (no lock
+	// needed for the read); the stampede test reads them after
+	// wg.Wait(), which synchronizes-with the goroutines' locked
+	// increments. getErr/setErr are set at construction only.
+	mu     sync.Mutex
 	gets   int
 	sets   int
 	getErr error
@@ -49,7 +56,9 @@ type countingStore struct {
 }
 
 func (s *countingStore) Get(ctx context.Context, key string) (json.RawMessage, bool, error) {
+	s.mu.Lock()
 	s.gets++
+	s.mu.Unlock()
 	if s.getErr != nil {
 		return nil, false, s.getErr
 	}
@@ -57,7 +66,9 @@ func (s *countingStore) Get(ctx context.Context, key string) (json.RawMessage, b
 }
 
 func (s *countingStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	s.mu.Lock()
 	s.sets++
+	s.mu.Unlock()
 	if s.setErr != nil {
 		return s.setErr
 	}
