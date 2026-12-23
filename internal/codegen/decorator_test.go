@@ -300,8 +300,8 @@ func TestRegistry(t *testing.T) {
 	if e, ok := r.Lookup("generateGoEnv"); !ok || e == nil {
 		t.Error("generateGoEnv not registered")
 	}
-	if _, ok := r.Lookup("generateTsTypes"); ok {
-		t.Error("generateTsTypes must not be registered in E8S2")
+	if _, ok := r.Lookup("generateKotlinEnv"); ok {
+		t.Error("generateKotlinEnv must not be registered")
 	}
 	if got := r.Names(); !slices.Equal(got, []string{"generateGoEnv"}) {
 		t.Errorf("Names = %v", got)
