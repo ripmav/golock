@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/ripmav/golock/internal/lockdir"
 )
 
 const (
@@ -49,26 +51,27 @@ type cacheEntry struct {
 // diskStore persists encrypted entries as one JSON file per cache key
 // under the cache directory: <dir>/<keyID>.json, mode 0600.
 //
-// # Concurrency (known limitation, bug review 1 of E9S1)
+// # Concurrency (resolved in E9S2)
 //
-// The disk store has no inter-process locking: Set is an unlocked
-// read-modify-write of the whole cache file, and Get's lazy delete
-// rewrites it the same way. Two concurrent golock processes sharing
-// GOLOCK_CACHE_KEY therefore race lost-update style — last writer
-// wins, and one process's freshly sealed entry can be silently
-// dropped (likewise a lazy delete can erase a concurrent Set). The
-// consequence is bounded: a lost entry becomes a cache miss and the
-// backend is re-fetched (at worst a redundant prompt) — never a wrong
-// value, never plaintext, because every read re-verifies the file
-// identity (key id), the envelope k and the GCM AAD. E9S2 introduces
-// per-value locking (stampede lock / flock) before the cache()
-// resolver performs concurrent Sets; until then this limitation is
-// accepted and documented (docs/tasks/E9S1.log.md).
+// Every read-modify-write of the cache file (Set, Delete, Clear and
+// Get's lazy delete) runs under a lockdir lock (<dir>/locks,
+// name "store-<keyID>"), so concurrent golock processes sharing
+// GOLOCK_CACHE_KEY serialize their writes instead of racing
+// lost-update style — the E9S1 known limitation (bug review 1) is
+// fixed here. Plain reads need no lock: the file is renamed
+// atomically, so a reader always sees a complete old or new version.
+// A write that cannot take the lock within the timeout fails loudly
+// (Set/Del/Clear) or degrades to a reported cleanup error (Get's lazy
+// delete); the stampede lock of the cache() resolver (E9S2) is a
+// separate, per-value lock taken BEFORE the store operations.
 type diskStore struct {
 	dir   string
 	keyID string
 	enc   [keyLen]byte
 	now   func() time.Time
+	// lockTimeout caps the store-lock wait; zero selects the
+	// lockdir default (tests shorten it).
+	lockTimeout time.Duration
 }
 
 func newDiskStore(dir string, raw cacheKey, enc [keyLen]byte, now func() time.Time) *diskStore {
@@ -86,10 +89,10 @@ func (s *diskStore) emptyFile() *cacheFile {
 
 // Get returns the cached JSON value of key. A missing file is a miss;
 // an expired, corrupt or foreign entry is a miss and is deleted lazily
-// (the removal is persisted; a failed removal is reported alongside
-// the miss — found=false stays authoritative). The lazy-delete
-// rewrite is an unlocked read-modify-write: see the diskStore
-// concurrency note (cross-process lost-update, fixed by E9S2 locking).
+// (the removal is persisted under the store lock; a failed removal is
+// reported alongside the miss — found=false stays authoritative).
+// The plain read path takes no lock (atomic rename gives readers a
+// complete version); only the lazy-delete rewrite serializes.
 func (s *diskStore) Get(ctx context.Context, key string) (json.RawMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -110,17 +113,52 @@ func (s *diskStore) Get(ctx context.Context, key string) (json.RawMessage, bool,
 		return json.RawMessage(payload), true, nil
 	}
 	// Expired, corrupt or swapped: lazy delete, then miss.
-	if derr := s.discard(file, key); derr != nil {
+	if derr := s.discardLocked(ctx, key); derr != nil {
 		return nil, false, fmt.Errorf("cache: lazy-delete expired or corrupt entry %q: %w", key, derr)
 	}
 	return nil, false, nil
 }
 
+// discardLocked removes key under the store lock: re-read the file,
+// re-check the entry (it may have been rewritten healthily in the
+// meantime) and delete it only when it is still bad.
+func (s *diskStore) discardLocked(ctx context.Context, key string) error {
+	return s.withFileLock(ctx, func() error {
+		file, err := s.read()
+		if err != nil {
+			return err
+		}
+		entry, ok := file.Entries[key]
+		if !ok {
+			return nil
+		}
+		if _, err := s.decryptEntry(key, entry); err == nil {
+			return nil // rewritten healthily meanwhile; leave it alone.
+		}
+		return s.discard(file, key)
+	})
+}
+
+// withFileLock runs fn with the store lock of this cache file held;
+// the lock serializes the read-modify-write against concurrent
+// processes (E9S2, fixing the E9S1 lost-update race).
+func (s *diskStore) withFileLock(ctx context.Context, fn func() error) error {
+	l, err := lockdir.Acquire(ctx, lockdir.Options{
+		Dir:     filepath.Join(s.dir, "locks"),
+		Name:    "store-" + s.keyID,
+		Timeout: s.lockTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("cache: lock cache file %s: %w", s.path(), err)
+	}
+	defer func() { _ = l.Release() }()
+	return fn()
+}
+
 // Set encrypts and stores value under key with the given TTL, merging
-// into the existing cache file. The merge is an unlocked
-// read-modify-write: concurrent processes sharing GOLOCK_CACHE_KEY
-// can lose each other's entries (see the diskStore concurrency note —
-// bounded consequence, locking lands with E9S2).
+// into the existing cache file under the store lock (concurrent
+// processes serialize; the E9S1 lost-update race is fixed). A lock
+// that cannot be taken within the timeout is an error.
 func (s *diskStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -139,43 +177,50 @@ func (s *diskStore) Set(ctx context.Context, key string, value any, ttl time.Dur
 	if err != nil {
 		return err
 	}
-	file, err := s.read()
-	if err != nil {
-		return err
-	}
-	created := s.now().UTC()
-	file.Entries[key] = cacheEntry{
-		K: key,
-		V: sealed,
-		C: created.Format(time.RFC3339Nano),
-		E: created.Add(ttl).Format(time.RFC3339Nano),
-	}
-	return s.write(file)
+	return s.withFileLock(ctx, func() error {
+		file, err := s.read()
+		if err != nil {
+			return err
+		}
+		created := s.now().UTC()
+		file.Entries[key] = cacheEntry{
+			K: key,
+			V: sealed,
+			C: created.Format(time.RFC3339Nano),
+			E: created.Add(ttl).Format(time.RFC3339Nano),
+		}
+		return s.write(file)
+	})
 }
 
 // Delete removes the entry of key; a missing key or file is not an
-// error. When the last entry is removed the cache file is removed too.
+// error. The removal runs under the store lock.
 func (s *diskStore) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := s.read()
-	if err != nil {
-		return err
-	}
-	if _, ok := file.Entries[key]; !ok {
-		return nil
-	}
-	return s.discard(file, key)
+	return s.withFileLock(ctx, func() error {
+		file, err := s.read()
+		if err != nil {
+			return err
+		}
+		if _, ok := file.Entries[key]; !ok {
+			return nil
+		}
+		return s.discard(file, key)
+	})
 }
 
 // Clear removes the cache file of this cache key entirely; a missing
-// file is not an error.
-func (s *diskStore) Clear(_ context.Context) error {
-	if err := os.Remove(s.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("cache: remove cache file %s: %w", s.path(), err)
-	}
-	return nil
+// file is not an error. The removal runs under the store lock so a
+// concurrent Set cannot resurrect entries into a removed file.
+func (s *diskStore) Clear(ctx context.Context) error {
+	return s.withFileLock(ctx, func() error {
+		if err := os.Remove(s.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("cache: remove cache file %s: %w", s.path(), err)
+		}
+		return nil
+	})
 }
 
 // decryptEntry validates and decrypts one entry. It returns the JSON
