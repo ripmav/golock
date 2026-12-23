@@ -107,6 +107,12 @@ API_KEY=golock("Enter API key")
 
 Every command documents itself: `golock <command> --help`.
 
+Global cache flags (every command): `--skip-cache` skips the cache for
+this invocation; `--clear-cache` clears the cache file of the current
+cache key (`GOLOCK_CACHE_KEY`) before running. The cache store, TTL
+and mode machinery are in place (epic E9); the `cache()` resolver that
+fills the cache from secret-backend calls is being built (E9S2).
+
 ## Schema format
 
 The schema is a `.env.schema` file with `KEY=value` items, comment blocks
