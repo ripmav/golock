@@ -22,9 +22,14 @@ import (
 //
 // There is no plugin system (D4 / ADR 0003): emitters are built-in
 // and registered in binary (internal/codegen.Registry); unknown
-// @generate* decorators (e.g. @generateTsTypes before E8S3) are
-// reported as warnings and skipped, so schemas targeting newer
-// emitters stay usable.
+// @generate* decorators (e.g. @generateKotlinEnv — no such emitter)
+// are reported as warnings and skipped, so schemas targeting newer
+// emitters stay usable. WP E8S3 registers the remaining documented
+// emitters (@generateTsTypes, @generatePythonEnv, @generateRustEnv,
+// @generatePhpEnv, @generateJavaEnv, @generateCsharpEnv,
+// @generatePwshEnv) and the deprecated @generateTypes alias; the
+// typegen command is the deprecated alias of codegen (functional
+// analysis §3.4 command table, §7.6).
 
 // CodegenArgs are the flags of the codegen command (WP E8S2).
 type CodegenArgs struct {
@@ -40,14 +45,33 @@ type CodegenArgs struct {
 
 // NewCodegenCommand returns the codegen command (WP E8S2): it loads
 // the schema definitions of the data source, runs the @generate*
-// decorators' emitters (built-in registry; @generateGoEnv in E8S2)
-// and writes the generated files.
+// decorators' emitters (built-in registry; @generateGoEnv in E8S2,
+// the full documented emitter set in E8S3) and writes the generated
+// files.
 func NewCodegenCommand(stdout, stderr io.Writer) *cli.Command {
 	return &cli.Command{
 		Name: "codegen",
-		Help: "Run the codegen decorators (@generateGoEnv, …) from the schema and write the generated files.",
+		Help: "Run the codegen decorators (@generateGoEnv, @generateTsTypes, @generatePythonEnv, …) from the schema and write the generated files.",
 		Args: &CodegenArgs{},
 		Run: func(args any) error {
+			return runCodegen(args.(*CodegenArgs), stdout, stderr)
+		},
+	}
+}
+
+// NewTypegenCommand returns the deprecated typegen command (WP E8S3):
+// an alias of codegen that reports a deprecation warning (functional
+// analysis §3.4 command table: "typegen | deprecated alias of
+// codegen | warns"; §7.6). The warning goes to stderr (house
+// observability rule); the run itself is the codegen implementation
+// unchanged.
+func NewTypegenCommand(stdout, stderr io.Writer) *cli.Command {
+	return &cli.Command{
+		Name: "typegen",
+		Help: "Deprecated alias of codegen.",
+		Args: &CodegenArgs{},
+		Run: func(args any) error {
+			_, _ = fmt.Fprintln(stderr, "warning: typegen is deprecated; use codegen instead")
 			return runCodegen(args.(*CodegenArgs), stdout, stderr)
 		},
 	}
@@ -93,7 +117,17 @@ func runCodegen(ca *CodegenArgs, stdout, stderr io.Writer) error {
 	// (schema definitions only).
 	reportIgnoredKeys(full, schema, stderr)
 
-	registry, err := codegen.NewRegistry(codegen.NewGoEnvEmitter())
+	registry, err := codegen.NewRegistry(
+		codegen.NewGoEnvEmitter(),
+		codegen.NewTsTypesEmitter(),
+		codegen.NewGenerateTypesEmitter(),
+		codegen.NewPythonEnvEmitter(),
+		codegen.NewRustEnvEmitter(),
+		codegen.NewPhpEnvEmitter(),
+		codegen.NewJavaEnvEmitter(),
+		codegen.NewCsharpEnvEmitter(),
+		codegen.NewPwshEnvEmitter(),
+	)
 	if err != nil {
 		return fmt.Errorf("codegen: %w", err)
 	}
@@ -114,11 +148,18 @@ func runCodegenInvocations(invs []*codegen.Invocation, registry *codegen.Registr
 		emitter, ok := registry.Lookup(inv.Name)
 		if !ok {
 			// Unknown emitters stay forward-compatible: a schema
-			// using @generateTsTypes (E8S3) is usable today with a
+			// using an emitter this golock version does not have
+			// (e.g. @generateKotlinEnv) is usable today with a
 			// warning (docs/tasks/E8S2.log.md).
 			_, _ = fmt.Fprintf(stderr, "warning: codegen: %s:%d: no emitter for @%s in this golock version; skipped\n",
 				inv.File, inv.Line, inv.Name)
 			continue
+		}
+		if replacement, deprecated := codegen.DeprecatedEmitterReplacements[inv.Name]; deprecated {
+			// Deprecated decorator aliases generate the replacement's
+			// output unchanged but warn on every run (WP E8S3).
+			_, _ = fmt.Fprintf(stderr, "warning: codegen: %s:%d: @%s is deprecated; use @%s instead\n",
+				inv.File, inv.Line, inv.Name, replacement)
 		}
 		keys, ok := codegen.SelectKeys(schema, inv.Options)
 		if !ok {

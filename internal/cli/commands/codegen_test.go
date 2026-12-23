@@ -305,10 +305,11 @@ func TestCodegenSensitiveKeys(t *testing.T) {
 }
 
 func TestCodegenUnknownEmitterWarns(t *testing.T) {
-	// Forward compatibility: @generateTsTypes (E8S3) is reported and
-	// skipped, not fatal.
+	// Forward compatibility: an @generate* decorator with no emitter
+	// in this golock version (@generateKotlinEnv — no such emitter)
+	// is reported and skipped, not fatal.
 	dir := writeCodegenFixture(t, map[string]string{
-		".env.schema": "# @generateTsTypes(path=\"types.ts\")\n" +
+		".env.schema": "# @generateKotlinEnv(path=\"env.kt\")\n" +
 			"# @generateGoEnv(path=\"env.go\", package=\"env\")\n" +
 			"\nKEY=value\n",
 	})
@@ -316,7 +317,7 @@ func TestCodegenUnknownEmitterWarns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
 	}
-	if !strings.Contains(stderr, "no emitter for @generateTsTypes") {
+	if !strings.Contains(stderr, "no emitter for @generateKotlinEnv") {
 		t.Errorf("stderr = %q, want the unknown-emitter warning", stderr)
 	}
 	if !strings.Contains(stdout, "env.go") {
@@ -325,8 +326,8 @@ func TestCodegenUnknownEmitterWarns(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "env.go")); err != nil {
 		t.Errorf("env.go missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "types.ts")); err == nil {
-		t.Error("types.ts must not be written")
+	if _, err := os.Stat(filepath.Join(dir, "env.kt")); err == nil {
+		t.Error("env.kt must not be written")
 	}
 }
 
@@ -479,5 +480,131 @@ func TestCodegenImportsShareDecorators(t *testing.T) {
 		if !strings.Contains(string(data), "package ") {
 			t.Errorf("%s is not a Go file:\n%s", name, data)
 		}
+	}
+}
+
+func TestCodegenTsTypesGolden(t *testing.T) {
+	// The @generateTsTypes emitter through the command: the TS type
+	// definitions are written from the schema keys; the emitter-specific
+	// options (exposeEnv) pass through the decorator args.
+	dir := writeCodegenFixture(t, map[string]string{
+		".env.schema": "# @defaultSensitive=false\n" +
+			"# @generateTsTypes(path=\"gen/types.ts\", exposeEnv=\"true\")\n" +
+			"\n" +
+			"# @sensitive\nAPI_KEY=placeholder\n" +
+			"PUBLIC_URL=https://example.com\n" +
+			"# @internal\nINTERNAL_KEY=hidden\n",
+	})
+	code, stdout, stderr := runCodegenCLI(t, "--path", dir)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "gen/types.ts") {
+		t.Errorf("stdout = %q, want the wrote line", stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "gen", "types.ts"))
+	if err != nil {
+		t.Fatalf("read generated file: %v", err)
+	}
+	src := string(data)
+	for _, want := range []string{
+		"export interface Env {",
+		"readonly API_KEY: string;",
+		"readonly PUBLIC_URL: string;",
+		"SENSITIVE_KEYS",
+		`"API_KEY"`,
+		"export function loadEnv(): Env {",
+		"process.env.API_KEY",
+		"declare global {",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("generated file misses %q:\n%s", want, src)
+		}
+	}
+	if strings.Contains(src, "INTERNAL_KEY") {
+		t.Error("@internal key leaked into the generated file")
+	}
+	if strings.Contains(src, "placeholder") || strings.Contains(src, "example.com") {
+		t.Error("values leaked into the generated file (schema definitions only)")
+	}
+	// The plain key must not be listed as sensitive.
+	if strings.Contains(src, `"PUBLIC_URL"`) {
+		t.Error("PUBLIC_URL must not be sensitive (root @defaultSensitive=false)")
+	}
+}
+
+func TestCodegenGenerateTypesAliasWarning(t *testing.T) {
+	// Acceptance: @generateTypes is the deprecated TS-only alias of
+	// @generateTsTypes — it warns on stderr and generates the TS
+	// output unchanged.
+	dir := writeCodegenFixture(t, map[string]string{
+		".env.schema": "# @defaultSensitive=false\n# @generateTypes(path=\"types.ts\")\n\nAPI_KEY=placeholder\n",
+	})
+	code, stdout, stderr := runCodegenCLI(t, "--path", dir)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "@generateTypes is deprecated; use @generateTsTypes instead") {
+		t.Errorf("stderr = %q, want the deprecation warning", stderr)
+	}
+	if !strings.Contains(stdout, "types.ts") {
+		t.Errorf("stdout = %q, want the wrote line", stdout)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "types.ts"))
+	if err != nil {
+		t.Fatalf("read generated file: %v", err)
+	}
+	if !strings.Contains(string(data), "export interface Env {") {
+		t.Errorf("generated file is not the TS output:\n%s", data)
+	}
+}
+
+// runTypegenCLI executes the typegen command through the CLI stack and
+// returns exit code, stdout and stderr.
+func runTypegenCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var outBuf, errBuf bytes.Buffer
+	reg := cli.NewRegistry()
+	reg.Register(NewTypegenCommand(&outBuf, &errBuf))
+	code = cli.New(reg).Run(append([]string{"typegen"}, args...), &outBuf, &errBuf)
+	return code, outBuf.String(), errBuf.String()
+}
+
+func TestTypegenCommandAlias(t *testing.T) {
+	// Acceptance: typegen is the deprecated alias of codegen — it
+	// warns on stderr and runs the codegen implementation unchanged.
+	dir := writeCodegenFixture(t, map[string]string{
+		".env.schema": "# @generateGoEnv(path=\"env.go\", package=\"env\")\n\nAPI_KEY=placeholder\n",
+	})
+	code, stdout, stderr := runTypegenCLI(t, "--path", dir)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stderr, "typegen is deprecated; use codegen instead") {
+		t.Errorf("stderr = %q, want the deprecation warning", stderr)
+	}
+	if !strings.Contains(stdout, "env.go") {
+		t.Errorf("stdout = %q, want the codegen wrote line", stdout)
+	}
+	if !strings.Contains(stderr, "codegen: generated 1 file(s)") {
+		t.Errorf("stderr = %q, want the codegen summary", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "env.go")); err != nil {
+		t.Errorf("generated file missing: %v", err)
+	}
+}
+
+func TestTypegenCommandAliasErrors(t *testing.T) {
+	// The typegen alias propagates the codegen errors unchanged
+	// (bad decorator args -> exit 1).
+	dir := writeCodegenFixture(t, map[string]string{
+		".env.schema": "# @generateGoEnv(package=\"env\")\n\nKEY=value\n",
+	})
+	code, stdout, stderr := runTypegenCLI(t, "--path", dir)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 (stdout: %q)", code, stdout)
+	}
+	if !strings.Contains(stderr, "missing required path") {
+		t.Errorf("stderr = %q, want the codegen error", stderr)
 	}
 }

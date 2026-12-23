@@ -40,7 +40,9 @@ func main() {
 	// values as substrings in the project files).
 	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
 	// WP E8S2: the codegen command (codegen decorators + built-in
-	// emitters; @generateGoEnv).
+	// emitters; @generateGoEnv). WP E8S3: the full documented emitter
+	// set + the deprecated typegen alias command.
 	registry.Register(commands.NewCodegenCommand(os.Stdout, os.Stderr))
+	registry.Register(commands.NewTypegenCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
