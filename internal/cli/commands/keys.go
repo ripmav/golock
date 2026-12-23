@@ -38,7 +38,6 @@ func NewGenerateKeyCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runGenerateKey is the generate-key command implementation.
 func runGenerateKey(ga *GenerateKeyArgs, stdout, stderr io.Writer) error {
 	keyID := ga.KeyID
 	if keyID == "" {
@@ -94,7 +93,6 @@ func NewListKeyCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runListKey is the list-key command implementation.
 func runListKey(stdout, stderr io.Writer) error {
 	store, err := encryption.NewStore()
 	if err != nil {
@@ -137,7 +135,6 @@ func NewDeleteKeyCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runDeleteKey is the delete-key command implementation.
 func runDeleteKey(da *DeleteKeyArgs, stdout, stderr io.Writer) error {
 	keyID := da.KeyID
 	if keyID == "" {

@@ -8,13 +8,10 @@
 //
 // Import direction: resolve → load → envspec (no cycles); the golock()
 // value resolver (E5S3, lock.go) additionally imports
-// internal/encryption (no cycle).
-//
-// The engine ships the base resolvers (ref/concat/exec/fallback);
+// internal/encryption (no cycle). The engine ships the base resolvers;
 // call expressions dispatch by function name through the same open
-// registry — E5S3 plugs the golock() resolver in via WithLock,
-// follow-up utilities register additively under new names without
-// engine changes.
+// registry — E5S3 plugs the golock() resolver in via WithLock, follow-up
+// utilities register additively under new names without engine changes.
 package resolve
 
 import (
@@ -34,7 +31,6 @@ import (
 // expressions (nested refs/defaults/parts).
 const DefaultMaxDepth = 64
 
-// DefaultExecTimeout is the default timeout for exec resolvers.
 const DefaultExecTimeout = 30 * time.Second
 
 // ResolverFunc resolves one expression node to its string value.
@@ -44,10 +40,9 @@ const DefaultExecTimeout = 30 * time.Second
 // engine's recursion cap applies uniformly.
 type ResolverFunc func(s *Scope, ex envspec.Expr, depth int) (string, error)
 
-// Registry maps resolver names to resolver functions. It is an open
-// schema (WP E2S4 design note): the engine ships the base resolvers
-// (ref/concat/exec/fallback); follow-up utilities register additively
-// under new names without engine changes.
+// Registry maps resolver names to resolver functions; an open schema
+// (WP E2S4 design note) — follow-up utilities register additively under
+// new names without engine changes.
 type Registry map[string]ResolverFunc
 
 // Engine resolves configs with a resolver registry and options. An
@@ -58,8 +53,8 @@ type Engine struct {
 	envLookup   func(string) (string, bool)
 	maxDepth    int
 	execTimeout time.Duration
-	// lock is the golock() resolver configuration (E5S3, WithLock);
-	// nil: the resolver is not registered (base behavior unchanged).
+	// lock is the golock() resolver configuration (E5S3, WithLock); nil:
+	// the resolver is not registered (base behavior unchanged).
 	lock *Lock
 }
 
@@ -127,12 +122,11 @@ type Scope struct {
 	item *load.Item
 	// pending collects golock() write-backs (E5S3), keyed by source
 	// file path; committed by Resolve only after the whole batch
-	// resolved successfully (a cancelled prompt aborts the batch
-	// without any partial write-back).
+	// resolved successfully — a cancelled prompt aborts the batch
+	// without any partial write-back.
 	pending map[string][]pendingEdit
 }
 
-// eval resolves one expression through the registry at the given depth.
 func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
 	if depth > s.eng.maxDepth {
 		return "", fmt.Errorf("resolve: recursion depth cap (%d) exceeded", s.eng.maxDepth)
@@ -140,9 +134,8 @@ func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
 	name, ok := kindResolverName[ex.Kind]
 	if !ok {
 		if ex.Kind == envspec.ExprCall {
-			// Call expressions dispatch by function name through the
-			// open registry (E5S3: golock(); follow-up utilities plug in
-			// the same way).
+			// Call expressions dispatch by function name through the open
+			// registry (E5S3: golock()).
 			if ex.Name == "" {
 				return "", errors.New("resolve: call expression without a name")
 			}
@@ -174,15 +167,13 @@ func (s *Scope) lookup(key string) (string, error) {
 // kindResolverName maps Expr kinds to base resolver names. ExprCall/
 // ExprObject/ExprArray have no base resolver (utility resolution is a
 // follow-up); they yield an error if reached.
-var kindResolverName = map[envspec.ExprKind]string{
-	envspec.ExprLiteral:  "literal",
+var kindResolverName = map[envspec.ExprKind]string{envspec.ExprLiteral: "literal",
 	envspec.ExprRef:      "ref",
 	envspec.ExprConcat:   "concat",
 	envspec.ExprFallback: "fallback",
 	envspec.ExprExec:     "exec",
 }
 
-// baseRegistry returns a fresh registry with the E2S4 base resolvers.
 func baseRegistry() Registry {
 	return Registry{
 		"literal":  literalResolver,
@@ -203,7 +194,9 @@ func baseRegistry() Registry {
 //  3. items are resolved in that order via the resolver registry;
 //  4. process.env (highest layer) overrides resolved values in the
 //     result — and ref lookups consult the environment first, so refs
-//     see the overridden value.
+//     see the overridden value;
+//  5. the collected golock() write-backs (E5S3) are committed — only
+//     now, after the whole batch resolved.
 //
 // The input Config is treated as read-only.
 func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
@@ -212,7 +205,6 @@ func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
 	}
 	keys := sortedKeys(cfg.Items)
 
-	// Step 1: parse every raw value.
 	exprs := make(map[string]envspec.Expr, len(keys))
 	for _, key := range keys {
 		ex, err := envspec.ParseValueExpr(cfg.Items[key].RawValue)
@@ -222,13 +214,11 @@ func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
 		exprs[key] = ex
 	}
 
-	// Step 2: topological order over the dependency graph.
 	order, err := topoOrder(keys, exprs)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 3: resolve in dependency order.
 	s := &Scope{eng: e, values: make(Result, len(keys)), pending: map[string][]pendingEdit{}}
 	for _, key := range order {
 		s.item = cfg.Items[key]
@@ -241,17 +231,15 @@ func (e *Engine) Resolve(cfg *load.Config) (Result, error) {
 	}
 	s.item = nil
 
-	// Step 4: process.env is the highest layer and overrides the
-	// resolved values of config items.
 	for _, key := range keys {
 		if v, ok := e.envLookup(key); ok {
 			s.values[key] = v
 		}
 	}
 
-	// Step 5 (E5S3): commit the collected golock() write-backs — only
-	// now, after the whole batch resolved. Any error here leaves the
-	// remaining files untouched; per file the write is atomic.
+	// Step 5 (E5S3): commit the write-backs — only now, after the whole
+	// batch resolved; any error leaves the remaining files untouched,
+	// per file the write is atomic.
 	if err := s.commitWriteBacks(); err != nil {
 		return nil, err
 	}
@@ -299,9 +287,9 @@ func IsUnknownRef(err error) bool {
 	return errors.As(err, &target)
 }
 
-// collectRefs appends the ExprRef names of ex (recursively, including
-// fallback refs and nested parts) to out. Exec commands do not create
-// config dependencies (command text is opaque to the graph).
+// collectRefs appends the ExprRef names of ex recursively; exec
+// commands do not create config dependencies (command text is opaque
+// to the graph).
 func collectRefs(ex envspec.Expr, out []string) []string {
 	switch ex.Kind {
 	case envspec.ExprRef:
@@ -386,7 +374,6 @@ func topoOrder(keys []string, exprs map[string]envspec.Expr) ([]string, error) {
 	return order, nil
 }
 
-// sortedKeys returns the map keys in deterministic (sorted) order.
 func sortedKeys(items map[string]*load.Item) []string {
 	keys := make([]string, 0, len(items))
 	for k := range items {

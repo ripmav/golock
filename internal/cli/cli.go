@@ -1,14 +1,11 @@
 // Package cli provides the golock CLI skeleton (WP E3S1).
 //
 // It wraps github.com/alecthomas/kong (ADR 0004) with a command registry
-// that supports lazy command registration: later work packages (E3S2-E3S6)
-// add commands additively via Registry.Register without touching the root
-// grammar. The package enforces strict flags (unknown flags and
-// subcommands are rejected by kong), provides --help/--version, and maps
-// every error to stderr with exit code 1 (success: exit code 0).
-//
-// The package is intentionally free of business logic; E3S1 registers no
-// functional commands.
+// supporting lazy registration: work packages add commands additively via
+// Registry.Register without touching the root grammar. The package
+// enforces strict flags, provides --help/--version, and maps every error
+// to stderr with exit code 1 (success: 0). It is intentionally free of
+// business logic and registers no functional commands itself.
 package cli
 
 import (
@@ -19,12 +16,10 @@ import (
 	"github.com/alecthomas/kong"
 )
 
-// Version is the reported CLI version. It is set at build time via
-// -ldflags "-X github.com/ripmav/golock/internal/cli.Version=x.y.z";
-// the default is "dev".
+// Version is the reported CLI version, set at build time via -ldflags
+// "-X github.com/ripmav/golock/internal/cli.Version=x.y.z"; default "dev".
 var Version = "dev"
 
-// AppName is the program name used in usage and error output.
 const AppName = "golock"
 
 // exitSignal is panicked through kong.Exit to short-circuit parsing when
@@ -34,16 +29,13 @@ type exitSignal struct{ code int }
 
 // Command is a single CLI subcommand. Commands are registered lazily with
 // the Registry and are only materialised into the kong grammar when the
-// parser is built, so E3S2-E3S6 can plug commands in additively.
+// parser is built, so commands can be plugged in additively.
 type Command struct {
-	// Name is the subcommand name as typed on the command line.
-	Name string
-	// Help is the one-line description shown in --help output.
-	Help string
+	Name string // subcommand name as typed on the command line
+	Help string // one-line description shown in --help output
 	// Args is an optional pointer to a struct with kong-tagged fields
-	// describing the command's flags and positionals. It must be nil or
-	// a pointer to a struct; kong populates it during parsing. Commands
-	// without arguments leave it nil.
+	// describing the command's flags and positionals; nil or a pointer
+	// to a struct, populated by kong during parsing.
 	Args any
 	// Run executes the command with its parsed Args (nil if unset).
 	// A non-nil error is reported on stderr with exit code 1; a panic
@@ -52,23 +44,18 @@ type Command struct {
 	Run func(args any) error
 }
 
-// Registry holds the registered commands. Registration is lazy in the
-// sense that commands are descriptions only; they become part of the kong
-// grammar when the App parses.
+// Registry holds the registered commands; commands become part of the
+// kong grammar when the App parses.
 type Registry struct {
 	commands []*Command
 }
 
-// NewRegistry returns an empty command registry.
 func NewRegistry() *Registry { return &Registry{} }
 
-// Register adds a command to the registry. E3S2-E3S6 call this for
-// load/run/printenv/explain/init; E3S1 registers none.
 func (r *Registry) Register(cmd *Command) {
 	r.commands = append(r.commands, cmd)
 }
 
-// Commands returns the registered commands in registration order.
 func (r *Registry) Commands() []*Command { return r.commands }
 
 // ExitError lets a command request a specific process exit code
@@ -77,11 +64,9 @@ func (r *Registry) Commands() []*Command { return r.commands }
 // printing an error message: a non-zero child exit is a result, not a
 // golock failure.
 type ExitError struct {
-	// Code is the desired process exit code.
 	Code int
 }
 
-// Error implements the error interface.
 func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.Code)
 }
@@ -91,11 +76,10 @@ type App struct {
 	registry *Registry
 }
 
-// New creates an App from a command registry.
 func New(registry *Registry) *App { return &App{registry: registry} }
 
-// versionFlag implements --version: it prints the version (from the
-// Version build variable, default "dev") and requests exit 0.
+// versionFlag implements --version: it prints the version and requests
+// exit 0.
 type versionFlag bool
 
 // BeforeReset is a kong hook invoked when --version is present.
@@ -111,19 +95,18 @@ type root struct {
 	Version versionFlag `help:"Print the golock version and exit."`
 }
 
-// Run is a no-op marker method: its only purpose is to make the root
-// node "runnable" for kong's checkMissingChildren (E3S2
-// forward-compat decision, docs/tasks/E3S2.log.md): without it, kong
-// would reject a bare invocation with "expected one of <commands>"
-// while commands are registered, killing the friendly missing-command
-// hint below. App.Run never invokes this method (it dispatches via
-// findCommand itself); kong only calls Run methods through
+// Run is a no-op marker method: it makes the root node "runnable" for
+// kong's checkMissingChildren (E3S2 forward-compat decision,
+// docs/tasks/E3S2.log.md) — without it, kong would reject a bare
+// invocation with "expected one of <commands>" while commands are
+// registered, killing the friendly missing-command hint below. App.Run
+// never invokes this method; kong only calls Run methods through
 // kong.Context.Run, which this package does not use.
 func (r *root) Run() error { return nil }
 
-// Run parses args and dispatches to the selected command. It returns the
-// process exit code: 0 on success, 1 on any error. Errors and usage hints
-// are written to stderr; help/version output goes to stdout. Run never
+// Run parses args and dispatches to the selected command, returning the
+// process exit code (0 on success, 1 on any error). Errors and usage
+// hints go to stderr; help/version output goes to stdout. Run never
 // panics and never calls os.Exit.
 func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 	k, err := a.build(stdout, stderr)
@@ -155,8 +138,8 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	if err := safeRun(cmd); err != nil {
 		if exitErr, ok := errors.AsType[*ExitError](err); ok {
-			// Command-requested exit code (WP E3S3 run): a
-			// non-zero child exit is a result, reported silently.
+			// Command-requested exit code (WP E3S3 run): a non-zero
+			// child exit is a result, reported silently.
 			return exitErr.Code
 		}
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", AppName, err)
@@ -166,9 +149,9 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 }
 
 // safeRun executes cmd.Run, converting a panic inside the command
-// implementation into an error. This upholds App.Run's "never panics"
-// contract: a buggy registered command is reported like any other
-// error (stderr, exit code 1) instead of crashing with a stack trace.
+// implementation into an error — App.Run's "never panics" contract:
+// a buggy registered command is reported like any other error instead
+// of crashing with a stack trace.
 func safeRun(cmd *Command) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -222,7 +205,6 @@ func (a *App) findCommand(ctx *kong.Context) *Command {
 	return nil
 }
 
-// parseResult is the outcome of a parse attempt.
 type parseResult struct {
 	ctx  *kong.Context
 	err  error
@@ -230,9 +212,9 @@ type parseResult struct {
 }
 
 // parse runs k.Parse, converting kong.Exit panics (see exitSignal) into
-// a recorded exit code. Non-signal panics (e.g. from a broken hook or
-// mapper) are converted into a parse error rather than re-raised, so
-// that App.Run's "never panics" contract also holds for the parse path.
+// a recorded exit code. Non-signal panics are converted into a parse
+// error rather than re-raised, so App.Run's "never panics" contract
+// also holds for the parse path.
 func parse(k *kong.Kong, args []string) (res parseResult) {
 	defer func() {
 		if r := recover(); r != nil {

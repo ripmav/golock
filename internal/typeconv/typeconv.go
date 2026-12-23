@@ -1,16 +1,15 @@
 // Package typeconv provides builtin type coercion and validation for
 // resolved environment values (WP E2S5).
 //
-// The package is deliberately separate from internal/envspec: E1S2's
-// closed Type enum and Value struct model parsed spec literals, while
-// E2S5 converts resolved strings with per-type options (enum members,
-// port bounds, …). envspec stays untouched; this package imports nothing
-// from it (no cycle possible by construction).
+// Deliberately separate from internal/envspec: E1S2's closed Type enum
+// and Value struct model parsed spec literals, while E2S5 converts
+// resolved strings with per-type options (enum members, port bounds,
+// …). envspec stays untouched; this package imports nothing from it.
 //
-// Pipeline per §4.4: raw string -> trim -> Coercion -> Validation.
-// Every type except string trims leading/trailing whitespace before
-// coercion. Empty (or whitespace-only) values skip type validation
-// entirely; the required/optional policy is decided elsewhere.
+// Pipeline per §4.4: raw string -> trim -> Coercion -> Validation. Every
+// type except string trims whitespace before coercion; empty
+// (or whitespace-only) values skip type validation entirely — the
+// required/optional policy is decided elsewhere.
 package typeconv
 
 import (
@@ -31,21 +30,21 @@ type Converter interface {
 	// TypeName reports the builtin type name (e.g. "port").
 	TypeName() string
 	// Convert coerces and validates raw; raw is guaranteed non-empty
-	// (the empty-value rule is handled by the registry). Non-string
-	// types receive pre-trimmed input (§4.4); string sees raw verbatim.
+	// (the empty-value rule lives in the registry). Non-string types
+	// receive pre-trimmed input (§4.4); string sees raw verbatim.
 	Convert(raw string) (string, error)
 }
 
 // Factory builds a Converter for one type spec from its positional
-// option arguments (e.g. enum(a,b,c) -> args ["a","b","c"]).
-// Factories validate their options eagerly and return errors for bad
-// specs; per-value errors happen in Convert.
+// option arguments (e.g. enum(a,b,c) -> args ["a","b","c"]). Factories
+// validate their options eagerly and return errors for bad specs; per-
+// value errors happen in Convert.
 type Factory func(args []string) (Converter, error)
 
-// Registry maps type names to factories. The default registry carries the
-// ten core scalar types; Register plugs additional types in additively
-// (specialized scalar types and composites are documented follow-ups that
-// use the same schema).
+// Registry maps type names to factories. The default registry carries
+// the ten core scalar types; Register plugs additional types in
+// additively (specialized scalar types and composites are documented
+// follow-ups that use the same schema).
 type Registry struct {
 	factories map[string]Factory
 }
@@ -58,9 +57,9 @@ func NewRegistry() *Registry {
 	return r
 }
 
-// Register adds a factory under name. It fails on empty names and on
-// names that are already registered (builtins included), so a plug-in can
-// never silently shadow a builtin.
+// Register adds a factory under name; it fails on empty names and on
+// names that are already registered (builtins included), so a plug-in
+// can never silently shadow a builtin.
 func (r *Registry) Register(name string, f Factory) error {
 	if name == "" {
 		return fmt.Errorf("typeconv: empty type name")
@@ -161,8 +160,7 @@ func ParseSpec(s string) (Spec, error) {
 	}
 	body := spec[open+1 : len(spec)-1]
 	if strings.ContainsAny(body, "()") {
-		// Nested parentheses are a documented limitation; a future
-		// full option syntax may revisit this.
+		// Nested parentheses are a documented limitation.
 		return Spec{}, fmt.Errorf("typeconv: nested parentheses not supported in type spec %q", s)
 	}
 	args := []string{}
