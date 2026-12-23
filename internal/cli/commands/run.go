@@ -177,7 +177,7 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 		for _, warning := range cfg.Warnings {
 			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 		}
-		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		res, err = resolve.NewEngine(newLockOption(stderr), newCacheOption(&ra.CacheFlags)).Resolve(cfg)
 		if err != nil {
 			// §6.2: resolve errors can quote raw values — scrub secrets
 			// with the *** placeholder.
