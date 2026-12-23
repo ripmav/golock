@@ -39,8 +39,12 @@
 // different value per project — without the source in the key, two
 // projects with the same item key and an identical wrapped expression
 // would collide on one store key and the second project would silently
-// receive the first project's value. Editing the wrapped expression (a
-// different command, prompt, ref or argument) changes the fingerprint,
+// receive the first project's value. The source is folded in as an
+// ABSOLUTE path (bug review round 2): the load path keeps it as given
+// and the CLI defaults it to ".", so a raw relative spelling would
+// collide across projects in the default flow. Editing the wrapped
+// expression (a different command, prompt, ref or argument) changes
+// the fingerprint,
 // so the new expression reads a different cache key — the old entry is
 // bypassed automatically (it expires by TTL in the background). An
 // explicit key= BYPASSES auto-invalidation by design: the entry is
@@ -115,7 +119,9 @@ const (
 	// autoFingerprintSalt domain-separates the auto-invalidation
 	// fingerprint (bump on canonical-form changes; v2 folds the item's
 	// source file into the fingerprint input — E9S2 bug review 1,
-	// bug 1 — so v1 entries are bypassed, not migrated).
+	// bug 1 — so v1 entries are bypassed, not migrated; round 2 folds
+	// it in as an ABSOLUTE path, bypassing relative-spelling entries
+	// without a further bump).
 	autoFingerprintSalt = "golock-cache-auto-v2"
 )
 
@@ -375,11 +381,11 @@ func cachedString(ctx context.Context, store cache.Store, key string) (string, b
 
 // cacheKeyFor computes the store key of a cache() resolution: an
 // explicit key= pins the entry (bypassing auto-invalidation), without
-// one the key is derived from the item (key + source file) plus the
-// fingerprint of the wrapped expression (editing the expression — or
-// moving the item to another project file — changes the key; the
-// source scopes the auto key to the project, E9S2 bug review 1,
-// bug 1).
+// one the key is derived from the item (key + ABSOLUTE source file) plus
+// the fingerprint of the wrapped expression (editing the expression — or
+// moving the item to another project file — changes the key; the source
+// scopes the auto key to the project, E9S2 bug review 1, bug 1; the
+// absolute spelling scopes it in the default flow too, bug review round 2).
 func cacheKeyFor(item *load.Item, wrapped envspec.Expr, key string, hasKey bool) string {
 	if hasKey {
 		return keyPrefix + key
@@ -388,6 +394,23 @@ func cacheKeyFor(item *load.Item, wrapped envspec.Expr, key string, hasKey bool)
 	if item != nil {
 		itemKey = item.Key
 		itemSource = item.Source
+	}
+	// Fold in the ABSOLUTE source path (E9S2 bug review round 2, bug 1
+	// fix incomplete): the load path keeps the source AS GIVEN, and every
+	// CLI command defaults the data path to ".", so in the default flow
+	// (golock run/freeze with no path arg) every project's item Source is
+	// the same relative ".env.schema" — a raw relative spelling would
+	// still collide across projects. Abs resolves against the cwd (the
+	// project directory), so projects diverge; already-absolute spellings
+	// are unchanged (existing correct entries survive), and relative-
+	// spelling entries written before this change are bypassed
+	// automatically (the hash input changes — no extra salt bump needed).
+	// An empty Source (hand-built items only; load always sets it)
+	// degrades to cwd-scoping.
+	if itemSource != "" {
+		if abs, err := filepath.Abs(itemSource); err == nil {
+			itemSource = abs
+		}
 	}
 	// The fingerprint covers the item's source file as well as the
 	// expression: the store is shared per user, and a context-dependent

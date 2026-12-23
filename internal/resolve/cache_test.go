@@ -626,6 +626,59 @@ func TestCacheAutoKeyIsProjectScoped(t *testing.T) {
 	}
 }
 
+// TestCacheAutoKeyDefaultFlowIsCwdScoped is the regression test for E9S2
+// bug review round 2 (bug 1, fix incomplete): the load path keeps the
+// item source AS GIVEN and every CLI command defaults the data path to
+// ".", so in the default flow (golock run/freeze with no path arg) every
+// project's item Source is the same relative ".env.schema". The
+// fingerprint must fold in the ABSOLUTE source (resolved against the
+// cwd = the project directory) — with the raw relative spelling the two
+// projects still collide on one store key.
+//
+// Deliberately NOT t.Parallel: the test changes the process working
+// directory and os.Chdir is process-global; the test runner runs
+// non-parallel tests exclusively, so no other test observes the
+// changed cwd.
+func TestCacheAutoKeyDefaultFlowIsCwdScoped(t *testing.T) {
+	ex, err := envspec.ParseValueExpr(`$(git rev-parse HEAD)`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	// The default flow's item: the source path as given ("." joined
+	// with the base file name), identical in every project.
+	item := &load.Item{Key: "COMMIT", Source: ".env.schema"}
+	absItem := &load.Item{Key: "COMMIT", Source: filepath.Join("/proj", "a", ".env.schema")}
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+	projA, projB := t.TempDir(), t.TempDir()
+
+	if err := os.Chdir(projA); err != nil {
+		t.Fatalf("chdir projA: %v", err)
+	}
+	keyA := cacheKeyFor(item, ex, "", false)
+	absKeyA := cacheKeyFor(absItem, ex, "", false)
+
+	if err := os.Chdir(projB); err != nil {
+		t.Fatalf("chdir projB: %v", err)
+	}
+	keyB := cacheKeyFor(item, ex, "", false)
+	if keyA == keyB {
+		t.Errorf("default-flow auto keys collide across projects: %q (the raw relative source is not cwd-scoped)", keyA)
+	}
+	// Stability within one cwd.
+	if again := cacheKeyFor(item, ex, "", false); again != keyB {
+		t.Errorf("same cwd derived different keys: %q vs %q", again, keyB)
+	}
+	// An already-absolute source is cwd-independent: existing correct
+	// entries survive the change.
+	if absKeyB := cacheKeyFor(absItem, ex, "", false); absKeyB != absKeyA {
+		t.Errorf("absolute-source key changed with the cwd: %q vs %q", absKeyA, absKeyB)
+	}
+}
+
 // TestCacheNoCrossProjectValueCollision is the behavioral form of bug
 // 1: a context-dependent expression — $(cat <marker>) stands in for
 // $(git rev-parse HEAD) / $(pwd), whose value depends on the project —
