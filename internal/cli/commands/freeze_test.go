@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ripmav/golock/internal/blobcrypto"
+	"github.com/ripmav/golock/internal/cache"
 	"github.com/ripmav/golock/internal/cli"
 	"github.com/ripmav/golock/internal/freeze"
 	"github.com/ripmav/golock/testing/cryptotest"
@@ -323,6 +324,42 @@ func TestFreezeGolockValuesDecrypted(t *testing.T) {
 	// no credentials (the core E6S2 promise).
 	if got := doc.Config["TOKEN"].Value; got != "s3cret-frozen" {
 		t.Errorf("TOKEN = %q, want s3cret-frozen (decrypted at freeze)", got)
+	}
+}
+
+// TestFreezeCacheResolverSchema is the regression test for E9S2 bug
+// review 1 (bug 2): the freeze engine must carry the cache() resolver
+// wiring like every other resolve engine (D-7) — before the fix the
+// whole freeze run failed on any cache() schema with `resolver "cache"
+// is not registered`. Runs without a cache key (memory store, no
+// files) and with --skip-cache (disabled store).
+func TestFreezeCacheResolverSchema(t *testing.T) {
+	t.Setenv(cache.KeyEnvVar, "") // unset: the auto policy falls to memory.
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"plain", nil},
+		{"skip-cache", []string{"--skip-cache"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFreezeSource(t, t.TempDir(), "SECRET=cache($(echo frozen-cached),ttl=1h)\n")
+			t.Setenv("GOLOCK_ENV", "")
+
+			args := append([]string{"freeze"}, tc.extra...)
+			args = append(args, dir)
+			code, _, stderr := runFreezeCmd(t, testBlobKey, args...)
+			if code != 0 {
+				t.Fatalf("freeze exit = %d, want 0 (stderr: %s)", code, stderr)
+			}
+			if strings.Contains(stderr, "not registered") {
+				t.Errorf("stderr = %q, want no resolver-not-registered error", stderr)
+			}
+			doc := decodeFrozenFile(t, filepath.Join(dir, freeze.DefaultFileName), testBlobKey)
+			if got := doc.Config["SECRET"].Value; got != "frozen-cached" {
+				t.Errorf("SECRET = %q, want frozen-cached", got)
+			}
+		})
 	}
 }
 
