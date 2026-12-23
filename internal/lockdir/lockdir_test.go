@@ -229,6 +229,88 @@ func TestHeartbeatRefreshesOwner(t *testing.T) {
 	})
 }
 
+// TestHeartbeatSurvivesTransientErrors is the regression test for E9S2
+// bug review 1 (bug 3): a transient read/write failure must NOT kill
+// the heartbeat goroutine — the holder is still working, and going
+// quiet would make the lock look stale after StaleAfter and invite a
+// reclaim (two concurrent holders). Only the stop channel (Release),
+// a token mismatch (reclaimed and reacquired by someone else) or
+// errStolen stop the beating.
+func TestHeartbeatSurvivesTransientErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// No Now injection: inside the bubble time.Now is the fake
+		// clock, which advances with the sleeps below — the tick
+		// schedule below is therefore deterministic.
+		dir := t.TempDir()
+		l, err := Acquire(context.Background(), Options{
+			Dir:               dir,
+			Name:              "transient",
+			HeartbeatInterval: time.Second,
+		})
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		path := lockPath(dir, "transient")
+		ownerPath := filepath.Join(path, ownerFileName)
+
+		// Beats land normally (ticks at t=1s and t=2s of the bubble).
+		time.Sleep(2500 * time.Millisecond)
+		synctest.Wait()
+		before := readOwnerFile(t, path)
+
+		// Transient failure window: the owner document is unreadable
+		// for three ticks (an ENOSPC/EIO-class read failure stand-in).
+		backup := ownerPath + ".bak"
+		if err := os.Rename(ownerPath, backup); err != nil {
+			t.Fatalf("hide owner file: %v", err)
+		}
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+
+		// The document is back: the heartbeat MUST resume (before the
+		// fix the goroutine died on the first failed read and the
+		// heartbeat stayed frozen at `before`).
+		if err := os.Rename(backup, ownerPath); err != nil {
+			t.Fatalf("restore owner file: %v", err)
+		}
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		after := readOwnerFile(t, path)
+		if after.Heartbeat == before.Heartbeat {
+			t.Errorf("heartbeat stopped across a transient error: %q (want it to keep beating)", after.Heartbeat)
+		}
+		if after.Token != before.Token {
+			t.Errorf("token changed across transient errors: %q -> %q", before.Token, after.Token)
+		}
+
+		// A genuine lock loss (reclaimed and reacquired by someone
+		// else) still stops the beating: no further writes land.
+		own := after
+		own.Token = "new-holder"
+		data, err := json.Marshal(own)
+		if err != nil {
+			t.Fatalf("marshal owner: %v", err)
+		}
+		if err := os.WriteFile(ownerPath, data, ownerFilePerm); err != nil {
+			t.Fatalf("rewrite owner: %v", err)
+		}
+		lost := readOwnerFile(t, path)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if got := readOwnerFile(t, path); got.Heartbeat != lost.Heartbeat {
+			t.Errorf("heartbeat kept beating after the lock was lost: %q -> %q", lost.Heartbeat, got.Heartbeat)
+		}
+		// The simulated new holder owns the lock now: Release must
+		// report ErrLost and leave its directory alone.
+		if err := l.Release(); !errors.Is(err, ErrLost) {
+			t.Fatalf("Release err = %v, want ErrLost", err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatalf("cleanup: %v", err)
+		}
+	})
+}
+
 func TestReleaseAfterReclaimDoesNotRemoveNewOwner(t *testing.T) {
 	dir := t.TempDir()
 	l, err := Acquire(context.Background(), Options{Dir: dir, Name: "race"})
