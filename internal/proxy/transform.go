@@ -24,12 +24,94 @@ package proxy
 // §7.2: injection is for verified public TLS hosts only).
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"hash"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 )
+
+// TransformSignatureHeader is the header the built-in HMAC schemes
+// (hmac-sha256, hmac-sha512) set on the final outbound request; the
+// value is "<algorithm>=<hex signature>" (algorithm: sha256, sha512).
+const TransformSignatureHeader = "X-Golock-Signature"
+
+// init registers the built-in transform schemes through the public
+// registry API (the same one plugins use). The registration failure
+// paths are unreachable program errors (fresh names, non-nil apply),
+// so init panics on them rather than running with a missing scheme.
+func init() {
+	register := func(name, description string, apply TransformSchemeApply) {
+		if err := RegisterProxyTransformScheme(name, description, apply); err != nil {
+			panic("proxy: registering built-in transform scheme: " + err.Error())
+		}
+	}
+	register("hmac-sha256",
+		"HMAC-SHA-256 over the canonical outbound request ("+TransformSignatureHeader+": sha256=<hex>)",
+		hmacSchemeApply(sha256.New, "sha256"))
+	register("hmac-sha512",
+		"HMAC-SHA-512 over the canonical outbound request ("+TransformSignatureHeader+": sha512=<hex>)",
+		hmacSchemeApply(sha512.New, "sha512"))
+	register("http-basic",
+		"HTTP Basic auth header from a \"user:password\" credential",
+		httpBasicSchemeApply)
+}
+
+// hmacSchemeApply returns the apply function of an HMAC signature
+// scheme: it computes the HMAC of the canonical outbound request
+// (CanonicalRequest) with the transform credential and sets
+// TransformSignatureHeader to "<prefix>=<hex>".
+func hmacSchemeApply(newHash func() hash.Hash, prefix string) TransformSchemeApply {
+	return func(out *OutboundRequest, secret string) error {
+		mac := hmac.New(newHash, []byte(secret))
+		_, _ = mac.Write([]byte(CanonicalRequest(out)))
+		out.Header.Set(TransformSignatureHeader, prefix+"="+hex.EncodeToString(mac.Sum(nil)))
+		return nil
+	}
+}
+
+// httpBasicSchemeApply sets the Authorization header to HTTP Basic
+// credentials built from the transform credential: the credential is
+// read as "user:password" (split at the FIRST colon); a credential
+// without a colon is the user with an empty password. The boundary
+// owns the Authorization header for http-basic rules — any header the
+// child sent (or that substitution placed) is overwritten.
+func httpBasicSchemeApply(out *OutboundRequest, secret string) error {
+	user, pass, _ := strings.Cut(secret, ":")
+	encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+	out.Header.Set("Authorization", "Basic "+encoded)
+	return nil
+}
+
+// CanonicalRequest builds the canonical request string the built-in
+// HMAC schemes sign (clean-room definition, documented in
+// docs/tasks/E11S3.log.md):
+//
+//	METHOD \n URI \n HOST \n BODY_SHA256
+//
+// METHOD is the upper-case method, URI is the final path plus the
+// encoded query ("?" + RawQuery when non-empty), HOST is the dial
+// target "host:port" (the verified CONNECT host), BODY_SHA256 is the
+// lower-case hex SHA-256 of the final outbound body (the empty body
+// hashes to the SHA-256 of the empty string).
+//
+// Headers are deliberately NOT part of the canonical request: wire
+// framing and hop-by-hop headers added by the forward path would make
+// the signature unverifiable at the origin. A scheme that needs a
+// richer canonical form (SigV4-shaped: canonical headers, timestamps,
+// credential scope) defines it in its own apply function and registers
+// it through the plugin registry — that is the aws-sigv4 extension
+// point (BACKLOG, not shipped).
+func CanonicalRequest(out *OutboundRequest) string {
+	bodyHash := sha256.Sum256(out.Body)
+	return strings.Join([]string{out.Method, out.URI(), out.Host, hex.EncodeToString(bodyHash[:])}, "\n")
+}
 
 // OutboundRequest is the final outbound request handed to a transform
 // scheme: everything the scheme may sign or authenticate, materialised
