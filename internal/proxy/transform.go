@@ -24,6 +24,7 @@ package proxy
 // §7.2: injection is for verified public TLS hosts only).
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -31,6 +32,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -244,4 +246,101 @@ func ProxyTransformSchemes() []TransformSchemeInfo {
 		return strings.Compare(a.Name, b.Name)
 	})
 	return out
+}
+
+// applyTransforms applies every matched rule's transform at the
+// network boundary (E11S3): each matched transform rule consumes its
+// credential (the attached item's secret, or — for a detached rule —
+// the first listed key) and authenticates the FINAL outbound request
+// (after substitution) in place. It returns a value-free audit reason
+// (the audit log never carries values) plus the full error for the
+// warn log; both are empty/nil when no matched rule carries a
+// transform or every transform applied. Fail-closed: any failure
+// refuses the request.
+func (s *Server) applyTransforms(r *http.Request, dec Decision, hostPort string) (auditReason string, err error) {
+	var transformRules []*Rule
+	for _, rule := range dec.Matched {
+		if rule.Transform != nil {
+			transformRules = append(transformRules, rule)
+		}
+	}
+	if len(transformRules) == 0 {
+		return "", nil
+	}
+	st := s.state()
+	// The signature must cover the WHOLE final body: materialise it
+	// (bounded) and restore the stream for the forward path.
+	body, err := readFinalBody(r, s.bodyLimit)
+	if err != nil {
+		return "transform could not read the final request body", err
+	}
+	out := &OutboundRequest{
+		Method:   r.Method,
+		Host:     hostPort,
+		Path:     r.URL.Path,
+		RawQuery: r.URL.RawQuery,
+		Header:   r.Header,
+		Body:     body,
+	}
+	for _, rule := range transformRules {
+		key := transformCredentialKey(rule)
+		secret := st.secrets[key]
+		if secret == "" {
+			// The credential is consumed at the boundary; without it
+			// there is nothing to sign with — refuse (fail-closed).
+			return fmt.Sprintf("transform credential for item %q unavailable (rule %s)", key, rule.ID),
+				fmt.Errorf("transform rule %s: the credential for item %q is unset or empty", rule.ID, key)
+		}
+		apply, ok := LookupProxyTransformScheme(rule.Transform.Scheme)
+		if !ok {
+			// The policy compile validates the scheme against the
+			// registry; a miss here means the policy was compiled
+			// against a different registry state — refuse.
+			return fmt.Sprintf("unknown transform scheme %q (rule %s)", rule.Transform.Scheme, rule.ID),
+				fmt.Errorf("transform rule %s: scheme %q is not registered", rule.ID, rule.Transform.Scheme)
+		}
+		if applyErr := apply(out, secret); applyErr != nil {
+			// Scheme errors are value-free by contract, but the audit
+			// reason stays structurally safe: only the scheme name and
+			// the rule ID are recorded; the full detail goes to the
+			// warn log alone.
+			return fmt.Sprintf("transform scheme %q failed (rule %s)", rule.Transform.Scheme, rule.ID),
+				fmt.Errorf("transform rule %s: scheme %q: %w", rule.ID, rule.Transform.Scheme, applyErr)
+		}
+	}
+	return "", nil
+}
+
+// transformCredentialKey returns the item whose secret the rule's
+// transform consumes: the attached item, or — for a detached rule —
+// the first listed key (the compile validation guarantees one of the
+// two exists; an empty result fails closed at the boundary).
+func transformCredentialKey(rule *Rule) string {
+	if rule.ItemKey != "" {
+		return rule.ItemKey
+	}
+	if len(rule.Keys) > 0 {
+		return rule.Keys[0]
+	}
+	return ""
+}
+
+// readFinalBody materialises the final outbound request body for the
+// transform: it reads the body as it stands AFTER substitution
+// (bounded by limit), refuses oversized bodies (a signature must cover
+// the WHOLE body — fail closed) and restores the stream so the forward
+// path sends exactly these bytes.
+func readFinalBody(r *http.Request, limit int64) ([]byte, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("proxy: reading the request body for the transform: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("proxy: the request body exceeds the %d byte transform body limit", limit)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return data, nil
 }

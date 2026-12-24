@@ -21,9 +21,10 @@
 //
 // The rules engine (attached @proxy / detached header rules),
 // substitution targets, placeholders and egress modes live here too
-// (rules.go, policy.go, placeholder.go, substitute.go). Approvals and
-// transforms are parsed/validated in envspec but their behaviour is
-// deferred to E11S2/E11S3.
+// (rules.go, policy.go, placeholder.go, substitute.go). Approvals
+// (E11S2) and transforms (E11S3 — transform.go: scheme registry +
+// boundary consumption of the transform credential) are parsed in
+// envspec and implemented here.
 package proxy
 
 import (

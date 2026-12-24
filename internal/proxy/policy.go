@@ -293,13 +293,24 @@ func egressMode(s string) EgressMode {
 // that can never be substituted (never-substitute headers) are
 // reported through warn: they compile but no-op at substitution time
 // (IsNeverSubstitute wins), so the config author needs to know.
+// Transform options are validated against the scheme registry here:
+// an unregistered scheme is a compile error (clear, fail-fast — the
+// request pipeline never sees it).
 func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format string, args ...any)) ([]*Rule, error) {
 	if spec == nil {
 		return nil, nil
 	}
-	out := []*Rule{ruleFromSpec(spec, itemKey)}
+	own, err := ruleFromSpec(spec, itemKey)
+	if err != nil {
+		return nil, err
+	}
+	out := []*Rule{own}
 	for _, nested := range spec.Rules {
-		out = append(out, ruleFromSpec(nested, itemKey))
+		r, err := ruleFromSpec(nested, itemKey)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	if warn == nil {
 		warn = func(string, ...any) {}
@@ -318,9 +329,9 @@ func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format
 	return out, nil
 }
 
-func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
+func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) (*Rule, error) {
 	r := &Rule{
-		ID:      RuleID(itemKey, spec.Domain, spec.Path, spec.Method, spec.Block, spec.Keys),
+		ID:      RuleID(itemKey, spec.Domain, spec.Path, spec.Method, spec.Block, spec.Keys, transformSchemeOf(spec)),
 		ItemKey: itemKey,
 		Domains: slices.Clone(spec.Domain),
 		Path:    spec.Path,
@@ -339,5 +350,26 @@ func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
 		}
 		r.Approval = &RuleApproval{Enabled: true, Each: each, MaxDuration: spec.Approval.MaxDuration}
 	}
-	return r
+	if spec.Transform != nil && spec.Transform.Scheme != "" {
+		scheme := spec.Transform.Scheme
+		// The transform credential must be resolvable: the attached
+		// item, or (detached rule) the first listed key.
+		if itemKey == "" && len(spec.Keys) == 0 {
+			return nil, fmt.Errorf("proxy: transform on a detached rule requires an attached item or at least one key (the transform credential)")
+		}
+		if _, ok := LookupProxyTransformScheme(scheme); !ok {
+			return nil, fmt.Errorf("proxy: unknown transform scheme %q (registered schemes: %s)", scheme, strings.Join(ProxyTransformSchemeNames(), ", "))
+		}
+		r.Transform = &RuleTransform{Scheme: scheme}
+	}
+	return r, nil
+}
+
+// transformSchemeOf returns the rule spec's transform scheme ("" when
+// the spec has none).
+func transformSchemeOf(spec *envspec.ProxyRuleSpec) string {
+	if spec.Transform == nil {
+		return ""
+	}
+	return spec.Transform.Scheme
 }
