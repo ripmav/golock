@@ -534,10 +534,14 @@ func TestServerPermissiveUnmatchedTunnelsBlindly(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
 
-	// A plain echo listener on a rule-less loopback address.
-	echoLn, err := net.Listen("tcp", "127.0.0.2:0")
+	// A plain echo listener on a rule-less loopback address: the IPv6
+	// loopback [::1] does not match the rule domain (127.0.0.1) but is
+	// loopback-resolvable on every platform (127.0.0.2 is not
+	// guaranteed, e.g. macOS — a skip there would silently drop this
+	// coverage, so a listen failure is a hard error).
+	echoLn, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
-		t.Skipf("127.0.0.2 not available: %v", err)
+		t.Fatalf("listen [::1]: %v", err)
 	}
 	defer func() { _ = echoLn.Close() }()
 	go func() {
