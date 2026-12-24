@@ -232,3 +232,13 @@ func openAppend(path string) (*os.File, int64, error) {
 	}
 	return f, st.Size(), nil
 }
+
+// ParseAuditEntry parses one NDJSON audit log line (the CLI audit
+// viewer).
+func ParseAuditEntry(line string) (AuditEntry, error) {
+	var e AuditEntry
+	if err := json.Unmarshal([]byte(line), &e); err != nil {
+		return AuditEntry{}, fmt.Errorf("proxy: parsing audit entry: %w", err)
+	}
+	return e, nil
+}

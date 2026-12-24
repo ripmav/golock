@@ -42,6 +42,13 @@ type Command struct {
 	// inside Run is converted to an error the same way, so a buggy
 	// command implementation never crashes the CLI.
 	Run func(args any) error
+	// RunPath is the alternative to Run for command GROUPS with nested
+	// subcommands (kong pre-allocates every pointer cmd field, so the
+	// Args struct alone cannot reveal the selection): it receives the
+	// parsed Args plus the selected nested command names below the
+	// command itself (e.g. ["grant", "add"]). When set, App.Run calls
+	// it instead of Run. Panics are converted like in Run.
+	RunPath func(args any, selected []string) error
 }
 
 // Registry holds the registered commands; commands become part of the
@@ -132,11 +139,11 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "%s: missing command\n", AppName)
 		return 1
 	}
-	if cmd.Run == nil {
+	if cmd.Run == nil && cmd.RunPath == nil {
 		_, _ = fmt.Fprintf(stderr, "%s: command %q is not implemented\n", AppName, cmd.Name)
 		return 1
 	}
-	if err := safeRun(cmd); err != nil {
+	if err := runCommand(cmd, res.ctx); err != nil {
 		if exitErr, ok := errors.AsType[*ExitError](err); ok {
 			// Command-requested exit code (WP E3S3 run): a non-zero
 			// child exit is a result, reported silently.
@@ -148,17 +155,42 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 	return 0
 }
 
-// safeRun executes cmd.Run, converting a panic inside the command
-// implementation into an error — App.Run's "never panics" contract:
-// a buggy registered command is reported like any other error instead
-// of crashing with a stack trace.
-func safeRun(cmd *Command) (err error) {
+// runCommand dispatches the selected command: RunPath (command groups
+// with nested subcommands; see Command.RunPath) or Run. A panic inside
+// the command implementation becomes an error — App.Run's "never
+// panics" contract: a buggy registered command is reported like any
+// other error instead of crashing with a stack trace.
+func runCommand(cmd *Command, ctx *kong.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("command %q panicked: %v", cmd.Name, r)
 		}
 	}()
-	return cmd.Run(cmd.Args)
+	if cmd.RunPath == nil {
+		return cmd.Run(cmd.Args)
+	}
+	return cmd.RunPath(cmd.Args, selectedCommands(cmd.Name, ctx))
+}
+
+// selectedCommands returns the nested command names selected below the
+// command itself (for "proxy grant add" with name "proxy":
+// ["grant", "add"]).
+func selectedCommands(name string, ctx *kong.Context) []string {
+	var out []string
+	seenSelf := false
+	for _, p := range ctx.Path {
+		if p.Command == nil {
+			continue
+		}
+		if !seenSelf {
+			if p.Command.Name == name {
+				seenSelf = true
+			}
+			continue
+		}
+		out = append(out, p.Command.Name)
+	}
+	return out
 }
 
 // build creates the kong parser: strict flags (kong default rejects

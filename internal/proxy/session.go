@@ -192,6 +192,10 @@ func (s *SessionStore) GrantsFile() string { return filepath.Join(s.dirPath(), "
 // CAFile returns the daemon CA certificate path.
 func (s *SessionStore) CAFile() string { return filepath.Join(s.dirPath(), "ca.pem") }
 
+// DaemonLogFile returns the daemon process log path (stdout/stderr of
+// the background daemon; `proxy start` redirects them there).
+func (s *SessionStore) DaemonLogFile() string { return filepath.Join(s.dirPath(), "daemon.log") }
+
 // LoadSession reads the session record. A missing record surfaces as
 // fs.ErrNotExist.
 func (s *SessionStore) LoadSession() (*Session, error) {
@@ -389,3 +393,6 @@ func SessionFromPolicy(id, dir string, p *Policy) *Session {
 		Items:       items,
 	}
 }
+
+// StateDir returns the per-directory state directory path.
+func (s *SessionStore) StateDir() string { return s.dirPath() }
