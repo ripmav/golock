@@ -39,5 +39,8 @@ func main() {
 	// WP E7S1: the scan command (leak prevention: resolved sensitive
 	// values as substrings in the project files).
 	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
+	// WP E9S3: the cache command (status/clear/browser over the disk
+	// cache of the current cache key).
+	registry.Register(commands.NewCacheCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
