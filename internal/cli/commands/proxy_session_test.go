@@ -340,8 +340,10 @@ func TestProxyReloadHumanTerminalSignalsDaemon(t *testing.T) {
 // a real terminal check — /dev/null stdin (the agent context under
 // systemd, nohup and CI) is refused and logged even though the coarse
 // char-device approximation (defaultIsTTY) would pass it.
+//
+// NOT t.Parallel(): the test mutates the global os.Stdin, which must
+// not race with concurrently running tests.
 func TestProxyReloadRefusesDevNullStdin(t *testing.T) {
-	t.Parallel()
 	dir := fixtureDir(t, proxyFixture)
 	stateDir := filepath.Join(t.TempDir(), "state")
 	// A run first, so a session record + audit log exist.
