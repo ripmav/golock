@@ -99,6 +99,13 @@ type Session struct {
 	// Fingerprint is the schema fingerprint of the running policy
 	// (hot reload requires an unchanged fingerprint).
 	Fingerprint string `json:"fingerprint"`
+	// RunSuffix is the policy's per-run placeholder suffix. The
+	// fingerprint is suffix-dependent (generic placeholders embed it),
+	// so a fresh run that compares its schema fingerprint against this
+	// record (hot reload, the attach drift gate) recompiles with THIS
+	// suffix. It is not a secret: it shapes placeholders the child
+	// holds anyway.
+	RunSuffix string `json:"runSuffix,omitempty"`
 	// Items maps item keys to their child-visible decisions.
 	Items map[string]SessionItem `json:"items,omitempty"`
 }
@@ -390,6 +397,7 @@ func SessionFromPolicy(id, dir string, p *Policy) *Session {
 		Egress:      p.Egress().String(),
 		Reload:      p.Reload(),
 		Fingerprint: p.Fingerprint(),
+		RunSuffix:   p.runSuffix,
 		Items:       items,
 	}
 }

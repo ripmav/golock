@@ -164,6 +164,52 @@ func TestProxyRunAttachesToDaemon(t *testing.T) {
 	}
 }
 
+// TestProxyRunAttachRefusedOnSchemaDrift pins the HIGH-severity fix:
+// a schema edit AFTER the daemon started changes the fingerprint, and
+// the daemon's session record never learns the new items (hot reload
+// refuses fingerprint drift). Attaching would derive the child surface
+// from the stale record and hand the child the REAL value of the new
+// item (the attach decision used to run BEFORE the policy was compiled,
+// with no fingerprint check); the run must refuse the attach and
+// continue inline (fresh policy → placeholder for the new item).
+func TestProxyRunAttachRefusedOnSchemaDrift(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t, proxyFixture)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	store, _ := startFixtureDaemon(t, dir, stateDir)
+	info, err := store.LiveDaemon(t.Context())
+	if err != nil || info == nil {
+		t.Fatalf("daemon not live: %v", err)
+	}
+	daemonURL := "http://" + info.Host + ":" + itoaPort(info.Port)
+
+	// Schema drift: a NEW sensitive item after the daemon started.
+	drift := proxyFixture + "\n# @sensitive\nPROXY_NEW_KEY=sk-drift-secret\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(drift), 0o644); err != nil {
+		t.Fatalf("write drifted fixture: %v", err)
+	}
+
+	code, stdout, stderr := runProxyRunWith(t, dir, stateDir,
+		[]string{"sh", "-c", `echo "PROXY=$HTTP_PROXY"; echo "NEW=$PROXY_NEW_KEY"`})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if strings.Contains(stdout, "sk-drift-secret") {
+		t.Errorf("schema-drifted attach leaked the new item's secret:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "PROXY="+daemonURL) {
+		t.Errorf("child attached to the drifted daemon despite the fingerprint mismatch:\n%s", stdout)
+	}
+	// The inline fallback: the new item carries its generic placeholder
+	// (fresh policy), and the drift warning is surfaced.
+	if !strings.Contains(stdout, "NEW="+proxy.PlaceholderPrefix+"PROXY_NEW_KEY_") {
+		t.Errorf("new item not placeholdered by the inline run:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "drift") {
+		t.Errorf("drift warning missing:\n%s", stderr)
+	}
+}
+
 func TestProxyReloadAgentRefusedAndLogged(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t, proxyFixture)
