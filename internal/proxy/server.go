@@ -369,17 +369,40 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 	rp.ServeHTTP(w, r)
 }
 
-// scrubResponse is the ModifyResponse defense-in-depth scrubber: for
-// small, uncompressed bodies, known secrets are replaced by their
-// placeholders before the response reaches the child.
+// scrubResponse is the ModifyResponse defense-in-depth scrubber: known
+// secrets are replaced by their placeholders before the response
+// reaches the child. Chunked (unknown-length) bodies are stream-scrubbed
+// with a bounded holdback; compressed bodies and bodies larger than
+// scrubMax are skipped with a warning (documented gap — response
+// headers and protocol upgrades are out of scrubbing scope).
 func (s *Server) scrubResponse(resp *http.Response) error {
 	if len(s.scrubOrdered) == 0 {
 		return nil
 	}
-	if resp.ContentLength < 0 || resp.ContentLength > s.scrubMax {
-		return nil
+	host := ""
+	if resp.Request != nil {
+		host = resp.Request.URL.Host
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		// Encoded bodies are not scrubbed: the secrets would not be
+		// findable in the compressed bytes (fail open, documented).
+		s.warn("response scrub skipped for %s: encoded body (%s) is not scrubbed", host, enc)
+		return nil
+	}
+	if resp.ContentLength < 0 {
+		// Chunked / unknown length: stream-scrub with a bounded
+		// holdback (internal/streamredact design) instead of skipping.
+		// The scrubbed length is unknown, so drop the announced framing
+		// and let the server re-frame the response.
+		resp.Body = newScrubReader(resp.Body, s.scrubOrdered, s.scrubSecrets)
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
+		return nil
+	}
+	if resp.ContentLength > s.scrubMax {
+		// Oversized: skipped with a warning (documented gap; extending
+		// the stream scrubber to oversized bodies is a follow-up).
+		s.warn("response scrub skipped for %s: body of %d bytes exceeds the %d byte scrub limit", host, resp.ContentLength, s.scrubMax)
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, s.scrubMax+1))
@@ -387,7 +410,9 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 		return err
 	}
 	if int64(len(data)) > s.scrubMax {
-		// ContentLength lied; restore and skip scrubbing.
+		// ContentLength lied; restore and skip scrubbing (warn so the
+		// gap is visible).
+		s.warn("response scrub skipped for %s: body exceeded the %d byte scrub limit", host, s.scrubMax)
 		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), resp.Body))
 		return nil
 	}
@@ -398,6 +423,135 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(scrubbed))
 	resp.ContentLength = int64(len(scrubbed))
 	return nil
+}
+
+// scrubChunk is the read chunk size of the streaming scrubber.
+const scrubChunk = 32 << 10
+
+// scrubReader stream-scrubs known secrets out of a response body of
+// unknown length (chunked). It mirrors the internal/streamredact
+// holdback design with the same longest-first exact-string matching
+// contract as ScrubBody: bytes are buffered, scrubbed and released,
+// while a trailing run that is a proper prefix of a registered secret
+// is held back until a later read (or the end of the stream) decides
+// it. At end of stream a held-back partial secret is masked with the
+// replacement of the secret it extends (fail-safe, like the
+// streamredact drain).
+//
+// A scrubReader is single-use (one response body) and not safe for
+// concurrent use.
+type scrubReader struct {
+	r       io.ReadCloser
+	ordered []string          // secrets, longest-first
+	toPh    map[string]string // secret -> placeholder
+	maxHold int               // one byte shorter than the longest secret
+
+	chunk []byte // scratch buffer for underlying reads
+	raw   []byte // unscrubbed bytes not yet decided
+	out   []byte // scrubbed bytes ready to read
+	err   error  // first underlying error, if any
+	eof   bool
+}
+
+// newScrubReader returns a scrubReader over r, replacing every
+// occurrence of the longest-first ordered secrets with their
+// placeholder.
+func newScrubReader(r io.ReadCloser, ordered []string, toPh map[string]string) *scrubReader {
+	maxHold := 0
+	if len(ordered) > 0 {
+		maxHold = len(ordered[0]) - 1
+	}
+	return &scrubReader{
+		r:       r,
+		ordered: ordered,
+		toPh:    toPh,
+		maxHold: maxHold,
+		chunk:   make([]byte, scrubChunk),
+	}
+}
+
+// Read implements io.Reader: it returns scrubbed bytes, blocking on
+// the underlying body as needed and holding back any tail that could
+// still grow into a secret.
+func (z *scrubReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(z.out) == 0 && !z.eof {
+		z.fill()
+	}
+	if len(z.out) > 0 {
+		n := copy(p, z.out)
+		z.out = z.out[n:]
+		return n, nil
+	}
+	if z.err != nil {
+		return 0, z.err
+	}
+	return 0, io.EOF
+}
+
+// Close closes the underlying body.
+func (z *scrubReader) Close() error { return z.r.Close() }
+
+// fill pulls one chunk from the underlying body, scrubs everything
+// except the held-back partial-secret tail into out, and ends the
+// stream at EOF or error (masking a residual partial secret).
+func (z *scrubReader) fill() {
+	n, err := z.r.Read(z.chunk)
+	if n > 0 {
+		z.raw = append(z.raw, z.chunk[:n]...)
+		hold := z.retention()
+		if flushable := len(z.raw) - hold; flushable > 0 {
+			z.out = append(z.out, ScrubBody(z.ordered, z.toPh, z.raw[:flushable])...)
+			z.raw = append(z.raw[:0], z.raw[flushable:]...)
+		}
+	}
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, io.EOF) {
+		z.err = err
+	}
+	// End of stream: flush the retained tail. Retention only holds a
+	// proper prefix of a secret, so the tail cannot contain a complete
+	// secret; mask it (fail-safe) like the streamredact drain.
+	if len(z.raw) > 0 {
+		z.out = append(z.out, z.maskTail(z.raw)...)
+		z.raw = z.raw[:0]
+	}
+	z.eof = true
+}
+
+// retention returns how many trailing bytes of raw form a proper
+// prefix of a registered secret (capped at one byte shorter than the
+// longest secret): they cannot be decided yet and must not be
+// released raw.
+func (z *scrubReader) retention() int {
+	limit := min(z.maxHold, len(z.raw))
+	for n := limit; n > 0; n-- {
+		tail := string(z.raw[len(z.raw)-n:])
+		for _, sec := range z.ordered {
+			if len(sec) > n && strings.HasPrefix(sec, tail) {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// maskTail replaces a residual tail (an incomplete secret prefix, see
+// retention) with the replacement of the first registered secret it
+// extends; a tail that continues no secret is released as-is
+// (unreachable through the retention path).
+func (z *scrubReader) maskTail(tail []byte) []byte {
+	s := string(tail)
+	for _, sec := range z.ordered {
+		if len(sec) > len(s) && strings.HasPrefix(sec, s) {
+			return []byte(z.toPh[sec])
+		}
+	}
+	return tail
 }
 
 // handlePlain forwards plain-HTTP (absolute-form) proxy requests

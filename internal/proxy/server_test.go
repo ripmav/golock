@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,6 +44,10 @@ type harnessOpts struct {
 	// publicHost overrides the public-host gate (nil = the default
 	// IsPublicHost checker).
 	publicHost func(string) bool
+	// originChunked makes the origin answer with a chunked body
+	// (written in small flushed pieces, which also splits secrets
+	// across chunk boundaries).
+	originChunked bool
 }
 
 // testHarness wires: fake origin (TLS, certificate minted by the test
@@ -62,6 +67,8 @@ type testHarness struct {
 	captured capturedRequest
 	// originBody is echoed back by the origin (default: ok JSON).
 	originBody string
+	// originChunked forces chunked response framing (see harnessOpts).
+	originChunked bool
 }
 
 func newHarness(t *testing.T, opts harnessOpts) *testHarness {
@@ -101,7 +108,7 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 		t.Fatalf("NewPolicy: %v", err)
 	}
 
-	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy}
+	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy, originChunked: opts.originChunked}
 
 	// Fake origin: TLS server whose certificate is minted by the test
 	// CA for 127.0.0.1; the proxy verifies it against that CA.
@@ -127,7 +134,20 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 			respBody = `{"status":"ok"}`
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, respBody)
+		if h.originChunked {
+			// Chunked framing: write the body in small flushed pieces
+			// (the flushes force chunked encoding; the 4-byte pieces
+			// also split secrets across chunk boundaries).
+			flusher, _ := w.(http.Flusher)
+			for i := 0; i < len(respBody); i += 4 {
+				_, _ = io.WriteString(w, respBody[i:min(i+4, len(respBody))])
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		} else {
+			_, _ = io.WriteString(w, respBody)
+		}
 	}))
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{originCert}}
 	origin.StartTLS()
@@ -741,6 +761,133 @@ func TestServerResponseScrubbing(t *testing.T) {
 	if !strings.Contains(string(body), h.placeholder()) {
 		t.Errorf("response = %q, want the scrubbed placeholder", body)
 	}
+}
+
+func TestServerChunkedResponseScrubbed(t *testing.T) {
+	t.Parallel()
+	// Regression (bug review 1, MED): a chunked (unknown-length) body
+	// echoing a secret used to skip response scrubbing entirely, so the
+	// secret reached the child verbatim. The stream scrubber must catch
+	// it — including when the 4-byte harness chunks split the secret.
+	h := newHarness(t, harnessOpts{
+		publicHost:    func(string) bool { return true },
+		originChunked: true,
+	})
+	h.setOriginBody(`{"token":"` + testSecret + `","pad":"0123456789abcdef"}`)
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), testSecret) {
+		t.Errorf("child saw the secret in the chunked response: %s", body)
+	}
+	if !strings.Contains(string(body), h.placeholder()) {
+		t.Errorf("response = %q, want the scrubbed placeholder", body)
+	}
+}
+
+// chunkPipe is an io.Reader yielding pre-split chunks (one per Read),
+// then io.EOF — used to drive the streaming scrubber with secrets
+// split across chunk boundaries.
+type chunkPipe struct{ chunks [][]byte }
+
+func (c *chunkPipe) Read(p []byte) (int, error) {
+	if len(c.chunks) == 0 {
+		return 0, io.EOF
+	}
+	chunk := c.chunks[0]
+	c.chunks = c.chunks[1:]
+	n := copy(p, chunk)
+	return n, nil
+}
+
+func TestScrubReaderStreamScrub(t *testing.T) {
+	t.Parallel()
+	ordered := []string{"REAL-VALUE-1", "SHORT"}
+	toPh := map[string]string{"REAL-VALUE-1": "PH1", "SHORT": "PH2"}
+
+	t.Run("secret split across chunks is scrubbed", func(t *testing.T) {
+		t.Parallel()
+		z := newScrubReader(io.NopCloser(&chunkPipe{chunks: [][]byte{
+			[]byte("xxx REAL-"),
+			[]byte("VALUE-1 yyy SHORT"),
+		}}), ordered, toPh)
+		got, err := io.ReadAll(z)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != "xxx PH1 yyy PH2" {
+			t.Errorf("got %q, want %q", got, "xxx PH1 yyy PH2")
+		}
+	})
+
+	t.Run("partial secret at end of stream is masked", func(t *testing.T) {
+		t.Parallel()
+		z := newScrubReader(io.NopCloser(&chunkPipe{chunks: [][]byte{
+			[]byte("abc REAL-VAL"),
+		}}), ordered, toPh)
+		got, err := io.ReadAll(z)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != "abc PH1" {
+			t.Errorf("got %q, want %q (the partial secret must be masked)", got, "abc PH1")
+		}
+	})
+
+	t.Run("clean body passes through", func(t *testing.T) {
+		t.Parallel()
+		z := newScrubReader(io.NopCloser(&chunkPipe{chunks: [][]byte{
+			[]byte(`{"status":"ok"}`),
+		}}), ordered, toPh)
+		got, err := io.ReadAll(z)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != `{"status":"ok"}` {
+			t.Errorf("got %q", got)
+		}
+	})
+
+	t.Run("underlying error surfaces after buffered data", func(t *testing.T) {
+		t.Parallel()
+		z := newScrubReader(io.NopCloser(&errReader{first: []byte("data "), err: errBoom}), ordered, toPh)
+		got, err := io.ReadAll(z)
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want %v", err, errBoom)
+		}
+		if string(got) != "data " {
+			t.Errorf("got %q, want the buffered data before the error", got)
+		}
+	})
+}
+
+var errBoom = errors.New("boom")
+
+type errReader struct {
+	first []byte
+	err   error
+	done  bool
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	if !e.done {
+		e.done = true
+		return copy(p, e.first), nil
+	}
+	return 0, e.err
 }
 
 func TestServerPerHostCertMinting(t *testing.T) {
