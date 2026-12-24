@@ -127,7 +127,15 @@ type Rule struct {
 	// A rule with a transform CONSUMES its credential at the network
 	// boundary: the attached item's secret (or, for a detached rule,
 	// the first listed key) authenticates the final outbound request;
-	// the child only ever holds the placeholder (E11S3).
+	// the child only ever holds the placeholder (E11S3). The credential
+	// item must therefore be child-invisible: a sensitive schema item
+	// with a placeholder that is NOT passthrough (the policy compile
+	// refuses otherwise — a child holding the credential could forge
+	// the boundary signature). When several transform rules match one
+	// request, they apply in compile order and the LAST rule wins on a
+	// header its scheme shares with an earlier rule (last-wins; the
+	// compile emits a co-match warning for the realistic
+	// duplicate-rule misconfiguration).
 	Transform *RuleTransform
 }
 

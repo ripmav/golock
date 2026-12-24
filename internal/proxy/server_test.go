@@ -60,6 +60,10 @@ type harnessOpts struct {
 	// (nil = the default API_KEY/OTHER_KEY map); the transform tests
 	// use it for credential-format and credential-unavailable paths.
 	secrets map[string]string
+	// originBody is echoed back by the origin ("" = the default ok
+	// JSON); set BEFORE the server starts (the handler reads it
+	// concurrently) — the encoded-credential scrub test uses it.
+	originBody string
 	// bodyLimit overrides the server body limit (0 = the default);
 	// the oversized-transform test uses a tiny limit.
 	bodyLimit int64
@@ -127,7 +131,7 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 		t.Fatalf("NewPolicy: %v", err)
 	}
 
-	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy, originChunked: opts.originChunked, auditPath: opts.auditPath}
+	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy, originChunked: opts.originChunked, auditPath: opts.auditPath, originBody: opts.originBody}
 
 	// Fake origin: TLS server whose certificate is minted by the test
 	// CA for 127.0.0.1; the proxy verifies it against that CA.

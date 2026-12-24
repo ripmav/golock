@@ -185,3 +185,45 @@ func TestProxyChildEnvSecretsOnlyInMemory(t *testing.T) {
 		t.Error("child env carries private key material")
 	}
 }
+
+// TestProxyChildEnvTransformCredential is the E11S3 bug-review-1
+// regression (bug 2): a transform credential item is a sensitive item,
+// so the child env carries its PLACEHOLDER and never the real
+// credential — the boundary consumes it and the child cannot forge the
+// boundary signature. A transform on a non-sensitive item is refused
+// at policy compile time (the child would hold the real credential).
+func TestProxyChildEnvTransformCredential(t *testing.T) {
+	t.Parallel()
+	const transformFixture = `# golock E11S3 transform fixture
+# @sensitive
+# @proxy={domain="api.example.com", transform={scheme="hmac-sha256"}}
+PROXY_API_KEY=hunter2transform
+`
+	res := map[string]string{"PROXY_API_KEY": "hunter2transform"}
+	cfg := mustLoadConfig(t, transformFixture)
+	policy, err := proxy.NewPolicy(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	env := proxyChildEnv(res, policy, "http://127.0.0.1:1", nil)
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "hunter2transform") {
+		t.Error("child env carries the real transform credential")
+	}
+	if !strings.Contains(joined, "PROXY_API_KEY=golock_placeholder_PROXY_API_KEY_") {
+		t.Error("child env lacks the transform credential's placeholder")
+	}
+
+	// The insecure variant (transform on a non-sensitive item) does
+	// not compile — the child could hold the credential and forge the
+	// signature itself.
+	const publicTransformFixture = `# golock E11S3 public transform fixture
+# @public
+# @proxy={domain="api.example.com", transform={scheme="hmac-sha256"}}
+PROXY_PLAIN=visible
+`
+	cfg2 := mustLoadConfig(t, publicTransformFixture)
+	if _, err := proxy.NewPolicy(cfg2, nil); err == nil {
+		t.Error("want a compile error for a transform on a non-sensitive item")
+	}
+}

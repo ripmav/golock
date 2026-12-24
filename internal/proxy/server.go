@@ -462,7 +462,10 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 	// the boundary cannot authenticate is refused — an unsigned /
 	// unauthenticated request never leaves for a transform rule. The
 	// audit reason is value-free by construction (see applyTransforms).
-	if auditReason, err := s.applyTransforms(r, dec, hostPort); err != nil {
+	// The runtime-state snapshot captured at the top of this request is
+	// passed through: one request uses exactly ONE policy/secrets
+	// generation (a hot reload in between must not mix them).
+	if auditReason, err := s.applyTransforms(r, dec, hostPort, st); err != nil {
 		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleIDs(dec), Decision: AuditTransformDenied, Reason: auditReason})
 		s.warn("transform failed for %s: %v", hostPort, err)
 		http.Error(w, "proxy: transform failed", http.StatusBadGateway)

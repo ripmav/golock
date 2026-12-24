@@ -34,6 +34,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +85,14 @@ func hmacSchemeApply(newHash func() hash.Hash, prefix string) TransformSchemeApp
 // without a colon is the user with an empty password. The boundary
 // owns the Authorization header for http-basic rules — any header the
 // child sent (or that substitution placed) is overwritten.
+//
+// Note: the credential travels the wire base64-ENCODED (the Basic
+// scheme is not encryption). An echoing origin could carry the
+// encoded form back; Policy.ScrubMap therefore also scrubs the
+// base64-encoded credential of http-basic rules from response BODIES
+// (defense in depth). Response headers stay out of scrub scope — an
+// origin that echoes credentials in headers defeats the guarantee
+// (documented limitation, docs/tasks/E11S3.log.md).
 func httpBasicSchemeApply(out *OutboundRequest, secret string) error {
 	user, pass, _ := strings.Cut(secret, ":")
 	encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
@@ -103,6 +112,14 @@ func httpBasicSchemeApply(out *OutboundRequest, secret string) error {
 // lower-case hex SHA-256 of the final outbound body (the empty body
 // hashes to the SHA-256 of the empty string).
 //
+// The URI line is INJECTIVE (origin-verification contract): the
+// (percent-decoded) path is percent-encoded with url.URL.EscapedPath,
+// so no path can smuggle the "?" separator or a newline into the line
+// structure — "/x%3Fy=1" (decoded path "/x?y=1") signs as
+// "/x%3Fy=1", distinct from path "/x" + query "y=1". An origin
+// verifier applies the same encoding to the path it received
+// (url.URL.EscapedPath on the decoded request path) plus the raw query.
+//
 // Headers are deliberately NOT part of the canonical request: wire
 // framing and hop-by-hop headers added by the forward path would make
 // the signature unverifiable at the origin. A scheme that needs a
@@ -110,9 +127,36 @@ func httpBasicSchemeApply(out *OutboundRequest, secret string) error {
 // credential scope) defines it in its own apply function and registers
 // it through the plugin registry — that is the aws-sigv4 extension
 // point (BACKLOG, not shipped).
+//
+// REPLAY LIMITATION (documented decision): the canonical form carries
+// NO timestamp or nonce, so a captured signed request (wire capture,
+// origin logs, an echoed header) replays indefinitely at the origin.
+// This is not a leak and not a child-forgery vector (the child never
+// sees the final outbound request), but the built-in schemes provide
+// NO freshness. Freshness-sensitive users must use a scheme whose
+// canonical form carries a timestamp and credential scope (the
+// aws-sigv4 extension point, BACKLOG) and enforce the freshness window
+// at the origin — that is the designed path, not a built-in option.
 func CanonicalRequest(out *OutboundRequest) string {
 	bodyHash := sha256.Sum256(out.Body)
-	return strings.Join([]string{out.Method, out.URI(), out.Host, hex.EncodeToString(bodyHash[:])}, "\n")
+	return strings.Join([]string{out.Method, canonicalURI(out), out.Host, hex.EncodeToString(bodyHash[:])}, "\n")
+}
+
+// canonicalURI renders the URI line of the canonical form injectively:
+// the path is percent-encoded with url.URL.EscapedPath ("?" and control
+// characters — including a "\n" that would shift the line structure —
+// can never appear unescaped; "/" stays a path separator), then the raw
+// query is appended after a "?" separator when non-empty. The encoding
+// is injective on distinct (Path, RawQuery) pairs: the encoded path
+// contains no unescaped "?", so the FIRST "?" is always the separator,
+// and percent-decoding the encoded path recovers the original path
+// byte-for-byte.
+func canonicalURI(out *OutboundRequest) string {
+	escaped := (&url.URL{Path: out.Path}).EscapedPath()
+	if out.RawQuery == "" {
+		return escaped
+	}
+	return escaped + "?" + out.RawQuery
 }
 
 // OutboundRequest is the final outbound request handed to a transform
@@ -141,7 +185,11 @@ type OutboundRequest struct {
 }
 
 // URI returns the path plus the encoded query ("?" + RawQuery when the
-// query is non-empty).
+// query is non-empty) in its LITERAL wire form. CanonicalRequest applies
+// the injective percent-encoding of the path on top (see there); a
+// plugin scheme that builds its own canonical form should apply
+// url.URL.EscapedPath to out.Path as well if it needs the same
+// injectivity.
 func (o *OutboundRequest) URI() string {
 	if o.RawQuery == "" {
 		return o.Path
@@ -252,12 +300,19 @@ func ProxyTransformSchemes() []TransformSchemeInfo {
 // network boundary (E11S3): each matched transform rule consumes its
 // credential (the attached item's secret, or — for a detached rule —
 // the first listed key) and authenticates the FINAL outbound request
-// (after substitution) in place. It returns a value-free audit reason
-// (the audit log never carries values) plus the full error for the
-// warn log; both are empty/nil when no matched rule carries a
-// transform or every transform applied. Fail-closed: any failure
-// refuses the request.
-func (s *Server) applyTransforms(r *http.Request, dec Decision, hostPort string) (auditReason string, err error) {
+// (after substitution) in place. st is the runtime-state snapshot the
+// request was evaluated against (serveMITMRequest captures ONE
+// snapshot per request: a hot reload between rule evaluation and
+// transform must not mix one policy generation's rules with another
+// generation's secrets). When several transform rules match, they
+// apply in compile order and the LAST one wins on a header its scheme
+// shares with an earlier rule (documented last-wins semantics; the
+// compile-time co-match warning surfaces the likely misconfiguration).
+// It returns a value-free audit reason (the audit log never carries
+// values) plus the full error for the warn log; both are empty/nil
+// when no matched rule carries a transform or every transform applied.
+// Fail-closed: any failure refuses the request.
+func (s *Server) applyTransforms(r *http.Request, dec Decision, hostPort string, st *runtimeState) (auditReason string, err error) {
 	var transformRules []*Rule
 	for _, rule := range dec.Matched {
 		if rule.Transform != nil {
@@ -267,7 +322,18 @@ func (s *Server) applyTransforms(r *http.Request, dec Decision, hostPort string)
 	if len(transformRules) == 0 {
 		return "", nil
 	}
-	st := s.state()
+	// Sign == forward: Go's ReverseProxy rewrites the outbound query
+	// with cleanQueryParams AFTER this function signed (it runs before
+	// Rewrite), re-encoding queries that contain ";", an invalid "%"
+	// escape, or more than 10000 parameters. A signature over the
+	// pre-clean query would not verify at the origin, so such requests
+	// are refused (fail closed) rather than signed over a query the
+	// forward path would mutate. The error is value-free: the query may
+	// carry substituted secrets.
+	if queryWillBeMutatedByForwardPath(r.URL.RawQuery) {
+		return "the request query would be re-encoded by the forward path after signing",
+			fmt.Errorf("transform: the request query contains ';', an invalid %% escape or more than 10000 parameters; the forward path (httputil.ReverseProxy cleanQueryParams) would re-encode it after signing — refusing (fail closed)")
+	}
 	// The signature must cover the WHOLE final body: materialise it
 	// (bounded) and restore the stream for the forward path.
 	body, err := readFinalBody(r, s.bodyLimit)
@@ -309,6 +375,41 @@ func (s *Server) applyTransforms(r *http.Request, dec Decision, hostPort string)
 		}
 	}
 	return "", nil
+}
+
+// queryWillBeMutatedByForwardPath reports whether the forward path
+// (httputil.ReverseProxy in Rewrite mode) rewrites the query after
+// signing: Go's cleanQueryParams re-encodes the outbound query when it
+// contains ";", an invalid "%" escape (a "%" not followed by two hex
+// digits) or more than 10000 parameters, and returns it unchanged
+// otherwise (mirrors net/http/httputil's cleanQueryParams, which is
+// "kept in sync with net/url" and unexported — detection, not
+// re-implementation). A GODEBUG urlmaxqueryparams setting forces the
+// re-encode unconditionally; the default (unset) is what the gates and
+// production runs use.
+func queryWillBeMutatedByForwardPath(query string) bool {
+	if strings.Count(query, "&")+1 > 10000 {
+		return true
+	}
+	for i := 0; i < len(query); {
+		switch query[i] {
+		case ';':
+			return true
+		case '%':
+			if i+2 >= len(query) || !isHexDigit(query[i+1]) || !isHexDigit(query[i+2]) {
+				return true
+			}
+			i += 3
+		default:
+			i++
+		}
+	}
+	return false
+}
+
+// isHexDigit reports whether c is a hex digit.
+func isHexDigit(c byte) bool {
+	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
 }
 
 // transformCredentialKey returns the item whose secret the rule's

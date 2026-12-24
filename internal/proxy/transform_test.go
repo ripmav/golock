@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"hash"
 	"io"
 	"net/http"
@@ -787,4 +788,326 @@ func TestTransformCredentialKey(t *testing.T) {
 	if got := transformCredentialKey(none); got != "" {
 		t.Errorf("credential-less rule key = %q, want empty (fails closed at the boundary)", got)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Bug review 1 regression tests (E11S3 fix round 1).
+// ---------------------------------------------------------------------------
+
+// TestTransformCredentialChildInvisibility (bug 2, MED): the boundary
+// guarantee is "the child never holds the transform credential". A
+// transform whose credential item the child ALSO receives — a
+// non-sensitive item (the child env carries the real value) or a
+// passthrough item (passthrough hands the child the real value) —
+// would let the child forge the boundary signature itself. The policy
+// compile REFUSES such a configuration (fail closed); a valid
+// transform credential is a sensitive item with a placeholder, which
+// is exactly the child-env surface that carries the placeholder and
+// never the secret.
+func TestTransformCredentialChildInvisibility(t *testing.T) {
+	t.Parallel()
+	wantErr := func(t *testing.T, err error, substrings ...string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("want a compile error (fail-closed transform credential validation)")
+		}
+		for _, s := range substrings {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("error %q does not mention %q", err.Error(), s)
+			}
+		}
+	}
+
+	t.Run("non-sensitive credential refused", func(t *testing.T) {
+		t.Parallel()
+		cfg := &load.Config{}
+		cfg.Set(fixtureItem(t, "API_KEY", testSecret,
+			`@public`,
+			`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`,
+		))
+		_, err := NewPolicy(cfg, nil)
+		wantErr(t, err, "transform", "API_KEY")
+	})
+
+	t.Run("passthrough credential refused", func(t *testing.T) {
+		t.Parallel()
+		// Sensitive by default — but passthrough hands the child the
+		// REAL value, placeholder or not.
+		cfg := &load.Config{}
+		cfg.Set(fixtureItem(t, "API_KEY", testSecret,
+			`@proxy=passthrough`,
+			`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`,
+		))
+		_, err := NewPolicy(cfg, nil)
+		wantErr(t, err, "transform", "API_KEY", "passthrough")
+	})
+
+	t.Run("detached credential not a schema item refused", func(t *testing.T) {
+		t.Parallel()
+		cfg := &load.Config{}
+		cfg.RootDecorators = map[string][]*envspec.Decorator{
+			"/proj/.env.schema": {mustDec(t, `@proxy={domain="127.0.0.1", keys=["GHOST_KEY"], transform={scheme="hmac-sha256"}}`)},
+		}
+		_, err := NewPolicy(cfg, nil)
+		wantErr(t, err, "transform", "GHOST_KEY")
+	})
+
+	t.Run("sensitive credential compiles with a placeholder", func(t *testing.T) {
+		t.Parallel()
+		cfg := &load.Config{}
+		cfg.Set(fixtureItem(t, "API_KEY", testSecret,
+			`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`,
+		))
+		policy, err := NewPolicy(cfg, nil)
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		ip := policy.Item("API_KEY")
+		if ip == nil || !ip.Sensitive || ip.Placeholder == "" || ip.Mode == envspec.ProxyModePassthrough {
+			t.Errorf("transform credential item = %+v, want sensitive with a placeholder and no passthrough mode", ip)
+		}
+	})
+}
+
+// TestQueryWillBeMutatedByForwardPath (bug 1, MED, unit): the forward
+// path (httputil.ReverseProxy, Rewrite mode) re-encodes the outbound
+// query with cleanQueryParams AFTER applyTransforms signed; the guard
+// must detect exactly the queries cleanQueryParams would rewrite.
+func TestQueryWillBeMutatedByForwardPath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{"empty", "", false},
+		{"clean", "page=2", false},
+		{"clean multi", "a=1&b=2&c=%2F", false},
+		{"trailing percent", "discount=100%", true},
+		{"invalid hex escape", "a=1%zz", true},
+		{"short escape", "a=1%2", true},
+		{"semicolon", "a=1;b=2", true},
+		{"leading semicolon", ";a=1", true},
+		{"over 10000 params", strings.Repeat("a=1&", 10000) + "a=1", true},
+		{"exactly 10000 params", strings.Repeat("a=1&", 9999) + "a=1", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := queryWillBeMutatedByForwardPath(tc.query); got != tc.want {
+				t.Errorf("queryWillBeMutatedByForwardPath(%q) = %v, want %v", tc.query, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTransformMutatedQueryRefused (bug 1, MED, E2E): a request whose
+// query the forward path would re-encode after signing (invalid "%"
+// escape, ";" separator) is REFUSED (502, fail closed) — the origin
+// never sees a request whose signature would not verify, and the
+// audit log records a value-free transform-denied entry.
+func TestTransformMutatedQueryRefused(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{"invalid percent escape", "/v1/data?discount=100%"},
+		{"semicolon separator", "/v1/data?a=1;b=2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auditPath := filepath.Join(t.TempDir(), "audit.log")
+			h := newHarness(t, harnessOpts{
+				publicHost: func(string) bool { return true },
+				auditPath:  auditPath,
+				sessionID:  "test-session",
+				itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`},
+			})
+			client := h.childClient()
+
+			req, err := http.NewRequest("GET", "https://"+h.originAddr()+tc.query, nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Errorf("status = %d, want 502 (the forward path would re-encode the query after signing)", resp.StatusCode)
+			}
+			h.originMu.Lock()
+			captured := h.captured
+			h.originMu.Unlock()
+			if captured.Method != "" {
+				t.Errorf("the origin saw a request (%s %s?%s) despite the query-mutation refusal", captured.Method, captured.Path, captured.Query)
+			}
+			// The audit log carries the value-free transform-denied entry.
+			data, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatalf("reading the audit log: %v", err)
+			}
+			if !strings.Contains(string(data), AuditTransformDenied) {
+				t.Errorf("the audit log has no %q entry: %s", AuditTransformDenied, data)
+			}
+		})
+	}
+}
+
+// TestCanonicalRequestInjective (bug 4, LOW): the canonical form must
+// not collide across distinct wire requests — a decoded path carrying
+// a "?" (%3F on the wire) must not sign like path+query, and a path
+// carrying a newline (%0A) must not shift the four-line structure.
+func TestCanonicalRequestInjective(t *testing.T) {
+	t.Parallel()
+	// "%3F collision": decoded path "/x?y=1" vs path "/x" + query "y=1".
+	a := CanonicalRequest(&OutboundRequest{Method: "GET", Host: "h:443", Path: "/x?y=1"})
+	b := CanonicalRequest(&OutboundRequest{Method: "GET", Host: "h:443", Path: "/x", RawQuery: "y=1"})
+	if a == b {
+		t.Errorf("canonical forms collide for distinct requests: %q", a)
+	}
+	if !strings.Contains(a, "/x%3Fy=1") {
+		t.Errorf("canonical form %q does not percent-encode the '?' in the path", a)
+	}
+	// "%0A newline injection": the line structure stays intact.
+	c := CanonicalRequest(&OutboundRequest{Method: "GET", Host: "h:443", Path: "/x\nHost: evil"})
+	if parts := strings.Split(c, "\n"); len(parts) != 4 {
+		t.Errorf("canonical form %q does not keep the four-line structure (a path newline must be encoded)", c)
+	}
+	if strings.Contains(c, "\nHost") {
+		t.Errorf("canonical form %q carries an injected line", c)
+	}
+	// The common wire form stays unchanged (plain paths, clean queries).
+	if got := CanonicalRequest(&OutboundRequest{Method: "GET", Host: "h:443", Path: "/v1/data", RawQuery: "page=2"}); !strings.HasPrefix(got, "GET\n/v1/data?page=2\n") {
+		t.Errorf("canonical form %q changed the plain wire form", got)
+	}
+}
+
+// TestScrubCoversEncodedBasicCredential (bug 5, LOW): an http-basic
+// credential travels the wire base64-ENCODED; an echoing origin that
+// carries the encoded form back must not hand the child a decodable
+// credential — the scrub map covers the base64 form of http-basic
+// rule secrets (response headers stay out of scrub scope,
+// documented).
+func TestScrubCoversEncodedBasicCredential(t *testing.T) {
+	t.Parallel()
+	const cred = "basic-user:basic-pass"
+	encoded := base64.StdEncoding.EncodeToString([]byte(cred))
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="http-basic"}}`},
+		secrets:    map[string]string{"API_KEY": cred, "OTHER_KEY": "REAL-VALUE-2"},
+		originBody: `{"echo":"` + encoded + `"}`,
+	})
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), encoded) {
+		t.Errorf("the child received the base64-encoded credential (decodable): %s", body)
+	}
+	if !strings.Contains(string(body), h.placeholder()) {
+		t.Errorf("the encoded credential was not scrubbed to the placeholder: %s", body)
+	}
+}
+
+// TestTransformsUseRequestStateSnapshot (bug 6, LOW): applyTransforms
+// consumes the runtime-state snapshot the request was evaluated
+// against — a Swap between rule evaluation and transform (a hot
+// reload with refreshed secrets) must NOT mix one generation's rules
+// with another generation's secrets.
+func TestTransformsUseRequestStateSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`)
+	st := h.server.state()
+	dec := st.policy.Evaluate("GET", "127.0.0.1", "/v1/data")
+	if len(dec.Matched) == 0 {
+		t.Fatal("no rule matched the test request")
+	}
+	r := httptest.NewRequest("GET", "https://127.0.0.1/v1/data", nil)
+
+	// A hot reload lands between evaluation and transform: the same
+	// policy generation, refreshed (rotated) secrets.
+	h.server.Swap(st.policy, map[string]string{"API_KEY": "ROTATED-SECRET", "OTHER_KEY": "REAL-VALUE-2"})
+
+	if _, err := h.server.applyTransforms(r, dec, "127.0.0.1:443", st); err != nil {
+		t.Fatalf("applyTransforms: %v", err)
+	}
+	bodySum := sha256.Sum256(nil)
+	canonical := "GET\n/v1/data\n127.0.0.1:443\n" + hex.EncodeToString(bodySum[:])
+	mac := hmac.New(sha256.New, []byte(testSecret))
+	_, _ = mac.Write([]byte(canonical))
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if got := r.Header.Get(TransformSignatureHeader); got != want {
+		t.Errorf("signature = %q, want the snapshot (pre-reload) credential's signature %q — applyTransforms must use the request's state snapshot", got, want)
+	}
+}
+
+// TestTransformCoMatchCompileWarning (bug 7, LOW): two transform rules
+// that can match the same request and share a scheme are a likely
+// misconfiguration (the LAST rule silently wins on the shared header)
+// — the compile warns; disjoint paths do not.
+func TestTransformCoMatchCompileWarning(t *testing.T) {
+	t.Parallel()
+	newCfg := func(t *testing.T, decs ...string) *load.Config {
+		t.Helper()
+		cfg := &load.Config{}
+		cfg.Set(fixtureItem(t, "API_KEY", testSecret))
+		cfg.Set(fixtureItem(t, "OTHER_KEY", "REAL-VALUE-2"))
+		cfg.RootDecorators = map[string][]*envspec.Decorator{
+			"/proj/.env.schema": fixtureRootDecs(t, decs...),
+		}
+		return cfg
+	}
+	collect := func(warnings *[]string) func(string, ...any) {
+		return func(format string, args ...any) {
+			*warnings = append(*warnings, fmt.Sprintf(format, args...))
+		}
+	}
+
+	t.Run("co-matching rules warn", func(t *testing.T) {
+		t.Parallel()
+		var warnings []string
+		_, err := NewPolicy(newCfg(t,
+			`@proxy={domain="127.0.0.1", keys=["API_KEY"], transform={scheme="hmac-sha256"}}`,
+			`@proxy={domain="127.0.0.1", keys=["OTHER_KEY"], transform={scheme="hmac-sha256"}}`,
+		), collect(&warnings))
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		if !slices.ContainsFunc(warnings, func(w string) bool {
+			return strings.Contains(w, "LAST matching rule wins") && strings.Contains(w, "hmac-sha256")
+		}) {
+			t.Errorf("no co-match warning among %v", warnings)
+		}
+	})
+
+	t.Run("disjoint paths do not warn", func(t *testing.T) {
+		t.Parallel()
+		var warnings []string
+		_, err := NewPolicy(newCfg(t,
+			`@proxy={domain="127.0.0.1", path="/a", keys=["API_KEY"], transform={scheme="hmac-sha256"}}`,
+			`@proxy={domain="127.0.0.1", path="/b", keys=["OTHER_KEY"], transform={scheme="hmac-sha256"}}`,
+		), collect(&warnings))
+		if err != nil {
+			t.Fatalf("NewPolicy: %v", err)
+		}
+		if slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "LAST matching rule wins") }) {
+			t.Errorf("disjoint-path rules warned: %v", warnings)
+		}
+	})
 }
