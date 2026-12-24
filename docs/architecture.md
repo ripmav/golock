@@ -17,7 +17,7 @@ are documented in [`adr/`](./adr/).
 | Validation | [`internal/typeconv`](https://github.com/ripmav/golock/tree/main/internal/typeconv) | Type conversion + validation; errors as SchemaErrors. |
 | Filter | [`internal/filter`](https://github.com/ripmav/golock/tree/main/internal/filter) | Key selectors (globs, negation, decorators) for `--filter`. |
 | Errors | [`internal/errs`](https://github.com/ripmav/golock/tree/main/internal/errs) | SchemaErrors + secret scrubbing (`***`) in error routes. |
-| CLI | [`internal/cli`](https://github.com/ripmav/golock/tree/main/internal/cli) | `load`/`run`/`printenv`/`explain`/… (kong); injection into child processes. |
+| CLI | [`internal/cli`](https://github.com/ripmav/golock/tree/main/internal/cli) | `load`/`run`/`printenv`/`explain`/`proxy`/… (kong); injection into child processes. |
 
 ## Secrets & Encryption
 
@@ -37,11 +37,26 @@ are documented in [`adr/`](./adr/).
 `--frozen` / `_GOLOCK_USE_FROZEN_ENV` (hard error, no fallback); `__GOLOCK_ENV` blob for serverless
 + nested `run` calls with drift check.
 
+## Proxy (credential broker)
+
+[`internal/proxy`](https://github.com/ripmav/golock/tree/main/internal/proxy) (WP E11S1): MITM
+credential broker for untrusted child processes (`golock proxy run -- <cmd>`). Children receive
+**placeholders** instead of secrets; real values are injected only at the network boundary into
+**verified public TLS hosts** (private/reserved/localhost/link-local refused). Per run an ephemeral
+**in-memory CA** is generated and **per-host certificates** (3 days, auto re-minted, SNI selection)
+are minted from it; MITM is **HTTP/1.1 only**. Rules come from `@proxy` decorators (attached/detached;
+`domain`/`path`/`method` globs, `block` always wins) and `@proxyConfig` (egress `permissive`/
+`strict`); substitution targets are header/path/query/body with one substitution per target (otherwise
+403) and a never-substitute header list (`cookie`, `host`, `x-forwarded-*`, …). Small response bodies
+are scrubbed (secret → placeholder) as defense in depth. Child wiring: `HTTP(S)_PROXY`, `NO_PROXY`,
+`GOLOCK_PROXY_CA_PEM`. Secrets and the CA private key stay in memory only. Approvals/transforms
+(E11S2/E11S3) and sandboxing/tunnel (E11S4) are deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
+
 ## Cross-cutting
 
 - **Config:** `.env.schema` decorators (`@sensitive`, `@public`, `@type`, `@required`, `@currentEnv`,
-  `@internal`, …); env vars `_GOLOCK_ENV_KEY`, `_GOLOCK_USE_FROZEN_ENV`, `_GOLOCK_USE_INJECTED_ENV`,
-  `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`.
+  `@internal`, `@proxy`, `@proxyConfig`, `@placeholder`, …); env vars `_GOLOCK_ENV_KEY`, `_GOLOCK_USE_FROZEN_ENV`,
+  `_GOLOCK_USE_INJECTED_ENV`, `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`, `GOLOCK_PROXY_CA_PEM`.
 - **Secrets:** never in the repo, logs or artifacts — redaction (▒-mask) + error scrubbing (`***`);
   encryption at rest + blob encryption (see above).
 - **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
