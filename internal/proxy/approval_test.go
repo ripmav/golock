@@ -276,6 +276,142 @@ func TestApprovalSessionGrantBoundToSession(t *testing.T) {
 	}
 }
 
+// TestApprovalAllMatchedRulesMustApprove pins the fix: dec.Keys is the
+// union of the matched rules' keys, so an approval for ONE rule must
+// never carry the secrets of a stricter rule — EVERY matched approval
+// rule has to approve, and a denied request must not burn the once-
+// grant of an approving rule (consumption is deferred).
+func TestApprovalAllMatchedRulesMustApprove(t *testing.T) {
+	t.Parallel()
+	// Two matched approval rules for the same host: a weak
+	// host-granularity detached rule (compiled first) and a strict
+	// request-granularity attached rule (API_KEY + OTHER_KEY). The
+	// harness has NO provider: only standing grants can approve.
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		rootDecs:   []string{`@proxy={domain="127.0.0.1", approval={each="host"}}`},
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", approval={each="request"}, keys=["OTHER_KEY"]}`},
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+	})
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	h.server.grants = gs
+	rules := h.policy.Rules()
+	if len(rules) != 2 {
+		t.Fatalf("want 2 compiled rules, got %d", len(rules))
+	}
+	weakID, strictID := rules[0].ID, rules[1].ID
+	if weakID == strictID {
+		t.Fatal("rule IDs collided")
+	}
+	// A once-grant for the WEAK rule only.
+	if _, err := gs.Grant(GrantSpec{RuleID: weakID, Each: "host", Host: "127.0.0.1", Lifetime: ApprovalOnce}, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+
+	// 1. The weak rule's grant does NOT satisfy the strict rule: the
+	// request is denied (no injection) and the once-grant is NOT
+	// burned (consumption is deferred until every rule approves).
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (the strict rule denies)", code)
+	}
+	if captured := h.capturedRequest(); captured.Headers != nil {
+		t.Error("origin saw a request despite the strict rule's denial")
+	}
+	for _, g := range gs.List() {
+		if g.Used {
+			t.Errorf("the denied request burned the weak rule's once-grant %s", g.Key)
+		}
+	}
+	entries := readAuditEntries(t, h.auditPath)
+	var denied *AuditEntry
+	for i := range entries {
+		if entries[i].Decision == AuditApprovalDenied {
+			denied = &entries[i]
+		}
+	}
+	if denied == nil || denied.Rule != strictID {
+		t.Errorf("denial not attributed to the strict rule: %+v", denied)
+	}
+
+	// 2. With a matching grant for the strict rule too, both rules
+	// approve: the request goes through (no over-denial) and the
+	// deferred once-grants are consumed now.
+	if _, err := gs.Grant(GrantSpec{RuleID: strictID, Each: "request", Host: "127.0.0.1", Path: "/v1/data", Method: "GET", Lifetime: ApprovalOnce}, time.Now()); err != nil {
+		t.Fatalf("Grant strict: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (both rules approved)", code)
+	}
+	if captured := h.capturedRequest(); !strings.Contains(captured.Headers.Get("Authorization"), testSecret) {
+		t.Error("approved request was not injected")
+	}
+	grants := gs.List()
+	if len(grants) != 2 {
+		t.Fatalf("want 2 grants, got %d", len(grants))
+	}
+	for _, g := range grants {
+		if !g.Used {
+			t.Errorf("once-grant %s not consumed after full approval", g.Key)
+		}
+	}
+}
+
+// TestGrantOnceConsumptionPersistFailureDenies pins the durability fix:
+// a once-grant consumption whose persist fails is treated as FAILED
+// (the grant stays unconsumed, the approval denies) — a grant is only
+// ever consumed when its consumption is durable, so a failed persist
+// cannot be resurrected by a later file rewrite.
+func TestGrantOnceConsumptionPersistFailureDenies(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory-permission fault injection does not apply to root")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "approvals.json")
+	gs, err := NewGrantStore(path)
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	if _, err := gs.Grant(GrantSpec{RuleID: "rule-once", Each: "host", Host: "h", Lifetime: ApprovalOnce}, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	req := &ApprovalRequest{RuleID: "rule-once", Method: "GET", Host: "h", Path: "/x"}
+
+	// Make the state directory read-only: the grants file stays
+	// readable (Match reloads fine) but persist cannot write.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	g, ok := gs.Match(req, "", time.Now())
+	if !ok {
+		t.Fatal("grant did not match (the grants file is still readable)")
+	}
+	if gs.Consume(g.Key) {
+		t.Error("consumption reported success although the persist could not write")
+	}
+
+	// Once the directory is writable again, the (still unconsumed)
+	// grant consumes durably.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod back: %v", err)
+	}
+	if !gs.Consume(g.Key) {
+		t.Error("consumption failed although the write path recovered")
+	}
+	gs2, err := NewGrantStore(path)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	grants := gs2.List()
+	if len(grants) != 1 || !grants[0].Used {
+		t.Errorf("consumption not persisted durably: %+v", grants)
+	}
+}
+
 func TestGrantStoreDurationExpiry(t *testing.T) {
 	t.Parallel()
 	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
