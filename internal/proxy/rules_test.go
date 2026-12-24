@@ -24,6 +24,16 @@ func TestMatchDomain(t *testing.T) {
 		{"example.com", "sub.example.com", false}, // exact only
 		{"api-*.example.com", "api-eu.example.com", true},
 		{"api-*.example.com", "api.example.com", false},
+		// Trailing root dot is normalized on both sides (regression:
+		// a dotted host must not bypass a block rule, and a zone-dot
+		// rule must not go inert).
+		{"*.evil.com", "evil.com.", true},
+		{"*.evil.com", "api.evil.com.", true},
+		{"evil.com.", "evil.com", true}, // zone-dot rule matches the bare host
+		{"evil.com.", "evil.com.", true},
+		{"evil.com.", "EVIL.COM.", true},
+		{"*.evil.com", "notevil.com.", false},
+		{"evil.com.", "evil.org.", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.pattern+"|"+tc.host, func(t *testing.T) {

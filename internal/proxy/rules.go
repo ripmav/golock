@@ -125,9 +125,16 @@ func (r *Rule) MatchesHost(host string) bool {
 // docs/tasks/E11S1.log.md): `*` matches any run of characters
 // including dots; `*.example.com` additionally matches the apex
 // `example.com` (the common convention); no other wildcards.
+//
+// A trailing root dot is normalized away on BOTH sides before
+// matching, so "evil.com." and "evil.com" are the same name — the
+// engine agrees with IsPublicHost (which trims the trailing dot too)
+// and a block rule cannot be bypassed by a dotted host, nor go inert
+// when written with a zone dot. MatchDomain is the single chokepoint
+// for HostBlocked, MatchHost and Evaluate.
 func MatchDomain(pattern, host string) bool {
-	pattern = strings.ToLower(pattern)
-	host = strings.ToLower(host)
+	pattern = strings.TrimSuffix(strings.ToLower(pattern), ".")
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if pattern == "*" {
 		return true
 	}

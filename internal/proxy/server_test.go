@@ -448,6 +448,45 @@ func TestServerBlockRuleWins(t *testing.T) {
 			t.Errorf("error = %v, want a 403 refusal", err)
 		}
 	})
+	t.Run("trailing-dot host is blocked by a wildcard block rule", func(t *testing.T) {
+		t.Parallel()
+		// Regression (bug review 1, HIGH): "CONNECT evil.com.:443" with
+		// "block *.evil.com" must be refused. Without trailing-dot
+		// normalization in MatchDomain the dotted host slipped past the
+		// block gate, was treated as public (IsPublicHost trims the
+		// dot) and MITM'd — and Go's x509.VerifyHostname accepts a SAN
+		// evil.com for evil.com. — so the injected secret would have
+		// reached the excluded host.
+		h := newHarness(t, harnessOpts{
+			publicHost: func(string) bool { return true },
+			itemDecs:   []string{`@proxy={domain="*.evil.com", block=true}`},
+		})
+		client := h.childClient()
+		_, err := client.Get("https://evil.com.:443/v1/data")
+		if err == nil {
+			t.Fatal("expected the CONNECT to evil.com. to be refused")
+		}
+		if !strings.Contains(err.Error(), "403") && !strings.Contains(strings.ToLower(err.Error()), "forbidden") {
+			t.Errorf("error = %v, want a 403 refusal", err)
+		}
+	})
+	t.Run("zone-dot block rule blocks the bare host", func(t *testing.T) {
+		t.Parallel()
+		// Mirror face: a block rule written with a trailing zone dot is
+		// not inert — it blocks the bare host.
+		h := newHarness(t, harnessOpts{
+			publicHost: func(string) bool { return true },
+			itemDecs:   []string{`@proxy={domain="127.0.0.1.", block=true}`},
+		})
+		client := h.childClient()
+		_, err := client.Get("https://" + h.originAddr() + "/v1/data")
+		if err == nil {
+			t.Fatal("expected the CONNECT to be refused (zone-dot block rule)")
+		}
+		if !strings.Contains(err.Error(), "403") && !strings.Contains(strings.ToLower(err.Error()), "forbidden") {
+			t.Errorf("error = %v, want a 403 refusal", err)
+		}
+	})
 	t.Run("path-scoped block rule blocks the host at CONNECT", func(t *testing.T) {
 		t.Parallel()
 		// A block rule's domain matches at CONNECT time (the path is
