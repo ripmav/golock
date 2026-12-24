@@ -465,6 +465,58 @@ func TestGrantStoreDurationExpiry(t *testing.T) {
 	}
 }
 
+// TestGrantStoreReloadPicksUpSameSizeSameMtimeRewrite pins the fix: a
+// grants file rewritten with identical size and mtime (coarse-timestamp
+// filesystems, rsync -t, same-length rewrites — grant keys are
+// fixed-length) is picked up by the running store: the reload guard is
+// the file CONTENT hash, not size+mtime.
+func TestGrantStoreReloadPicksUpSameSizeSameMtimeRewrite(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "approvals.json")
+	doc1 := `{
+  "grants": [
+    {
+      "key": "rule-a|host|h|||",
+      "ruleId": "rule-a",
+      "each": "host",
+      "host": "h",
+      "lifetime": 1,
+      "sessionId": "s",
+      "createdAt": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
+`
+	if err := os.WriteFile(path, []byte(doc1), 0o600); err != nil {
+		t.Fatalf("write doc1: %v", err)
+	}
+	gs, err := NewGrantStore(path)
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	// A same-size rewrite (swapping rule-a for rule-b keeps every byte
+	// count) with the mtime pinned at the original value: a size+mtime
+	// change check misses it.
+	doc2 := strings.ReplaceAll(doc1, "rule-a", "rule-b")
+	if len(doc2) != len(doc1) {
+		t.Fatalf("test bug: rewrite lengths differ (%d vs %d)", len(doc2), len(doc1))
+	}
+	if err := os.WriteFile(path, []byte(doc2), 0o600); err != nil {
+		t.Fatalf("write doc2: %v", err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	grants := gs.List()
+	if len(grants) != 1 || grants[0].RuleID != "rule-b" {
+		t.Errorf("same-size/same-mtime rewrite not picked up: %+v", grants)
+	}
+}
+
 func TestGrantMaxDurationCapsDurationGrant(t *testing.T) {
 	t.Parallel()
 	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
