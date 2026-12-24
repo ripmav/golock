@@ -153,10 +153,10 @@ type ProxyDaemonArgs struct {
 
 // NewProxyCommand returns the proxy command (WP E11S1/E11S2).
 func NewProxyCommand(stdout, stderr io.Writer) *cli.Command {
-	return newProxyCommand(stdout, stderr, defaultIsTTY, sendSIGHUP)
+	return newProxyCommand(stdout, stderr, defaultIsTTY, humanTerminal, sendSIGHUP)
 }
 
-func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, sighup func(pid int) error) *cli.Command {
+func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, humanTTY func(io.Writer) bool, sighup func(pid int) error) *cli.Command {
 	// RunPath dispatches on the SELECTED nested command: kong
 	// pre-allocates every pointer cmd field of ProxyArgs, so the
 	// fields themselves cannot reveal the selection (documented CLI
@@ -183,7 +183,7 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, sighu
 				case "audit":
 					return runProxyAudit(pa.Audit, stdout)
 				case "reload":
-					return runProxyReload(pa.Reload, stdout, stderr, isTTY, sighup)
+					return runProxyReload(pa.Reload, stdout, stderr, humanTTY, sighup)
 				case "grant":
 					return fmt.Errorf("usage: golock proxy grant <add|list|revoke>")
 				case "daemon":
@@ -611,17 +611,19 @@ func runProxyAudit(args *ProxyAuditArgs, stdout io.Writer) error {
 
 // runProxyReload hot reloads the daemon. The reload is HUMAN-TERMINAL
 // ONLY: a reload from a non-terminal (agent) context is refused and
-// logged to the session audit log (§7.2). The daemon then re-validates
-// the reload mode and the schema fingerprint (CheckReload); a drift
-// refuses the reload and is logged there too.
-func runProxyReload(args *ProxyReloadArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, sighup func(pid int) error) error {
+// logged to the session audit log (§7.2). The gate is a REAL terminal
+// check (humanTerminal), not the coarse char-device approximation
+// (defaultIsTTY): /dev/null stdin (systemd, nohup, CI) is refused. The
+// daemon then re-validates the reload mode and the schema fingerprint
+// (CheckReload); a drift refuses the reload and is logged there too.
+func runProxyReload(args *ProxyReloadArgs, stdout, stderr io.Writer, humanTTY func(io.Writer) bool, sighup func(pid int) error) error {
 	store, err := openProxyStore(args.Path, args.StateDir)
 	if err != nil {
 		return err
 	}
 	// The terminal gate comes FIRST: an agent-initiated reload is
 	// refused and logged, daemon or no daemon.
-	if !isTTY(os.Stdin) {
+	if !humanTTY(os.Stdin) {
 		logReloadRefusal(store, "agent-initiated reload refused (not a human terminal)")
 		return fmt.Errorf("proxy: reload refused: not a human terminal (agent reloads are refused and logged)")
 	}

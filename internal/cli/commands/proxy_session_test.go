@@ -26,18 +26,22 @@ func fixtureDir(t *testing.T, fixture string) string {
 }
 
 // runProxyCLI executes the proxy command group with injected terminal
-// detection and signal delivery.
-func runProxyCLI(t *testing.T, isTTY func(io.Writer) bool, sighup func(pid int) error, args ...string) (code int, stdout, stderr string) {
+// detection (coarse redaction gate + real-terminal reload gate) and
+// signal delivery.
+func runProxyCLI(t *testing.T, isTTY func(io.Writer) bool, humanTTY func(io.Writer) bool, sighup func(pid int) error, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	if isTTY == nil {
 		isTTY = defaultIsTTY
+	}
+	if humanTTY == nil {
+		humanTTY = humanTerminal
 	}
 	if sighup == nil {
 		sighup = sendSIGHUP
 	}
 	var outBuf, errBuf bytes.Buffer
 	reg := cli.NewRegistry()
-	reg.Register(newProxyCommand(&outBuf, &errBuf, isTTY, sighup))
+	reg.Register(newProxyCommand(&outBuf, &errBuf, isTTY, humanTTY, sighup))
 	code = cli.New(reg).Run(args, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String()
 }
@@ -48,7 +52,7 @@ func runProxyRunWith(t *testing.T, dir, stateDir string, cmd []string) (code int
 	t.Helper()
 	args := append([]string{"proxy", "run", "--path", dir, "--state-dir", stateDir}, "--")
 	args = append(args, cmd...)
-	return runProxyCLI(t, nil, nil, args...)
+	return runProxyCLI(t, nil, nil, nil, args...)
 }
 
 // startFixtureDaemon starts an in-process daemon for the fixture dir
@@ -219,7 +223,7 @@ func TestProxyReloadAgentRefusedAndLogged(t *testing.T) {
 		t.Fatalf("setup run: %d, %s", code, stderr)
 	}
 	// Agent context (no terminal): the reload is refused...
-	code, _, stderr := runProxyCLI(t, func(io.Writer) bool { return false }, func(int) error {
+	code, _, stderr := runProxyCLI(t, func(io.Writer) bool { return false }, func(io.Writer) bool { return false }, func(int) error {
 		t.Error("an agent reload must never signal the daemon")
 		return nil
 	}, "proxy", "reload", "--path", dir, "--state-dir", stateDir)
@@ -252,7 +256,7 @@ func TestProxyReloadHumanTerminalSignalsDaemon(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	store, _ := startFixtureDaemon(t, dir, stateDir)
 	var signalled int
-	code, stdout, stderr := runProxyCLI(t, func(io.Writer) bool { return true }, func(pid int) error {
+	code, stdout, stderr := runProxyCLI(t, func(io.Writer) bool { return true }, func(io.Writer) bool { return true }, func(pid int) error {
 		signalled = pid
 		return nil
 	}, "proxy", "reload", "--path", dir, "--state-dir", stateDir)
@@ -268,6 +272,58 @@ func TestProxyReloadHumanTerminalSignalsDaemon(t *testing.T) {
 	info, err := store.LiveDaemon(t.Context())
 	if err != nil || info == nil {
 		t.Errorf("daemon lost during reload: %v", err)
+	}
+}
+
+// TestProxyReloadRefusesDevNullStdin pins the fix: the RELOAD gate is
+// a real terminal check — /dev/null stdin (the agent context under
+// systemd, nohup and CI) is refused and logged even though the coarse
+// char-device approximation (defaultIsTTY) would pass it.
+func TestProxyReloadRefusesDevNullStdin(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t, proxyFixture)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	// A run first, so a session record + audit log exist.
+	if code, _, stderr := runProxyRunWith(t, dir, stateDir, []string{"sh", "-c", "true"}); code != 0 {
+		t.Fatalf("setup run: %d, %s", code, stderr)
+	}
+	// /dev/null is a character device: the coarse check passes it.
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	t.Cleanup(func() { _ = devNull.Close() })
+	if !defaultIsTTY(devNull) {
+		t.Skip("this platform classifies /dev/null as a non-terminal; the gate is trivially satisfied")
+	}
+	saved := os.Stdin
+	os.Stdin = devNull
+	t.Cleanup(func() { os.Stdin = saved })
+	signalled := false
+	code, _, stderr := runProxyCLI(t, nil, humanTerminal, func(int) error {
+		signalled = true
+		return nil
+	}, "proxy", "reload", "--path", dir, "--state-dir", stateDir)
+	if code == 0 {
+		t.Error("reload from /dev/null stdin accepted")
+	}
+	if signalled {
+		t.Error("the daemon was signalled despite the /dev/null stdin")
+	}
+	if !strings.Contains(stderr, "not a human terminal") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	// The refusal is logged.
+	store, err := proxy.NewSessionStore(stateDir, dir)
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	data, err := os.ReadFile(store.AuditFile())
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if !strings.Contains(string(data), proxy.AuditReloadRefused) {
+		t.Errorf("refusal not logged:\n%s", data)
 	}
 }
 
@@ -295,7 +351,7 @@ PROXY_API_KEY=hunter2proxy
 	sessionID := "sess-grant-test"
 
 	// grant add (session lifetime, explicit session).
-	code, stdout, stderr := runProxyCLI(t, nil, nil, "proxy", "grant", "add",
+	code, stdout, stderr := runProxyCLI(t, nil, nil, nil, "proxy", "grant", "add",
 		"--path", dir, "--state-dir", stateDir,
 		"--rule", ruleID, "--host", "api.example.com", "--lifetime", "session", "--session", sessionID)
 	if code != 0 {
@@ -305,7 +361,7 @@ PROXY_API_KEY=hunter2proxy
 		t.Errorf("stdout = %q", stdout)
 	}
 	// grant list shows it.
-	code, stdout, stderr = runProxyCLI(t, nil, nil, "proxy", "grant", "list", "--path", dir, "--state-dir", stateDir)
+	code, stdout, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "grant", "list", "--path", dir, "--state-dir", stateDir)
 	if code != 0 {
 		t.Fatalf("grant list: %d, %s", code, stderr)
 	}
@@ -313,7 +369,7 @@ PROXY_API_KEY=hunter2proxy
 		t.Errorf("grant list lacks the grant:\n%s", stdout)
 	}
 	// grant add (duration lifetime) is CAPPED by the schema maxDuration.
-	code, _, stderr = runProxyCLI(t, nil, nil, "proxy", "grant", "add",
+	code, _, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "grant", "add",
 		"--path", dir, "--state-dir", stateDir,
 		"--rule", ruleID, "--host", "api.example.com", "--lifetime", "duration", "--duration", "1h")
 	if code != 0 {
@@ -341,16 +397,16 @@ PROXY_API_KEY=hunter2proxy
 	}
 	// grant revoke.
 	key := durationGrant.Key
-	code, _, stderr = runProxyCLI(t, nil, nil, "proxy", "grant", "revoke", "--path", dir, "--state-dir", stateDir, "--key", key)
+	code, _, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "grant", "revoke", "--path", dir, "--state-dir", stateDir, "--key", key)
 	if code != 0 {
 		t.Fatalf("grant revoke: %d, %s", code, stderr)
 	}
-	code, _, _ = runProxyCLI(t, nil, nil, "proxy", "grant", "revoke", "--path", dir, "--state-dir", stateDir, "--key", key)
+	code, _, _ = runProxyCLI(t, nil, nil, nil, "proxy", "grant", "revoke", "--path", dir, "--state-dir", stateDir, "--key", key)
 	if code == 0 {
 		t.Error("revoking a missing grant succeeded")
 	}
 	// An unknown rule ID is refused.
-	code, _, stderr = runProxyCLI(t, nil, nil, "proxy", "grant", "add",
+	code, _, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "grant", "add",
 		"--path", dir, "--state-dir", stateDir,
 		"--rule", "deadbeef", "--host", "api.example.com", "--lifetime", "session", "--session", sessionID)
 	if code == 0 || !strings.Contains(stderr, "not found") {
@@ -363,7 +419,7 @@ func TestProxyStatusOutput(t *testing.T) {
 	dir := fixtureDir(t, proxyFixture)
 	stateDir := filepath.Join(t.TempDir(), "state")
 	// Not running: status reports the (absent) daemon.
-	code, stdout, stderr := runProxyCLI(t, nil, nil, "proxy", "status", "--path", dir, "--state-dir", stateDir)
+	code, stdout, stderr := runProxyCLI(t, nil, nil, nil, "proxy", "status", "--path", dir, "--state-dir", stateDir)
 	if code != 0 {
 		t.Fatalf("status: %d, %s", code, stderr)
 	}
@@ -372,7 +428,7 @@ func TestProxyStatusOutput(t *testing.T) {
 	}
 	// Running: status reports the daemon + session.
 	startFixtureDaemon(t, dir, stateDir)
-	code, stdout, stderr = runProxyCLI(t, nil, nil, "proxy", "status", "--path", dir, "--state-dir", stateDir)
+	code, stdout, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "status", "--path", dir, "--state-dir", stateDir)
 	if code != 0 {
 		t.Fatalf("status: %d, %s", code, stderr)
 	}
@@ -389,7 +445,7 @@ func TestProxyAuditViewer(t *testing.T) {
 		t.Fatalf("setup run: %d, %s", code, stderr)
 	}
 	// Table view.
-	code, stdout, stderr := runProxyCLI(t, nil, nil, "proxy", "audit", "--path", dir, "--state-dir", stateDir)
+	code, stdout, stderr := runProxyCLI(t, nil, nil, nil, "proxy", "audit", "--path", dir, "--state-dir", stateDir)
 	if code != 0 {
 		t.Fatalf("audit: %d, %s", code, stderr)
 	}
@@ -400,7 +456,7 @@ func TestProxyAuditViewer(t *testing.T) {
 		t.Errorf("audit viewer leaks the secret:\n%s", stdout)
 	}
 	// Raw JSON view.
-	code, stdout, stderr = runProxyCLI(t, nil, nil, "proxy", "audit", "--json", "--path", dir, "--state-dir", stateDir)
+	code, stdout, stderr = runProxyCLI(t, nil, nil, nil, "proxy", "audit", "--json", "--path", dir, "--state-dir", stateDir)
 	if code != 0 {
 		t.Fatalf("audit --json: %d, %s", code, stderr)
 	}
