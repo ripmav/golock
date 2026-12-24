@@ -199,6 +199,14 @@ func (s *SessionStore) GrantsFile() string { return filepath.Join(s.dirPath(), "
 // CAFile returns the daemon CA certificate path.
 func (s *SessionStore) CAFile() string { return filepath.Join(s.dirPath(), "ca.pem") }
 
+// DataPlaneTokenFile returns the data-plane token path (E11S4): the
+// bearer token authenticating the WebSocket tunnel of an --expose'd
+// proxy. It is a secret (0600) and is NEVER printed by `proxy status`
+// nor placed in a child environment (leak-tested).
+func (s *SessionStore) DataPlaneTokenFile() string {
+	return filepath.Join(s.dirPath(), "dataplane.token")
+}
+
 // DaemonLogFile returns the daemon process log path (stdout/stderr of
 // the background daemon; `proxy start` redirects them there).
 func (s *SessionStore) DaemonLogFile() string { return filepath.Join(s.dirPath(), "daemon.log") }
