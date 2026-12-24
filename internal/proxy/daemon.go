@@ -216,6 +216,10 @@ func (d *Daemon) Reload(ctx context.Context) error {
 	d.mu.Lock()
 	old := d.session
 	d.session = SessionFromPolicy(old.ID, old.Dir, incoming)
+	// A reload refreshes the schema-derived surface only: the session
+	// keeps its ORIGINAL start (and end) time — session.json's
+	// startedAt is the session start, not the last-reload time.
+	d.session.StartedAt = old.StartedAt
 	d.session.EndedAt = old.EndedAt
 	sess := d.session
 	d.mu.Unlock()
