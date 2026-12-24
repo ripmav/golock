@@ -31,6 +31,12 @@ package proxy
 //               path (query excluded) under the rule.
 //   - request:  the approval covers the exact request: host + path +
 //               method + body hash.
+//
+// The RULE's declared granularity (`approval={each=…}`) is the FLOOR
+// for standing grants (host < endpoint < request): a grant COARSER
+// than the rule's `each` never satisfies the rule — the schema
+// author's declared protection. A rule compiled without an explicit
+// `each` gates at host granularity.
 
 import (
 	"context"
@@ -114,6 +120,10 @@ func ParseApprovalLifetime(s string) (ApprovalLifetime, error) {
 type ApprovalRequest struct {
 	// RuleID is the approving rule's stable identifier.
 	RuleID string `json:"ruleId"`
+	// Each is the approval granularity the RULE declares
+	// (host/endpoint/request, defaulted to host): a standing grant
+	// coarser than the rule's `each` never satisfies it.
+	Each string `json:"each"`
 	// Method is the upper-case HTTP method.
 	Method string `json:"method"`
 	// Host is the verified (lower-case) request host.
@@ -132,14 +142,21 @@ type ApprovalRequest struct {
 }
 
 // NewApprovalRequest builds an approval request for the exact request
-// coordinates, with a fresh nonce and the rule's approval window.
-func NewApprovalRequest(ruleID, method, host, path, bodyHash string, maxDuration time.Duration, now time.Time) *ApprovalRequest {
+// coordinates, with a fresh nonce, the rule's approval granularity
+// (defaulted to host) and the rule's approval window (maxDuration,
+// else DefaultApprovalWindow).
+func NewApprovalRequest(ruleID string, approval RuleApproval, method, host, path, bodyHash string, now time.Time) *ApprovalRequest {
 	window := DefaultApprovalWindow
-	if maxDuration > 0 {
-		window = maxDuration
+	if approval.MaxDuration > 0 {
+		window = approval.MaxDuration
+	}
+	each := approval.Each
+	if each == "" {
+		each = ApprovalEachHost
 	}
 	return &ApprovalRequest{
 		RuleID:    ruleID,
+		Each:      each,
 		Method:    strings.ToUpper(method),
 		Host:      host,
 		Path:      path,
@@ -412,10 +429,38 @@ func (gs *GrantStore) Consume(key string) bool {
 	return false
 }
 
+// approvalEachRank ranks the granularity values (host < endpoint <
+// request); unknown values rank below every known one (they never
+// satisfy a rule).
+func approvalEachRank(each string) int {
+	switch each {
+	case ApprovalEachHost:
+		return 0
+	case ApprovalEachEndpoint:
+		return 1
+	case ApprovalEachRequest:
+		return 2
+	default:
+		return -1
+	}
+}
+
 // grantCovers reports whether the grant's granularity scope covers the
 // request (host / endpoint / request semantics, see the package doc).
+// The RULE's declared granularity (req.Each, defaulted to host) is the
+// FLOOR: a grant COARSER than the rule's `each` never satisfies it — a
+// rule with approval={each="request"} is not satisfied by a host
+// grant. A finer grant than the rule's granularity does satisfy it (a
+// request grant covers the exact request an endpoint rule gates).
 func grantCovers(g Grant, req *ApprovalRequest) bool {
 	if g.Host != req.Host {
+		return false
+	}
+	ruleEach := req.Each
+	if ruleEach == "" {
+		ruleEach = ApprovalEachHost
+	}
+	if approvalEachRank(g.Each) < approvalEachRank(ruleEach) {
 		return false
 	}
 	switch g.Each {
