@@ -46,6 +46,15 @@ func TestIsPublicHost(t *testing.T) {
 		// reserved local-use names
 		"localhost",
 		"LOCALHOST",
+		// Bare reserved names (regression: the dead TrimSuffix clause
+		// in IsPublicHost never matched them; the single-label rule
+		// must keep refusing them).
+		"local",
+		"internal",
+		"onion",
+		"test",
+		"invalid",
+		"example",
 		"foo.localhost",
 		"db.internal",
 		"printer.local",

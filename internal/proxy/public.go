@@ -33,7 +33,12 @@ func IsPublicHost(host string) bool {
 		return IsPublicIP(ip)
 	}
 	for _, suffix := range []string{".localhost", ".internal", ".local", ".onion", ".test", ".invalid", ".example"} {
-		if h == strings.TrimSuffix(suffix, ".") || strings.HasSuffix(h, suffix) {
+		// Subdomain matches only: the bare reserved names ("localhost",
+		// "local", ...) have no dot and are refused by the single-label
+		// rule below (a former `h == strings.TrimSuffix(suffix, ".")`
+		// clause never matched — the suffixes have a leading dot — and
+		// was removed as dead code).
+		if strings.HasSuffix(h, suffix) {
 			return false
 		}
 	}
