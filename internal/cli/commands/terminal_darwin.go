@@ -9,8 +9,9 @@ import (
 )
 
 // isRealTerminal reports whether f is a real terminal: the TIOCGETA
-// ioctl (the darwin name of the TCGETS termios query, the same number
-// as linux TCGETS: 0x40487413) succeeds only on terminals (a tty or a
+// ioctl (the darwin name of the TCGETS termios query; 0x40487413 is
+// the darwin-specific TIOCGETA encoding — linux TCGETS is 0x5401)
+// succeeds only on terminals (a tty or a
 // PTY) and fails with ENOTTY on /dev/null, /dev/zero and every other
 // non-terminal character device. The reload gate (humanTerminal) uses
 // it instead of the coarse char-device approximation (defaultIsTTY):
