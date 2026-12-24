@@ -124,6 +124,12 @@ type ApprovalRequest struct {
 	// (host/endpoint/request, defaulted to host): a standing grant
 	// coarser than the rule's `each` never satisfies it.
 	Each string `json:"each"`
+	// MaxDuration is the rule's schema maxDuration (> 0 when set): it
+	// re-clamps duration-lifetime grants at match time — a grant
+	// created under a looser cap does not survive a schema tightening
+	// (rule IDs exclude the approval options, so grants outlive the
+	// schema edit).
+	MaxDuration time.Duration `json:"maxDuration,omitempty"`
 	// Method is the upper-case HTTP method.
 	Method string `json:"method"`
 	// Host is the verified (lower-case) request host.
@@ -143,8 +149,9 @@ type ApprovalRequest struct {
 
 // NewApprovalRequest builds an approval request for the exact request
 // coordinates, with a fresh nonce, the rule's approval granularity
-// (defaulted to host) and the rule's approval window (maxDuration,
-// else DefaultApprovalWindow).
+// (defaulted to host), the rule's maxDuration (which re-clamps
+// duration grants at match time) and the rule's approval window
+// (maxDuration, else DefaultApprovalWindow).
 func NewApprovalRequest(ruleID string, approval RuleApproval, method, host, path, bodyHash string, now time.Time) *ApprovalRequest {
 	window := DefaultApprovalWindow
 	if approval.MaxDuration > 0 {
@@ -155,14 +162,15 @@ func NewApprovalRequest(ruleID string, approval RuleApproval, method, host, path
 		each = ApprovalEachHost
 	}
 	return &ApprovalRequest{
-		RuleID:    ruleID,
-		Each:      each,
-		Method:    strings.ToUpper(method),
-		Host:      host,
-		Path:      path,
-		BodyHash:  bodyHash,
-		Nonce:     uuid.NewString(),
-		ExpiresAt: now.Add(window),
+		RuleID:      ruleID,
+		Each:        each,
+		Method:      strings.ToUpper(method),
+		Host:        host,
+		Path:        path,
+		BodyHash:    bodyHash,
+		MaxDuration: approval.MaxDuration,
+		Nonce:       uuid.NewString(),
+		ExpiresAt:   now.Add(window),
 	}
 }
 
@@ -391,6 +399,13 @@ func (gs *GrantStore) Match(req *ApprovalRequest, sessionID string, now time.Tim
 		case ApprovalDuration:
 			if !g.ExpiresAt.IsZero() && now.After(g.ExpiresAt) {
 				continue // expired
+			}
+			// Re-clamp against the CURRENT rule maxDuration: rule IDs
+			// exclude the approval options, so a duration grant
+			// outlives a schema tightening — the cap in force at match
+			// time bounds the grant (never the stored expiry alone).
+			if req.MaxDuration > 0 && now.After(g.CreatedAt.Add(req.MaxDuration)) {
+				continue
 			}
 		}
 		return g, true

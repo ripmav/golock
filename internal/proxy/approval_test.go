@@ -548,6 +548,39 @@ func TestGrantMaxDurationCapsDurationGrant(t *testing.T) {
 	}
 }
 
+// TestGrantMaxDurationReclampAtMatch pins the fix: the schema
+// maxDuration is enforced at MATCH time against the CURRENT rule cap,
+// not only at grant creation. Rule IDs exclude the approval options, so
+// a duration grant created under a looser cap survives a schema
+// tightening + daemon restart — it must never serve beyond the cap in
+// force now.
+func TestGrantMaxDurationReclampAtMatch(t *testing.T) {
+	t.Parallel()
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	now := time.Now()
+	// A 1h grant created under a schema maxDuration of 1h (the cap at
+	// creation time allowed the full hour).
+	if _, err := gs.Grant(GrantSpec{RuleID: "rule-1", Each: "host", Host: "api.example.com", Lifetime: ApprovalDuration, Duration: time.Hour, MaxDuration: time.Hour}, now); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	// The schema tightens to 5m: the request carries the CURRENT cap.
+	req := &ApprovalRequest{RuleID: "rule-1", Each: "host", Method: "GET", Host: "api.example.com", Path: "/v1/x", MaxDuration: 5 * time.Minute}
+	if _, ok := gs.Match(req, "", now.Add(4*time.Minute)); !ok {
+		t.Error("grant within the tightened cap did not match")
+	}
+	if _, ok := gs.Match(req, "", now.Add(40*time.Minute)); ok {
+		t.Error("grant beyond the tightened cap still matched (creation-time cap only)")
+	}
+	// Without a current cap (maxDuration=0) the stored expiry rules.
+	reqUncapped := &ApprovalRequest{RuleID: "rule-1", Each: "host", Method: "GET", Host: "api.example.com", Path: "/v1/x"}
+	if _, ok := gs.Match(reqUncapped, "", now.Add(40*time.Minute)); !ok {
+		t.Error("uncapped request lost the grant within its stored expiry")
+	}
+}
+
 func TestGrantStoreValidation(t *testing.T) {
 	t.Parallel()
 	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
