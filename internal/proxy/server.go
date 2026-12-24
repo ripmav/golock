@@ -572,6 +572,14 @@ func ruleIDs(dec Decision) string {
 // value-free (audit + error messages).
 func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bodyHash string) (approved bool, ruleID, reason string) {
 	var pendingOnce []Grant
+	// queuedOnce guards against duplicate consumption: two
+	// structurally identical rules compile to the SAME rule ID (the
+	// ID excludes neither the duplication nor identical fields), so
+	// both copies land in dec.Matched and Match returns the SAME
+	// once-grant for both. Queueing the grant twice would make the
+	// second Consume see it already used and DENY a legitimate
+	// request; each grant key is consumed at most once.
+	queuedOnce := map[string]bool{}
 	for _, rule := range dec.Matched {
 		if rule.Approval == nil || !rule.Approval.Enabled {
 			continue
@@ -581,8 +589,12 @@ func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bod
 			if g, ok := s.grants.Match(req, s.sessionID, time.Now()); ok {
 				if g.Lifetime == ApprovalOnce {
 					// Consumption is deferred until every rule has
-					// approved.
-					pendingOnce = append(pendingOnce, g)
+					// approved; a duplicated rule ID must not queue
+					// the same grant key twice.
+					if !queuedOnce[g.Key] {
+						queuedOnce[g.Key] = true
+						pendingOnce = append(pendingOnce, g)
+					}
 				}
 				continue
 			}

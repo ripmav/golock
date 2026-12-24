@@ -250,6 +250,46 @@ func TestApprovalOnceGrantConsumed(t *testing.T) {
 	}
 }
 
+// TestApprovalDuplicateRuleIDsConsumeOnceGrantOnce pins the fix: two
+// structurally identical approval rules compile to the SAME rule ID
+// (the ID hashes the structural fields only) and both copies land in
+// dec.Matched; Match then returns the SAME once-grant for both copies.
+// Deferring consumption and consuming it once per matched rule denied
+// the legitimate request (the second Consume saw the grant already
+// used). The grant key must be consumed at most once per request.
+func TestApprovalDuplicateRuleIDsConsumeOnceGrantOnce(t *testing.T) {
+	t.Parallel()
+	dec := `@proxy={domain="127.0.0.1", approval={each="host"}}`
+	h := newApprovalHarness(t, []string{dec, dec}, nil, nil)
+	// Precondition: the two identical decorators compile to two rules
+	// carrying the SAME ID.
+	rules := h.policy.Rules()
+	if len(rules) != 2 || rules[0].ID != rules[1].ID {
+		t.Skipf("policy no longer compiles duplicate rules with equal IDs: %d rules", len(rules))
+	}
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	h.server.grants = gs
+	spec := GrantSpec{RuleID: rules[0].ID, Each: "host", Host: "127.0.0.1", Lifetime: ApprovalOnce}
+	if _, err := gs.Grant(spec, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (duplicate rule IDs must not double-consume the once-grant)", code)
+	}
+	// The once-grant was consumed exactly once (not twice, not zero).
+	grants := gs.List()
+	if len(grants) != 1 || !grants[0].Used {
+		t.Errorf("once-grant not persisted as used exactly once: %+v", grants)
+	}
+	// The grant is spent: a further request is denied.
+	if code := approvalRequest(t, h, "GET", "/v1/other", ""); code != http.StatusForbidden {
+		t.Fatalf("second request status = %d, want 403 (once-grant consumed)", code)
+	}
+}
+
 func TestApprovalSessionGrantBoundToSession(t *testing.T) {
 	t.Parallel()
 	h := newApprovalHarness(t, []string{`@proxy={domain="127.0.0.1", approval={each="host"}}`}, nil, nil)
