@@ -243,10 +243,10 @@ type GrantSpec struct {
 type GrantStore struct {
 	path string
 	mu   sync.Mutex
-	// grants is the in-memory view; fileMod guards the reload.
-	grants   []Grant
-	fileMod  time.Time
-	fileSize int64
+	// grants is the in-memory view; contentHash guards the reload
+	// (a CONTENT hash, not size+mtime — see reload).
+	contentHash [32]byte
+	grants      []Grant
 }
 
 // NewGrantStore opens (or creates empty) the grant store at path.
@@ -258,18 +258,20 @@ func NewGrantStore(path string) (*GrantStore, error) {
 	return gs, nil
 }
 
-// reload refreshes the in-memory view when the file changed.
+// reload refreshes the in-memory view when the file changed. The
+// change guard is the file CONTENT hash, not size+mtime: a rewrite
+// with identical size and mtime (coarse-timestamp filesystems,
+// rsync -t, same-length rewrites — grant keys are fixed-length) must
+// not stay invisible to a running daemon. The grants file is small;
+// the read+hash per check is cheap.
 func (gs *GrantStore) reload() error {
-	st, err := os.Stat(gs.path)
-	if err != nil {
-		return err
-	}
-	if !st.ModTime().After(gs.fileMod) && st.Size() == gs.fileSize {
-		return nil
-	}
 	data, err := os.ReadFile(gs.path)
 	if err != nil {
 		return err
+	}
+	sum := sha256.Sum256(data)
+	if sum == gs.contentHash {
+		return nil
 	}
 	var doc struct {
 		Grants []Grant `json:"grants"`
@@ -278,8 +280,7 @@ func (gs *GrantStore) reload() error {
 		return fmt.Errorf("proxy: parsing grant store %s: %w", gs.path, err)
 	}
 	gs.grants = doc.Grants
-	gs.fileMod = st.ModTime()
-	gs.fileSize = st.Size()
+	gs.contentHash = sum
 	return nil
 }
 
@@ -522,13 +523,13 @@ func (gs *GrantStore) persist() error {
 	if err != nil {
 		return fmt.Errorf("proxy: encoding grant store: %w", err)
 	}
-	if err := writeStateFileAtomic(gs.path, append(data, '\n')); err != nil {
+	data = append(data, '\n')
+	if err := writeStateFileAtomic(gs.path, data); err != nil {
 		return err
 	}
-	if st, err := os.Stat(gs.path); err == nil {
-		gs.fileMod = st.ModTime()
-		gs.fileSize = st.Size()
-	}
+	// The written bytes ARE the file content: record their hash so the
+	// next reload sees no change (no re-read, no stat).
+	gs.contentHash = sha256.Sum256(data)
 	return nil
 }
 
