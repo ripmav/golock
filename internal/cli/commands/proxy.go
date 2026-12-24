@@ -814,6 +814,9 @@ func runProxyDaemon(args *ProxyDaemonArgs, stderr io.Writer) error {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	// Serve until Stop (signals) or a listener error.
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- d.Serve() }()
 	go d.AutoReload(ctx)
 
 	hup := waitForSIGHUP()
@@ -823,6 +826,12 @@ func runProxyDaemon(args *ProxyDaemonArgs, stderr io.Writer) error {
 	}
 	for {
 		select {
+		case err := <-serveErr:
+			_ = d.Stop()
+			if err != nil {
+				return err
+			}
+			return nil
 		case <-hup:
 			if err := d.Reload(ctx); err != nil {
 				warn("%v", err)
