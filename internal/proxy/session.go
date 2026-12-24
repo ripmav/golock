@@ -124,6 +124,11 @@ type DaemonInfo struct {
 	SessionID string `json:"sessionId"`
 	// StartedAt is the daemon start time (UTC).
 	StartedAt time.Time `json:"startedAt"`
+	// Tunnel is the --expose listener address (ws://host:port/tunnel)
+	// when the daemon exposes the tunnel (E11S4); empty when the
+	// daemon is loopback-only. The address is NOT a secret; the
+	// data-plane token never appears here (leak-tested).
+	Tunnel string `json:"tunnel,omitempty"`
 }
 
 // SessionStore is the on-disk state of one project directory: the

@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -34,7 +38,9 @@ const ProxyCAEnvVar = "GOLOCK_PROXY_CA_PEM"
 // (the foreground process `proxy start` spawns). E11S3 adds `schemes`
 // (the transform scheme registry listing); transforms are
 // schema-driven (`transform={scheme=…}` on a rule — no run flags).
-// `token` and the data-plane tunnel are E11S4.
+// E11S4 adds `token` (the data-plane token for the tunnel), `tunnel`
+// (the sandbox-side forwarder) and the `--sandbox`/`--expose`/
+// `--persist-ca` flags on run/start.
 type ProxyArgs struct {
 	Run     *ProxyRunArgs     `cmd:"" help:"Run a command with credential-broker proxying (placeholders instead of secrets); attaches to a running daemon when one exists for the directory."`
 	Start   *ProxyStartArgs   `cmd:"" help:"Start the background proxy daemon for a directory."`
@@ -44,6 +50,8 @@ type ProxyArgs struct {
 	Reload  *ProxyReloadArgs  `cmd:"" help:"Hot reload the running daemon (human terminal only; agent reloads are refused and logged)."`
 	Grant   *ProxyGrantArgs   `cmd:"" help:"Manage standing approval grants (persistent approvals)."`
 	Schemes *ProxySchemesArgs `cmd:"" help:"List the registered transform schemes (transform={scheme=…})."`
+	Token   *ProxyTokenArgs   `cmd:"" help:"Issue and inspect the data-plane token (authenticates the --expose tunnel)."`
+	Tunnel  *ProxyTunnelArgs  `cmd:"" help:"Run the sandbox-side tunnel forwarder (bridge a local listener to an exposed proxy)."`
 	Daemon  *ProxyDaemonArgs  `cmd:"" help:"Internal: run the proxy daemon in the foreground (spawned by proxy start)."`
 }
 
@@ -68,6 +76,29 @@ type ProxyRunArgs struct {
 	// as run --redact): auto (TTY raw, pipe/redirect scrubbed,
 	// _GOLOCK_REDACT_STDOUT may override stdout), force or off.
 	Redact string `name:"redact" placeholder:"MODE" default:"auto" enum:"auto,force,off" help:"Child-output redaction: auto (TTY raw, pipes scrubbed), force, or off."`
+	// Sandbox runs the child under an OS-level jail: sandbox-exec
+	// (the macOS Seatbelt jail: loopback-only egress, denied golock
+	// paths), docker or podman (the child runs on an --internal
+	// network) or auto (the platform default: the jail on macOS).
+	// Availability is REPORTED, never assumed: a missing backend is a
+	// clear error, never a silent unsandboxed run.
+	Sandbox string `name:"sandbox" placeholder:"BACKEND" help:"Run the child sandboxed: sandbox-exec (macOS jail), docker, podman or auto. Missing backends are reported, never assumed."`
+	// SandboxImage is the container image for --sandbox=docker|podman
+	// (required for the container backends).
+	SandboxImage string `name:"sandbox-image" placeholder:"IMAGE" help:"Container image for --sandbox=docker|podman (required for the container backends)."`
+	// PersistCA persists the proxy CA (key + certificate, 0600) under
+	// the state root instead of the ephemeral in-memory default — the
+	// documented security trade-off (a persisted signing key on disk;
+	// see docs/tasks/E11S4.log.md).
+	PersistCA bool `name:"persist-ca" help:"Persist the proxy CA (key + certificate) for stable trust across runs; the ephemeral in-memory default bounds the blast radius instead."`
+	// Expose exposes the proxy for remote sandboxes via the
+	// authenticated WebSocket tunnel (requires a data-plane token:
+	// `proxy token issue`).
+	Expose bool `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel (requires proxy token issue)."`
+	// ExposeAddr binds the --expose tunnel listener (default
+	// 127.0.0.1:0; report it and put a TLS terminator in front for
+	// untrusted networks, or use wss:// on the tunnel client).
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
 	// Cmd is the child command with its arguments (kong passthrough).
 	Cmd []string `arg:"" passthrough:"" required:"" placeholder:"CMD" help:"Command to run with the proxy wired in."`
 }
@@ -75,6 +106,11 @@ type ProxyRunArgs struct {
 // ProxyStartArgs are the flags of `proxy start`.
 type ProxyStartArgs struct {
 	proxyPathArgs
+	// PersistCA, Expose and ExposeAddr pass through to the daemon
+	// (same semantics as on `proxy run`).
+	PersistCA  bool   `name:"persist-ca" help:"Persist the proxy CA (key + certificate) for stable trust across runs; the ephemeral in-memory default bounds the blast radius instead."`
+	Expose     bool   `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel (requires proxy token issue)."`
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
 }
 
 // ProxyStopArgs are the flags of `proxy stop`.
@@ -152,6 +188,45 @@ type ProxyGrantRevokeArgs struct {
 // ProxyDaemonArgs are the flags of the internal `proxy daemon`.
 type ProxyDaemonArgs struct {
 	proxyPathArgs
+	// PersistCA, Expose and ExposeAddr pass through from `proxy start`
+	// (same semantics as on `proxy run`).
+	PersistCA  bool   `name:"persist-ca" help:"Persist the proxy CA (key + certificate) for stable trust across runs."`
+	Expose     bool   `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel."`
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
+}
+
+// ProxyTokenArgs is the `proxy token` group (issue/show).
+type ProxyTokenArgs struct {
+	Issue *ProxyTokenIssueArgs `cmd:"" help:"Issue the data-plane token (refuses to rotate an existing one)."`
+	Show  *ProxyTokenShowArgs  `cmd:"" help:"Show the data-plane token (inspect)."`
+}
+
+// ProxyTokenIssueArgs are the flags of `proxy token issue`.
+type ProxyTokenIssueArgs struct {
+	proxyPathArgs
+}
+
+// ProxyTokenShowArgs are the flags of `proxy token show`.
+type ProxyTokenShowArgs struct {
+	proxyPathArgs
+}
+
+// ProxyTunnelArgs are the flags of `proxy tunnel` (the sandbox-side
+// forwarder): a local listener that bridges child connections to an
+// exposed host endpoint over the authenticated WebSocket tunnel. The
+// data-plane token comes from GOLOCK_PROXY_TUNNEL_TOKEN or stdin —
+// never a command line that lands in shell history or the process
+// list.
+type ProxyTunnelArgs struct {
+	// Server is the host tunnel endpoint (ws:// or wss://).
+	Server string `name:"server" placeholder:"URL" required:"" help:"Host tunnel endpoint (ws:// or wss://host:port/path)."`
+	// Token is the data-plane token (prefer the env var or stdin).
+	Token string `name:"token" placeholder:"TOKEN" help:"Data-plane token (prefer GOLOCK_PROXY_TUNNEL_TOKEN or --token-stdin over the command line)."`
+	// TokenStdin reads the token from stdin.
+	TokenStdin bool `name:"token-stdin" help:"Read the data-plane token from stdin."`
+	// Listen is the local listener sandboxed children use as their
+	// proxy (default 127.0.0.1:0 — the chosen address is printed).
+	Listen string `name:"listen" placeholder:"ADDR" default:"127.0.0.1:0" help:"Local listener for sandboxed children (HTTP(S)_PROXY points here)."`
 }
 
 // ProxySchemesArgs are the flags of `proxy schemes` (no flags: the
@@ -175,7 +250,7 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, human
 		RunPath: func(args any, selected []string) error {
 			pa, ok := args.(*ProxyArgs)
 			if !ok || len(selected) == 0 {
-				return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes>")
+				return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes|token|tunnel>")
 			}
 			if len(selected) == 1 {
 				switch selected[0] {
@@ -195,21 +270,35 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, human
 					return fmt.Errorf("usage: golock proxy grant <add|list|revoke>")
 				case "schemes":
 					return runProxySchemes(pa.Schemes, stdout)
+				case "token":
+					return fmt.Errorf("usage: golock proxy token <issue|show>")
+				case "tunnel":
+					return runProxyTunnel(pa.Tunnel, stdout, stderr)
 				case "daemon":
 					return runProxyDaemon(pa.Daemon, stderr)
 				}
 			}
-			if len(selected) == 2 && selected[0] == "grant" {
-				switch selected[1] {
-				case "add":
-					return runProxyGrantAdd(pa.Grant.Add, stdout)
-				case "list":
-					return runProxyGrantList(pa.Grant.List, stdout)
-				case "revoke":
-					return runProxyGrantRevoke(pa.Grant.Revoke, stdout)
+			if len(selected) == 2 {
+				switch selected[0] {
+				case "grant":
+					switch selected[1] {
+					case "add":
+						return runProxyGrantAdd(pa.Grant.Add, stdout)
+					case "list":
+						return runProxyGrantList(pa.Grant.List, stdout)
+					case "revoke":
+						return runProxyGrantRevoke(pa.Grant.Revoke, stdout)
+					}
+				case "token":
+					switch selected[1] {
+					case "issue":
+						return runProxyTokenIssue(pa.Token.Issue, stdout)
+					case "show":
+						return runProxyTokenShow(pa.Token.Show, stdout)
+					}
 				}
 			}
-			return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes>")
+			return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes|token|tunnel>")
 		},
 	}
 }
@@ -270,6 +359,23 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 	warn := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "warning: "+format+"\n", args...)
 	}
+	// Sandbox resolution happens BEFORE the schema load: a missing or
+	// unavailable backend is reported immediately (availability is
+	// REPORTED, never assumed) — the child never runs unsandboxed
+	// when --sandbox was requested.
+	var sandboxBackend proxy.SandboxBackend
+	if ra.Sandbox != "" {
+		backend, report, err := proxy.ResolveSandbox(context.Background(), ra.Sandbox)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "sandbox availability:")
+			_, _ = fmt.Fprint(stderr, proxy.FormatSandboxReport(report))
+			return err
+		}
+		if (backend == proxy.SandboxDocker || backend == proxy.SandboxPodman) && ra.SandboxImage == "" {
+			return fmt.Errorf("proxy: --sandbox=%s requires --sandbox-image", backend)
+		}
+		sandboxBackend = backend
+	}
 	cfg, res, err := loadProxySource(ra.proxyPathArgs, stderr, warn)
 	if err != nil {
 		return err
@@ -323,7 +429,7 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 				warn("daemon schema drift (session fingerprint %s): attach refused, running inline; restart the daemon (proxy stop + proxy start) to apply the schema changes",
 					shortFP(sess.Fingerprint))
 			} else {
-				return runProxyAttach(ra, store, info, sess, cfg, res, stdout, stderr, isTTY, warn)
+				return runProxyAttach(ra, sandboxBackend, store, info, sess, cfg, res, stdout, stderr, isTTY, warn)
 			}
 		}
 	}
@@ -383,6 +489,28 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		}
 	}
 
+	// --persist-ca: load (or create) the persistent CA under the state
+	// root — stable trust across runs. The bundle carries the signing
+	// key: the security trade-off vs the ephemeral default is reported
+	// at use (docs/tasks/E11S4.log.md).
+	var serverCA *proxy.CA
+	if ra.PersistCA {
+		root, rerr := proxyStateRoot(ra.StateDir)
+		if rerr != nil {
+			return rerr
+		}
+		ca, created, cerr := proxy.LoadOrCreatePersistentCA(proxy.PersistentCAFile(root))
+		if cerr != nil {
+			return cerr
+		}
+		if created {
+			warn("persisted a NEW proxy CA to %s (0600): the bundle carries the signing key — anyone holding the file can mint MITM certificates for children that trust it until the file is removed (the ephemeral in-memory default bounds this blast radius)", proxy.PersistentCAFile(root))
+		} else {
+			warn("reusing the persisted proxy CA %s", proxy.PersistentCAFile(root))
+		}
+		serverCA = ca
+	}
+
 	// Start the ephemeral broker proxy on a loopback port. Secrets are
 	// handed to the server in memory only.
 	server, err := proxy.NewServer(proxy.ServerOptions{
@@ -392,6 +520,7 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		Audit:     audit,
 		SessionID: sessID,
 		Grants:    grants,
+		CA:        serverCA,
 	})
 	if err != nil {
 		return err
@@ -411,10 +540,155 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		}
 	}()
 
+	// --expose: serve the authenticated WebSocket tunnel on its own
+	// listener (the endpoint is fail-closed without the data-plane
+	// token; the token is NEVER printed here — proxy token show).
+	if ra.Expose {
+		if store == nil {
+			return fmt.Errorf("proxy: --expose requires the proxy state (the data-plane token store is unavailable)")
+		}
+		if err := exposeInlineTunnel(ra, store, proxyURL, stdout, &cleanup); err != nil {
+			return err
+		}
+	}
+
 	// Child wiring: PROXY/NO_PROXY + CA env; sensitive values are
-	// replaced by their placeholders.
+	// replaced by their placeholders. The sandbox (when requested)
+	// wraps the child command — availability was resolved before the
+	// schema load (never a silent unsandboxed run).
 	childEnv := proxyChildEnv(res, policy, proxyURL, server.CA().PEM())
-	return runChildWithEnv(childEnv, ra, cfg, res, stdout, stderr, isTTY, warn)
+	child, childEnvOut, err := sandboxChildProcess(ra, sandboxBackend, cmdArgs, childEnv, res, store, warn)
+	if err != nil {
+		return err
+	}
+	return runChildWithEnv(child, childEnvOut, ra, cfg, res, stdout, stderr, isTTY, warn)
+}
+
+// exposeInlineTunnel starts the --expose tunnel listener for an inline
+// run: the data-plane token gates the endpoint; the listener address
+// is reported (the token never is). The shutdown lands in cleanup.
+func exposeInlineTunnel(ra *ProxyRunArgs, store *proxy.SessionStore, proxyURL string, stdout io.Writer, cleanup *[]func()) error {
+	token, err := proxy.LoadDataPlaneToken(store)
+	if err != nil {
+		return fmt.Errorf("proxy: --expose requires a data-plane token: run golock proxy token issue first: %w", err)
+	}
+	tln, err := net.Listen("tcp", ra.ExposeAddr)
+	if err != nil {
+		return fmt.Errorf("proxy: expose listen: %w", err)
+	}
+	tsrv := &http.Server{
+		Handler:  &proxy.TunnelEndpoint{ProxyURL: proxyURL, Token: token},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	go func() { _ = tsrv.Serve(tln) }()
+	*cleanup = append(*cleanup, func() {
+		_ = tsrv.Close()
+		_ = tln.Close()
+	})
+	_, _ = fmt.Fprintf(stdout, "tunnel: exposed on ws://%s/tunnel (data-plane token required; forwarder: golock proxy tunnel --server ws://%s/tunnel)\n", tln.Addr(), tln.Addr())
+	return nil
+}
+
+// sandboxJailPaths returns the paths the sandbox-exec jail denies (the
+// golock state directory/root, the keychain, the golock config
+// directory) and allows for reading (the project directory — the
+// child works in it).
+func sandboxJailPaths(store *proxy.SessionStore, stateRoot, projectDir string) (deny, allow []string) {
+	home, homeErr := os.UserHomeDir()
+	if homeErr == nil {
+		deny = append(deny, filepath.Join(home, "Library", "Keychains"))
+	}
+	if cfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); cfg != "" {
+		deny = append(deny, filepath.Join(cfg, "golock"))
+	} else if homeErr == nil {
+		deny = append(deny, filepath.Join(home, ".config", "golock"))
+	}
+	if store != nil {
+		deny = append(deny, store.StateDir())
+	} else if stateRoot != "" {
+		deny = append(deny, stateRoot)
+	}
+	if projectDir != "" {
+		allow = append(allow, projectDir)
+	}
+	return deny, allow
+}
+
+// projectDir resolves the data-source path to an absolute directory.
+func projectDir(path string) string {
+	if path == "" {
+		path = "."
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	st, err := os.Stat(abs)
+	if err == nil && !st.IsDir() {
+		return filepath.Dir(abs)
+	}
+	return abs
+}
+
+// sandboxChildProcess builds the child process for the resolved
+// sandbox backend: the plain child (no sandbox), the sandbox-exec
+// jail (the profile denies the golock paths, loopback-only egress) or
+// the container run (docker/podman on the --internal network — the
+// child env enters the container REDUCED to the proxy wiring plus the
+// resolved placeholder surface; the ambient environment never does).
+// The returned env is the env for the exec'd process itself (the
+// container CLI keeps the ambient environment; the container's env
+// comes via -e).
+func sandboxChildProcess(ra *ProxyRunArgs, backend proxy.SandboxBackend, cmdArgs []string, childEnv []string, res resolve.Result, store *proxy.SessionStore, warn func(format string, args ...any)) (*exec.Cmd, []string, error) {
+	ctx := context.Background()
+	if backend == "" {
+		return exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...), childEnv, nil
+	}
+	switch backend {
+	case proxy.SandboxSandboxExec:
+		stateRoot, _ := proxyStateRoot(ra.StateDir)
+		deny, allow := sandboxJailPaths(store, stateRoot, projectDir(ra.Path))
+		_, argv := proxy.SandboxExecJail(deny, allow, cmdArgs)
+		return exec.CommandContext(ctx, argv[0], argv[1:]...), childEnv, nil
+	case proxy.SandboxDocker, proxy.SandboxPodman:
+		// The --internal network carries the child; create it
+		// (best effort: "already exists" is fine, anything else is a
+		// reported error — never a silent unsandboxed run).
+		if err := ensureSandboxNetwork(ctx, backend); err != nil {
+			return nil, nil, err
+		}
+		workdir := projectDir(ra.Path)
+		allowed := make(map[string]bool, len(res))
+		for key := range res {
+			allowed[key] = true
+		}
+		runArgs := proxy.ContainerRunArgs(backend, proxy.ContainerRunOptions{
+			Network: proxy.SandboxNetworkName,
+			Image:   ra.SandboxImage,
+			Workdir: workdir,
+			Volumes: []string{workdir + ":" + workdir},
+			Env:     proxy.SandboxChildEnv(childEnv, allowed),
+			Cmd:     cmdArgs,
+		})
+		warn("the child container runs on the --internal network: it reaches the proxy only through a forwarder (golock proxy tunnel against an --expose'd proxy); the loopback proxy URL in its env is unreachable without one")
+		return exec.CommandContext(ctx, string(backend), runArgs...), os.Environ(), nil
+	}
+	return nil, nil, fmt.Errorf("proxy: unknown sandbox backend %q", backend)
+}
+
+// ensureSandboxNetwork creates the --internal sandbox network
+// (idempotent: "already exists" is not an error; any other failure is
+// reported — availability is reported, not assumed).
+func ensureSandboxNetwork(ctx context.Context, backend proxy.SandboxBackend) error {
+	cmd := exec.CommandContext(ctx, string(backend), proxy.ContainerNetworkCreateArgs(backend, proxy.SandboxNetworkName)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(out), "already exists") {
+			return nil
+		}
+		return fmt.Errorf("proxy: creating the sandbox network (%s): %w: %s", backend, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // runProxyAttach wires the child to a live daemon for the directory:
@@ -424,28 +698,45 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 // network boundary). The caller has already verified that the session
 // fingerprint matches the freshly compiled policy (no schema drift),
 // so every resolved item is known to the session record.
-func runProxyAttach(ra *ProxyRunArgs, store *proxy.SessionStore, info *proxy.DaemonInfo, sess *proxy.Session, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
+func runProxyAttach(ra *ProxyRunArgs, sandboxBackend proxy.SandboxBackend, store *proxy.SessionStore, info *proxy.DaemonInfo, sess *proxy.Session, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
 	caPEM, err := os.ReadFile(store.CAFile())
 	if err != nil {
 		return fmt.Errorf("proxy: reading the daemon CA certificate: %w", err)
 	}
 	proxyURL := fmt.Sprintf("http://%s:%d", info.Host, info.Port)
+	// --expose on the attach path: the daemon owns the session; the
+	// tunnel belongs to the daemon (proxy start --expose). Report,
+	// never silently ignore.
+	if ra.Expose {
+		if info.Tunnel != "" {
+			_, _ = fmt.Fprintf(stdout, "tunnel: the daemon already exposes %s (data-plane token required)\n", info.Tunnel)
+		} else {
+			warn("--expose applies to the daemon: restart it with proxy start --expose to expose the tunnel")
+		}
+	}
 	childEnv := proxyChildEnvAttach(res, sess, proxyURL, caPEM)
-	return runChildWithEnv(childEnv, ra, cfg, res, stdout, stderr, isTTY, warn)
+	cmdArgs := childArgs(ra.Cmd)
+	child, childEnvOut, err := sandboxChildProcess(ra, sandboxBackend, cmdArgs, childEnv, res, store, warn)
+	if err != nil {
+		return err
+	}
+	return runChildWithEnv(child, childEnvOut, ra, cfg, res, stdout, stderr, isTTY, warn)
 }
 
-// runChildWithEnv starts the child with the given environment,
-// stream redaction and exit-code propagation (shared by the inline
-// and the attach paths).
-func runChildWithEnv(childEnv []string, ra *ProxyRunArgs, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
-	cmdArgs := childArgs(ra.Cmd)
+// runChildWithEnv starts the given child process with the given
+// environment, stream redaction and exit-code propagation (shared by
+// the inline, the attach and the sandboxed paths). childEnv nil keeps
+// the process environment (the container CLI path: the container's
+// own env comes via -e).
+func runChildWithEnv(child *exec.Cmd, childEnv []string, ra *ProxyRunArgs, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
 	stdoutW, drainStdout := newStreamWriter(cfg, res, ra.Redact, stdout, os.Getenv(RunRedactEnvVar), warn, isTTY)
 	stderrW, drainStderr := newStreamWriter(cfg, res, ra.Redact, stderr, "", warn, isTTY)
 
 	// shortcut: context.Background — no timeout/cancellation wiring;
 	// signal forwarding is a documented follow-up (as in run).
-	child := exec.CommandContext(context.Background(), cmdArgs[0], cmdArgs[1:]...)
-	child.Env = childEnv
+	if childEnv != nil {
+		child.Env = childEnv
+	}
 	child.Stdout = stdoutW
 	child.Stderr = stderrW
 	// shortcut: child stdin is not wired (as in run).
@@ -492,6 +783,14 @@ func runProxyStart(args *ProxyStartArgs, stdout, stderr io.Writer) error {
 	if _, _, err := loadProxySource(args.proxyPathArgs, stderr, warn); err != nil {
 		return err
 	}
+	// --expose requires the data-plane token up front (a dying daemon
+	// that cannot serve its tunnel is a reported failure, not a
+	// silent loopback-only daemon).
+	if args.Expose {
+		if _, err := proxy.LoadDataPlaneToken(store); err != nil {
+			return fmt.Errorf("proxy: --expose requires a data-plane token: run golock proxy token issue first: %w", err)
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("proxy: locating the golock executable: %w", err)
@@ -507,6 +806,12 @@ func runProxyStart(args *ProxyStartArgs, stdout, stderr io.Writer) error {
 	}
 	if args.StateDir != "" {
 		daemonArgs = append(daemonArgs, "--state-dir", args.StateDir)
+	}
+	if args.PersistCA {
+		daemonArgs = append(daemonArgs, "--persist-ca")
+	}
+	if args.Expose {
+		daemonArgs = append(daemonArgs, "--expose", "--expose-addr", args.ExposeAddr)
 	}
 	cmd := exec.Command(exe, daemonArgs...)
 	cmd.Stdout = logFile
@@ -593,6 +898,11 @@ func runProxyStatus(args *ProxyStatusArgs, stdout io.Writer) error {
 	sess, serr := store.LoadSession()
 	_, _ = fmt.Fprintf(stdout, "daemon:    running (pid %d, http://%s:%d, started %s)\n",
 		info.PID, info.Host, info.Port, info.StartedAt.Format(time.RFC3339))
+	// The tunnel address is reported (it is NOT a secret); the
+	// data-plane token never appears in status (leak-tested).
+	if info.Tunnel != "" {
+		_, _ = fmt.Fprintf(stdout, "tunnel:    %s (data-plane token required; proxy token show)\n", info.Tunnel)
+	}
 	if serr == nil {
 		_, _ = fmt.Fprintf(stdout, "session:   %s\negress:    %s\nreload:    %s\nfingerprint: %s\n",
 			sess.ID, sess.Egress, sess.Reload, sess.Fingerprint)
@@ -845,6 +1155,97 @@ func runProxySchemes(_ *ProxySchemesArgs, stdout io.Writer) error {
 	return nil
 }
 
+// runProxyTokenIssue issues the data-plane token (E11S4): 256 bit of
+// entropy, stored 0600 in the state directory. Issuing refuses to
+// rotate an existing token silently (running forwarders would be
+// locked out). The token is printed AT ISSUE ONLY — `proxy status`
+// never shows it and no child environment ever carries it (leak-
+// tested).
+func runProxyTokenIssue(args *ProxyTokenIssueArgs, stdout io.Writer) error {
+	store, err := openProxyStore(args.Path, args.StateDir)
+	if err != nil {
+		return err
+	}
+	token, err := proxy.IssueDataPlaneToken(store)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "data-plane token: %s\n", token)
+	_, _ = fmt.Fprintf(stdout, "stored 0600 at %s; it authenticates the --expose tunnel (proxy status never shows it, children never receive it; forwarders read it from %s or stdin)\n",
+		store.DataPlaneTokenFile(), proxy.TunnelTokenEnvVar)
+	return nil
+}
+
+// runProxyTokenShow inspects the data-plane token (the deliberate
+// reveal: the token is a secret, so showing it is an explicit command,
+// never a side effect of status).
+func runProxyTokenShow(args *ProxyTokenShowArgs, stdout io.Writer) error {
+	store, err := openProxyStore(args.Path, args.StateDir)
+	if err != nil {
+		return err
+	}
+	token, err := proxy.LoadDataPlaneToken(store)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("proxy: no data-plane token for %s (run golock proxy token issue)", store.Dir())
+		}
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "%s\n", token)
+	return nil
+}
+
+// runProxyTunnel runs the sandbox-side tunnel forwarder (E11S4): a
+// local listener that bridges child connections to an exposed host
+// endpoint over the authenticated WebSocket tunnel. The data-plane
+// token comes from the flag, GOLOCK_PROXY_TUNNEL_TOKEN or stdin — the
+// env var/stdin paths keep it off command lines (shell history, the
+// process list). The forwarder runs until a stop signal.
+func runProxyTunnel(args *ProxyTunnelArgs, stdout, stderr io.Writer) error {
+	token := args.Token
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv(proxy.TunnelTokenEnvVar))
+	}
+	if token == "" && args.TokenStdin {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("proxy: reading the data-plane token from stdin: %w", err)
+		}
+		token = strings.TrimSpace(string(data))
+	}
+	if token == "" {
+		return fmt.Errorf("proxy: tunnel: a data-plane token is required (--token, %s or --token-stdin; issue one with golock proxy token issue)", proxy.TunnelTokenEnvVar)
+	}
+	ln, err := proxy.ListenTunnel(context.Background(), args.Server, token, args.Listen)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	_, _ = fmt.Fprintf(stdout, "tunnel forwarder: children proxy via %s -> %s\n", ln.Addr(), args.Server)
+	// Stop signals close the listener; the accept loop then ends.
+	term := waitForTerminate()
+	if term == nil {
+		_, _ = fmt.Fprintln(stderr, "warning: stop signals are unavailable on this platform; interrupt the process to stop the forwarder")
+	} else {
+		go func() {
+			<-term
+			_ = ln.Close()
+		}()
+	}
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		// The bridge pumps live in goroutines; the accepted conn is
+		// consumed and dropped (the child talks to it directly).
+		_ = conn
+	}
+}
+
 // runProxyDaemon runs the daemon in the foreground (spawned by
 // `proxy start`): it owns the session, the audit log, the standing
 // grants and the proxy; SIGHUP triggers a (gated) hot reload,
@@ -885,6 +1286,37 @@ func runProxyDaemon(args *ProxyDaemonArgs, stderr io.Writer) error {
 	if policy.Reload() == envspec.ReloadAuto {
 		autoInterval = 5 * time.Second
 	}
+	// --persist-ca: the daemon reuses (or creates) the persistent CA
+	// under the state root — the same trade-off report as on run.
+	var serverCA *proxy.CA
+	if args.PersistCA {
+		root, rerr := proxyStateRoot(args.StateDir)
+		if rerr != nil {
+			return rerr
+		}
+		ca, created, cerr := proxy.LoadOrCreatePersistentCA(proxy.PersistentCAFile(root))
+		if cerr != nil {
+			return cerr
+		}
+		if created {
+			warn("persisted a NEW proxy CA to %s (0600): the bundle carries the signing key — anyone holding the file can mint MITM certificates for children that trust it until the file is removed (the ephemeral in-memory default bounds this blast radius)", proxy.PersistentCAFile(root))
+		} else {
+			warn("reusing the persisted proxy CA %s", proxy.PersistentCAFile(root))
+		}
+		serverCA = ca
+	}
+	// --expose: the daemon serves the authenticated tunnel on its own
+	// listener (the data-plane token gates it; the token is never
+	// printed by status).
+	var tunnelAddr, tunnelToken string
+	if args.Expose {
+		token, terr := proxy.LoadDataPlaneToken(store)
+		if terr != nil {
+			return fmt.Errorf("proxy: --expose requires a data-plane token: run golock proxy token issue first: %w", terr)
+		}
+		tunnelAddr = args.ExposeAddr
+		tunnelToken = token
+	}
 	d, err := proxy.StartDaemon(proxy.DaemonOptions{
 		Store:              store,
 		Policy:             policy,
@@ -893,6 +1325,9 @@ func runProxyDaemon(args *ProxyDaemonArgs, stderr io.Writer) error {
 		Warn:               warn,
 		AutoReloadInterval: autoInterval,
 		SchemaChanged:      dataSourceChanged(args.proxyPathArgs),
+		CA:                 serverCA,
+		TunnelAddr:         tunnelAddr,
+		TunnelToken:        tunnelToken,
 	})
 	if err != nil {
 		return err
@@ -1104,4 +1539,8 @@ func wireProxyEnv(env map[string]string, proxyURL string, caPEM []byte) {
 	env["no_proxy"] = env["NO_PROXY"]
 	env[ProxyCAEnvVar] = string(caPEM)
 	env[RunEnvMarker] = "1"
+	// Leak guard (E11S4): the data-plane token never travels to a
+	// child — even an ambient GOLOCK_PROXY_TUNNEL_TOKEN is stripped
+	// (the token authenticates the tunnel forwarder, not children).
+	delete(env, proxy.TunnelTokenEnvVar)
 }
