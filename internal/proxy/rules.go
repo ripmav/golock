@@ -247,6 +247,17 @@ func (p *Policy) MatchHost(host string) bool {
 	return false
 }
 
+// HostBlocked reports whether any block=true rule's domain globs match
+// host (lower case). Block always wins, in every egress mode.
+func (p *Policy) HostBlocked(host string) bool {
+	for _, r := range p.rules {
+		if r.Block && r.MatchesHost(host) {
+			return true
+		}
+	}
+	return false
+}
+
 // Evaluate matches a request (method, lower-case host, canonicalized
 // path) against the policy and returns the decision.
 func (p *Policy) Evaluate(method, host, reqPath string) Decision {
