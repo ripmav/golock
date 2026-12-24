@@ -104,10 +104,11 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
+| `cache status \| clear \| browse` | Disk-Cache verwalten: Speicherort/Größe/Einträge melden, den aktuellen Cache-Schlüssel leeren (unter der Storesperre; ohne Terminal ist `--yes` Pflicht) oder Einträge interaktiv durchsuchen (TTY). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
-Globale Cache-Flags (jeder Command): `--skip-cache` überspringt den
+Globale Cache-Flags (jeder Command außer `cache`): `--skip-cache` überspringt den
 Cache für diesen Aufruf; `--clear-cache` leert die Cache-Datei des
 aktuellen Cache-Schlüssels (`GOLOCK_CACHE_KEY`) vor dem Lauf.
 Der Resolver `cache(<Ausdruck>, ttl=…, key=…)` cached den Wert eines
@@ -121,6 +122,15 @@ sonst invalidiert das Ändern des Ausdrucks automatisch.
 `cache(generateOtp(...))` wird abgelehnt — Einmal-Passwörter werden
 niemals gecacht. `GOLOCK_CACHE_KEY` (256-Bit-Hexadezimal) setzt einen
 dauerhaften Disk-Cache; ohne ihn ist der Cache nur im Speicher.
+Der `cache`-Command verwaltet diesen Disk-Cache: `cache status` meldet
+den Cache-Speicherort, Größe und Eintragszahl des aktuellen
+Cache-Schlüssels sowie die Gesamtmenge aller Cache-Dateien;
+`cache clear` entfernt die Cache-Datei des aktuellen Schlüssels unter
+der Storesperre (ein gleichzeitiger Schreibvorgang kann gelöschte
+Einträge nicht wiederherstellen) und räumt Crash-Reste auf — ohne
+Terminal ist `--yes` Pflicht; ein bloßes `golock cache` öffnet den
+interaktiven Browser (TTY), der die Einträge auflistet (die Werte
+bleiben verschlüsselt) und einzelne löscht.
 
 ## Schema-Format
 
