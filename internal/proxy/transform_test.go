@@ -7,10 +7,18 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"hash"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/ripmav/golock/internal/envspec"
+	"github.com/ripmav/golock/internal/load"
 )
 
 func TestRegisterProxyTransformSchemeValidation(t *testing.T) {
@@ -244,5 +252,539 @@ func TestBuiltinSchemesAreRegistered(t *testing.T) {
 				t.Errorf("scheme %q has no description", s.Name)
 			}
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end transform tests (E11S3): the harness wires the MITM proxy,
+// the child client and a fake TLS origin — everything stays on
+// loopback, no internet is used.
+// ---------------------------------------------------------------------------
+
+// boundarySignature computes the expected built-in HMAC signature
+// INDEPENDENTLY of the proxy implementation: the canonical string is
+// assembled from what the ORIGIN received (method/URI/host/body —
+// proving the signature covers the FINAL outbound request, after
+// substitution), and the HMAC is recomputed here with crypto/hmac.
+func boundarySignature(t *testing.T, captured capturedRequest, secret, prefix string, newHash func() hash.Hash) string {
+	t.Helper()
+	uri := captured.Path
+	if captured.Query != "" {
+		uri += "?" + captured.Query
+	}
+	bodySum := sha256.Sum256([]byte(captured.Body))
+	canonical := captured.Method + "\n" + uri + "\n" + captured.Host + "\n" + hex.EncodeToString(bodySum[:])
+	mac := hmac.New(newHash, []byte(secret))
+	_, _ = mac.Write([]byte(canonical))
+	return prefix + "=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// registerTestScheme registers a test scheme, tolerating a previous
+// registration of the same name within the process (go test
+// -count>1 re-runs tests in one process).
+func registerTestScheme(t *testing.T, name, description string, apply TransformSchemeApply) {
+	t.Helper()
+	if err := RegisterProxyTransformScheme(name, description, apply); err != nil {
+		if !strings.Contains(err.Error(), "already registered") {
+			t.Fatalf("RegisterProxyTransformScheme(%q): %v", name, err)
+		}
+	}
+}
+
+// TestTransformHmacSha256EndToEnd: a rule with transform={scheme=
+// "hmac-sha256"} gets a correct HMAC-SHA-256 signature over the FINAL
+// outbound request at the boundary; the child (placeholder-only) is
+// unaffected, and ordinary header substitution still applies.
+func TestTransformHmacSha256EndToEnd(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`)
+	client := h.childClient()
+
+	body := `{"k":"v"}`
+	req, err := http.NewRequest("POST", "https://"+h.originAddr()+"/v1/data?page=2", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	want := boundarySignature(t, captured, testSecret, "sha256", sha256.New)
+	if got := captured.Headers.Get(TransformSignatureHeader); got != want {
+		t.Errorf("origin saw %s = %q, want the boundary signature %q", TransformSignatureHeader, got, want)
+	}
+	// Ordinary substitution still applies (the default header target):
+	// the child's placeholder became the real secret …
+	if got := captured.Headers.Get("Authorization"); got != "Bearer "+testSecret {
+		t.Errorf("Authorization = %q, want the substituted real value", got)
+	}
+	// … and the placeholder never reached the origin.
+	if strings.Contains(captured.Headers.Get("Authorization"), h.placeholder()) {
+		t.Error("the placeholder reached the origin (substitution did not run)")
+	}
+}
+
+// TestTransformHmacSha512EndToEnd: the same for HMAC-SHA-512 over a
+// bodyless GET with a query (the canonical form then carries the
+// SHA-256 of the empty string).
+func TestTransformHmacSha512EndToEnd(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha512"}}`)
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/items?token=abc", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	want := boundarySignature(t, captured, testSecret, "sha512", sha512.New)
+	if got := captured.Headers.Get(TransformSignatureHeader); got != want {
+		t.Errorf("origin saw %s = %q, want the boundary signature %q", TransformSignatureHeader, got, want)
+	}
+	if captured.Body != "" {
+		t.Errorf("origin body = %q, want empty", captured.Body)
+	}
+}
+
+// TestTransformHttpBasicEndToEnd: the boundary builds the Authorization
+// header from the credential ("user:password"); the boundary owns the
+// header — a child-supplied (or substituted) Authorization is
+// overwritten.
+func TestTransformHttpBasicEndToEnd(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="http-basic"}}`},
+		secrets:    map[string]string{"API_KEY": "basic-user:basic-pass", "OTHER_KEY": "REAL-VALUE-2"},
+	})
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	// The child sends an Authorization carrying its placeholder: the
+	// boundary must REPLACE it with the Basic credential.
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("basic-user:basic-pass"))
+	if got := captured.Headers.Get("Authorization"); got != want {
+		t.Errorf("Authorization = %q, want %q (the boundary-owned Basic header)", got, want)
+	}
+	// The response never carries the credential back (defense in depth).
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), "basic-user:basic-pass") {
+		t.Errorf("response leaked the credential: %s", body)
+	}
+}
+
+// TestTransformChildCannotForgeSignature is the core acceptance test:
+// the child holds ONLY the placeholder; it crafts a request with a
+// signature computed from the placeholder (the only secret-like
+// material it has). The boundary OVERWRITES it with the real
+// signature over the final outbound request; the child-forged
+// signature never reaches the origin and would NOT verify against the
+// real secret — the child can never produce a valid request with the
+// consumed credential.
+func TestTransformChildCannotForgeSignature(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`)
+	client := h.childClient()
+
+	// The child forges a signature with the PLACEHOLDER as the key.
+	body := `{"k":"forged"}`
+	childSum := sha256.Sum256([]byte(body))
+	childCanonical := "POST\n/v1/data\n" + h.originAddr() + "\n" + hex.EncodeToString(childSum[:])
+	forgedMAC := hmac.New(sha256.New, []byte(h.placeholder()))
+	_, _ = forgedMAC.Write([]byte(childCanonical))
+	forged := "sha256=" + hex.EncodeToString(forgedMAC.Sum(nil))
+
+	req, err := http.NewRequest("POST", "https://"+h.originAddr()+"/v1/data", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set(TransformSignatureHeader, forged)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	got := captured.Headers.Get(TransformSignatureHeader)
+	if got == forged {
+		t.Fatal("the origin saw the child-forged signature — the boundary did not apply the real one")
+	}
+	// The boundary signature verifies against the REAL secret over the
+	// final outbound request (what the origin received).
+	want := boundarySignature(t, captured, testSecret, "sha256", sha256.New)
+	if got != want {
+		t.Errorf("origin signature = %q, want the boundary signature %q", got, want)
+	}
+	// The child-forged signature does NOT verify against the real
+	// secret (a different key over the same canonical request).
+	realMAC := hmac.New(sha256.New, []byte(testSecret))
+	_, _ = realMAC.Write([]byte(childCanonical))
+	if forged == "sha256="+hex.EncodeToString(realMAC.Sum(nil)) {
+		t.Error("the child-forged signature verifies against the real secret — consumption is broken")
+	}
+	// The child never received the secret anywhere in the exchange.
+	respBodyBytes, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(respBodyBytes), testSecret) {
+		t.Errorf("child saw the secret in the response: %s", respBodyBytes)
+	}
+}
+
+// TestTransformPluginSchemeEndToEnd proves the plugin registry and the
+// credential consumption for a SigV4-SHAPED scheme (a canonical
+// request signing) WITHOUT shipping aws-sigv4 (BACKLOG): the test
+// scheme builds its own canonical form — the SigV4 canonical-request
+// shape with an algorithm line, the URI, the host and the body hash —
+// and signs it into dedicated headers. The origin verifies the
+// signature independently.
+func TestTransformPluginSchemeEndToEnd(t *testing.T) {
+	t.Parallel()
+	const schemeName = "test-sigv4-shape"
+	registerTestScheme(t, schemeName, "TEST scheme: SigV4-shaped canonical-request signing (registry proof)",
+		func(out *OutboundRequest, secret string) error {
+			bodySum := sha256.Sum256(out.Body)
+			canonical := strings.Join([]string{
+				"GOLOCK-TEST-HMAC-SHA256",
+				out.Method,
+				out.URI(),
+				"host:" + out.Host,
+				hex.EncodeToString(bodySum[:]),
+			}, "\n")
+			mac := hmac.New(sha256.New, []byte(secret))
+			_, _ = mac.Write([]byte(canonical))
+			out.Header.Set("X-Test-Algorithm", "GOLOCK-TEST-HMAC-SHA256")
+			out.Header.Set("X-Test-Credential", "golock-test")
+			out.Header.Set("X-Test-Signature", hex.EncodeToString(mac.Sum(nil)))
+			return nil
+		})
+
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="`+schemeName+`"}}`)
+	client := h.childClient()
+
+	req, err := http.NewRequest("PUT", "https://"+h.originAddr()+"/v1/items?id=7", strings.NewReader(`{"n":1}`))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	// Independent verification at the origin (canonical form rebuilt
+	// from what the origin received).
+	uri := captured.Path
+	if captured.Query != "" {
+		uri += "?" + captured.Query
+	}
+	bodySum := sha256.Sum256([]byte(captured.Body))
+	canonical := "GOLOCK-TEST-HMAC-SHA256\n" + captured.Method + "\n" + uri + "\n" + "host:" + captured.Host + "\n" + hex.EncodeToString(bodySum[:])
+	mac := hmac.New(sha256.New, []byte(testSecret))
+	_, _ = mac.Write([]byte(canonical))
+	want := hex.EncodeToString(mac.Sum(nil))
+	if got := captured.Headers.Get("X-Test-Signature"); got != want {
+		t.Errorf("X-Test-Signature = %q, want the plugin-scheme signature %q", got, want)
+	}
+	if got := captured.Headers.Get("X-Test-Algorithm"); got != "GOLOCK-TEST-HMAC-SHA256" {
+		t.Errorf("X-Test-Algorithm = %q", got)
+	}
+	if got := captured.Headers.Get("X-Test-Credential"); got != "golock-test" {
+		t.Errorf("X-Test-Credential = %q", got)
+	}
+}
+
+// TestTransformUnknownSchemeIsCompileError: an unregistered scheme is
+// a clear policy compile error (it names the scheme and lists the
+// registered ones) — the request pipeline never sees it.
+func TestTransformUnknownSchemeIsCompileError(t *testing.T) {
+	t.Parallel()
+	cfg := &load.Config{}
+	item := &load.Item{Key: "API_KEY", RawValue: testSecret}
+	item.Decorators = append(item.Decorators, mustDec(t, `@proxy={domain="127.0.0.1", transform={scheme="no-such-scheme"}}`))
+	cfg.Set(item)
+	_, err := NewPolicy(cfg, nil)
+	if err == nil {
+		t.Fatal("want a compile error for an unknown transform scheme")
+	}
+	if !strings.Contains(err.Error(), "no-such-scheme") {
+		t.Errorf("error %q does not name the unknown scheme", err)
+	}
+	if !strings.Contains(err.Error(), "hmac-sha256") {
+		t.Errorf("error %q does not list the registered schemes", err)
+	}
+}
+
+// TestTransformDetachedRuleNeedsCredentialAtCompileTime: a detached
+// transform rule without keys has no credential — a compile error.
+func TestTransformDetachedRuleNeedsCredentialAtCompileTime(t *testing.T) {
+	t.Parallel()
+	cfg := &load.Config{}
+	cfg.RootDecorators = map[string][]*envspec.Decorator{
+		"/proj/.env.schema": {mustDec(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`)},
+	}
+	_, err := NewPolicy(cfg, nil)
+	if err == nil {
+		t.Fatal("want a compile error for a detached transform rule without keys")
+	}
+	if !strings.Contains(err.Error(), "transform") {
+		t.Errorf("error %q does not mention the transform", err)
+	}
+}
+
+// TestTransformDetachedRuleConsumesFirstKey: a detached transform rule
+// consumes its FIRST listed key's secret at the boundary.
+func TestTransformDetachedRuleConsumesFirstKey(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+		rootDecs:   []string{`@proxy={domain="127.0.0.1", keys=["API_KEY"], transform={scheme="hmac-sha256"}}`},
+		itemDecs:   []string{`@proxy={domain="127.0.0.1"}`},
+	})
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	captured := h.capturedRequest()
+	// The signature was computed with API_KEY's secret (the detached
+	// rule's first key) — verified independently over what the origin
+	// received.
+	want := boundarySignature(t, captured, testSecret, "sha256", sha256.New)
+	if got := captured.Headers.Get(TransformSignatureHeader); got != want {
+		t.Errorf("origin saw %s = %q, want the signature over the first key's secret %q", TransformSignatureHeader, got, want)
+	}
+}
+
+// TestTransformCredentialUnavailableFailsClosed: a transform rule whose
+// credential is unset/empty is refused (502, fail-closed) — the
+// request is never forwarded unauthenticated, and the audit log
+// records a value-free transform-denied entry.
+func TestTransformCredentialUnavailableFailsClosed(t *testing.T) {
+	t.Parallel()
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		auditPath:  auditPath,
+		sessionID:  "test-session",
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`},
+		// API_KEY is deliberately NOT in the resolved values.
+		secrets: map[string]string{"OTHER_KEY": "REAL-VALUE-2"},
+	})
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502 (fail-closed transform refusal)", resp.StatusCode)
+	}
+	// The origin must never see the request.
+	h.originMu.Lock()
+	captured := h.captured
+	h.originMu.Unlock()
+	if captured.Method != "" {
+		t.Errorf("the origin saw a request (%s %s) despite the transform refusal", captured.Method, captured.Path)
+	}
+	// The audit log carries the value-free transform-denied entry.
+	data, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("reading the audit log: %v", err)
+	}
+	if !strings.Contains(string(data), AuditTransformDenied) {
+		t.Errorf("the audit log has no %q entry: %s", AuditTransformDenied, data)
+	}
+	if strings.Contains(string(data), testSecret) {
+		t.Error("the audit log leaked the secret")
+	}
+}
+
+// TestTransformBodyOversizedFailsClosed: a body larger than the body
+// limit cannot be signed (the signature must cover the WHOLE body) —
+// the request is refused (502), never forwarded unsigned.
+func TestTransformBodyOversizedFailsClosed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`},
+		bodyLimit:  64,
+	})
+	client := h.childClient()
+
+	oversized := strings.Repeat("x", 200)
+	req, err := http.NewRequest("POST", "https://"+h.originAddr()+"/v1/data", strings.NewReader(oversized))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502 (oversized body cannot be signed)", resp.StatusCode)
+	}
+	h.originMu.Lock()
+	captured := h.captured
+	h.originMu.Unlock()
+	if captured.Method != "" {
+		t.Errorf("the origin saw a request despite the oversized-body refusal")
+	}
+}
+
+// TestTransformPlainHTTPNotTransformed: the plain-HTTP leg never
+// transforms (a credential-derived header would travel in the clear):
+// the request is forwarded unchanged — no signature header, the
+// placeholder untouched.
+func TestTransformPlainHTTPNotTransformed(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t, `@proxy={domain="127.0.0.1", transform={scheme="hmac-sha256"}}`)
+	client := h.childClient()
+
+	var plainMu sync.Mutex
+	var plainCaptured http.Header
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainMu.Lock()
+		plainCaptured = r.Header.Clone()
+		plainMu.Unlock()
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
+	}))
+	defer plain.Close()
+
+	req, err := http.NewRequest("GET", plain.URL+"/plain", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+
+	plainMu.Lock()
+	got := plainCaptured.Clone()
+	plainMu.Unlock()
+	if got.Get(TransformSignatureHeader) != "" {
+		t.Errorf("plain-HTTP leg applied the transform (%s = %q) — secrets must never travel in the clear", TransformSignatureHeader, got.Get(TransformSignatureHeader))
+	}
+	if ph := h.placeholder(); got.Get("Authorization") != "Bearer "+ph {
+		t.Errorf("Authorization = %q, want the placeholder untouched on plain HTTP", got.Get("Authorization"))
+	}
+}
+
+func TestReadFinalBody(t *testing.T) {
+	t.Parallel()
+	t.Run("no body", func(t *testing.T) {
+		t.Parallel()
+		r := httptest.NewRequest("GET", "/x", nil)
+		r.Body = nil
+		data, err := readFinalBody(r, 64)
+		if err != nil || data != nil {
+			t.Errorf("readFinalBody = (%q, %v), want (nil, nil)", data, err)
+		}
+	})
+	t.Run("within limit", func(t *testing.T) {
+		t.Parallel()
+		r := httptest.NewRequest("POST", "/x", strings.NewReader("hello"))
+		data, err := readFinalBody(r, 64)
+		if err != nil {
+			t.Fatalf("readFinalBody: %v", err)
+		}
+		if string(data) != "hello" {
+			t.Errorf("body = %q, want %q", data, "hello")
+		}
+		// The stream is restored: the forward path can re-read it.
+		rest, err := io.ReadAll(r.Body)
+		if err != nil || string(rest) != "hello" {
+			t.Errorf("restored body = (%q, %v), want %q", rest, err, "hello")
+		}
+	})
+	t.Run("oversized", func(t *testing.T) {
+		t.Parallel()
+		r := httptest.NewRequest("POST", "/x", strings.NewReader(strings.Repeat("x", 65)))
+		_, err := readFinalBody(r, 64)
+		if err == nil {
+			t.Fatal("oversized body: want an error (fail-closed)")
+		}
+	})
+}
+
+func TestTransformCredentialKey(t *testing.T) {
+	t.Parallel()
+	attached := &Rule{ItemKey: "API_KEY", Keys: []string{"OTHER_KEY"}}
+	if got := transformCredentialKey(attached); got != "API_KEY" {
+		t.Errorf("attached rule credential key = %q, want API_KEY", got)
+	}
+	detached := &Rule{Keys: []string{"FIRST_KEY", "SECOND_KEY"}}
+	if got := transformCredentialKey(detached); got != "FIRST_KEY" {
+		t.Errorf("detached rule credential key = %q, want FIRST_KEY", got)
+	}
+	none := &Rule{}
+	if got := transformCredentialKey(none); got != "" {
+		t.Errorf("credential-less rule key = %q, want empty (fails closed at the boundary)", got)
 	}
 }

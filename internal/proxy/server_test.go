@@ -56,6 +56,13 @@ type harnessOpts struct {
 	sessionID string
 	provider  ApprovalProvider
 	grants    *GrantStore
+	// secrets overrides the resolved-values map handed to the server
+	// (nil = the default API_KEY/OTHER_KEY map); the transform tests
+	// use it for credential-format and credential-unavailable paths.
+	secrets map[string]string
+	// bodyLimit overrides the server body limit (0 = the default);
+	// the oversized-transform test uses a tiny limit.
+	bodyLimit int64
 }
 
 // testHarness wires: fake origin (TLS, certificate minted by the test
@@ -177,12 +184,19 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 		t.Cleanup(func() { _ = audit.Close() })
 		h.audit = audit
 	}
-	server, err := NewServer(ServerOptions{
-		Policy: policy,
-		Secrets: map[string]string{
+	// Resolved values handed to the server (the harness default or the
+	// test override).
+	serverSecrets := opts.secrets
+	if serverSecrets == nil {
+		serverSecrets = map[string]string{
 			"API_KEY":   testSecret,
 			"OTHER_KEY": "REAL-VALUE-2",
-		},
+		}
+	}
+	server, err := NewServer(ServerOptions{
+		Policy:          policy,
+		Secrets:         serverSecrets,
+		BodyLimit:       opts.bodyLimit,
 		CA:              ca,
 		UpstreamRootCAs: caPool,
 		PublicHost:      opts.publicHost,
