@@ -28,6 +28,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -53,37 +54,52 @@ func NewDataPlaneToken() (string, error) {
 // IssueDataPlaneToken generates a token and stores it 0600 in the
 // state directory. Issuing refuses to overwrite an existing token
 // (rotation is explicit: remove the file first) — silent rotation
-// would lock out every running forwarder. The store is an EXCLUSIVE
-// create (O_EXCL): two concurrent issuers cannot both win and
-// overwrite each other (last-writer-wins would orphan one of the
-// tokens); the losers get the same "already exists" refusal.
+// would lock out every running forwarder. The store is ATOMIC and
+// EXCLUSIVE (bug review 1 round 2, mirroring the persistent-CA fix):
+// the token is written to a same-dir temp file (0600, synced) and
+// published with an exclusive link (os.Link fails with EEXIST when
+// the target exists). Two concurrent issuers cannot both win — the
+// losers get the same "already exists" refusal; readers never observe
+// an empty or partial token file, and a crash/power loss can never
+// leave a broken target file behind (the target is only ever created
+// complete).
 func IssueDataPlaneToken(store *SessionStore) (string, error) {
 	token, err := NewDataPlaneToken()
 	if err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(store.DataPlaneTokenFile(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	path := store.DataPlaneTokenFile()
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			// A concurrent issuer won the exclusive create.
-			return "", fmt.Errorf("proxy: a data-plane token already exists for %s (remove %s to rotate)", store.Dir(), store.DataPlaneTokenFile())
-		}
-		return "", err
+		return "", fmt.Errorf("proxy: creating the data-plane token temporary file: %w", err)
 	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(store.DataPlaneTokenFile())
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // no-op after the successful link+remove below
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("proxy: setting the data-plane token mode: %w", err)
 	}
-	if _, err := io.WriteString(f, token+"\n"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(store.DataPlaneTokenFile())
+	if _, err := io.WriteString(tmp, token+"\n"); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("proxy: writing the data-plane token: %w", err)
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(store.DataPlaneTokenFile())
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("proxy: syncing the data-plane token file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("proxy: closing the data-plane token file: %w", err)
 	}
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// A concurrent issuer won the exclusive publish.
+			return "", fmt.Errorf("proxy: a data-plane token already exists for %s (remove %s to rotate)", store.Dir(), path)
+		}
+		return "", fmt.Errorf("proxy: publishing the data-plane token: %w", err)
+	}
+	// The link published the token; drop the temp directory entry
+	// (the content lives on under path, mode 0600 with the inode).
+	_ = os.Remove(tmpName)
 	return token, nil
 }
 

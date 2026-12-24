@@ -123,11 +123,14 @@ func TestDataPlaneTokenFileLocation(t *testing.T) {
 }
 
 // TestIssueDataPlaneTokenConcurrentSingleWinner is the bug review 1
-// round 1 regression: issuing used to be check-then-create — two
-// concurrent issuers could both pass the existence check and
-// overwrite each other (last-writer-wins orphans one token). The
-// exclusive create (O_EXCL) makes exactly one winner; every loser
-// gets the "already exists" refusal.
+// round 1 + round 2 regression: issuing used to be check-then-create —
+// two concurrent issuers could both pass the existence check and
+// overwrite each other (last-writer-wins orphans one token). Round 2
+// restored atomic, crash-safe publication: the token is written to a
+// same-dir temp file and published with an exclusive os.Link, so
+// exactly one issuer wins, every loser gets the "already exists"
+// refusal, readers never see an empty/partial file, and no temp
+// residue survives.
 func TestIssueDataPlaneTokenConcurrentSingleWinner(t *testing.T) {
 	t.Parallel()
 	store := newTokenStore(t)
@@ -156,8 +159,19 @@ func TestIssueDataPlaneTokenConcurrentSingleWinner(t *testing.T) {
 	if winners != 1 {
 		t.Errorf("concurrent issues: %d winners, want exactly 1", winners)
 	}
-	// The stored token loads (the winner's write is intact).
+	// The stored token loads (the winner's publish is intact — no
+	// empty-file window, the file exists only complete).
 	if _, err := LoadDataPlaneToken(store); err != nil {
 		t.Errorf("load after concurrent issue: %v", err)
+	}
+	// No temp-file residue: the temp+link publish cleans up.
+	entries, err := os.ReadDir(store.StateDir())
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".dataplane.token.tmp-") {
+			t.Errorf("temp-file residue after concurrent issue: %s", e.Name())
+		}
 	}
 }

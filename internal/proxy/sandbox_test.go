@@ -26,7 +26,9 @@ func TestSandboxExecProfileLoopbackOnlyEgress(t *testing.T) {
 	if len(matches) == 0 {
 		t.Fatalf("profile has no network-outbound allow rules:\n%s", profile)
 	}
-	allowed := regexp.MustCompile(`127\.0\.0\.1|localhost|::1`)
+	// IP literals only (Seatbelt ip clauses take addresses, not
+	// hostnames — the newer profile test asserts this strictly).
+	allowed := regexp.MustCompile(`127\.0\.0\.1|::1`)
 	for _, line := range matches {
 		if !allowed.MatchString(line) {
 			t.Errorf("network-outbound rule is not loopback-only: %s", line)

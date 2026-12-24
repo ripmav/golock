@@ -144,16 +144,15 @@ func bearerToken(r *http.Request) string {
 func bridgeTunnel(ws *wsConn, target net.Conn) <-chan struct{} {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	done := make(chan struct{})
 	finished := make(chan struct{})
 	// close-once via sync.Once: both pumps defer closeDone, and two
-	// pumps exiting at the same instant would otherwise race through
-	// the select/default and close(done) twice — a panic in a detached
-	// goroutine takes the whole daemon down (bug review 1 round 1).
+	// pumps exiting at the same instant must not race on the conn
+	// closes (bug review 1 round 1 — a double close of the done
+	// channel panicked the daemon; the vestigial done channel was
+	// removed in round 2 — nothing ever read it).
 	var closeOnce sync.Once
 	closeDone := func() {
 		closeOnce.Do(func() {
-			close(done)
 			_ = ws.Close()
 			_ = target.Close()
 		})
@@ -351,6 +350,16 @@ func (l *TunnelListener) bridge(local net.Conn) (net.Conn, error) {
 				break
 			}
 		}
+		// The child ended its side (an HTTP/1.1 keep-alive child exits
+		// right after its last response). Close the WS NOW, before
+		// waiting for the WS pump: the WS pump has no idle deadline
+		// and would otherwise stay parked on ReadMessage forever, so
+		// wsDone would never close — the bridge goroutine, the ws fd
+		// and the endpoint side (target/proxy conn) would leak and
+		// Close() would hang on closeWg.Wait (bug review 1 round 2).
+		// The close unblocks the WS pump (ReadMessage errors -> it
+		// closes local -> wsDone closes) and the endpoint side too.
+		_ = ws.Close()
 		<-wsDone
 	})
 	return local, nil

@@ -145,8 +145,9 @@ func TestEphemeralCAUnchanged(t *testing.T) {
 // review 1 round 1 regression: loading-or-creating used to be
 // check-then-create — two concurrent creators could both generate and
 // last-writer-wins, splitting the file from a running daemon's CA.
-// The exclusive create (O_EXCL) + retry-load makes exactly one
-// creator win; every loser shares the winner's CA (same certificate).
+// The temp-file + exclusive os.Link publication (a loser's EEXIST
+// makes it load the winner's bundle) makes exactly one creator win;
+// every loser shares the winner's CA (same certificate).
 func TestLoadOrCreatePersistentCAConcurrentSingleCreator(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir() + "/ca-persistent.pem"

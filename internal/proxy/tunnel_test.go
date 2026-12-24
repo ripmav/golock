@@ -273,6 +273,77 @@ func TestBridgeTunnelConcurrentPumpExit(t *testing.T) {
 	}
 }
 
+// TestTunnelListenerCloseAfterAbandonedKeepAliveConn is the bug
+// review 1 round 2 regression: an HTTP/1.1 keep-alive child finishes
+// its request and exits (closes its local conn) right after the last
+// response. The local->WS pump then exits and must not park forever
+// on the WS pump (which has no idle deadline): the bridge closes the
+// ws when the local side ends, the WS pump errors out, the bridge
+// goroutine completes and the listener Close() returns promptly.
+// Without the fix Close() hung on closeWg.Wait (net.Listener
+// contract violation) and every abandoned child conn leaked ~2
+// goroutines + fds per side.
+func TestTunnelListenerCloseAfterAbandonedKeepAliveConn(t *testing.T) {
+	t.Parallel()
+	const token = "test-token-keepalive"
+	// Keep-alive backend (httptest default): the child sends NO
+	// "Connection: close" — the bridge stays open after the response.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "hello from %s", r.URL.Path)
+	}))
+	t.Cleanup(backend.Close)
+	endpoint := &TunnelEndpoint{ProxyURL: backend.URL, Token: token}
+	front := httptest.NewServer(endpoint)
+	t.Cleanup(front.Close)
+	wsURL := "ws://" + strings.TrimPrefix(front.URL, "http://") + "/tunnel"
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	ln, err := ListenTunnel(ctx, wsURL, token, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenTunnel: %v", err)
+	}
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = conn
+		}
+	}()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial listener: %v", err)
+	}
+	// One keep-alive request (no Connection: close): the child exits
+	// after reading the response.
+	if _, err := io.WriteString(conn, "GET /keepalive HTTP/1.1\r\nHost: backend.example\r\n\r\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 512)
+	if _, err := conn.Read(buf); err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if !strings.Contains(string(buf), "hello from /keepalive") {
+		t.Fatalf("response = %q", buf)
+	}
+	// The child exits: close the local side and let the bridge settle.
+	_ = conn.Close()
+	// Close() must return promptly (the bridge goroutine ended, no
+	// closeWg.Wait hang). Without the fix this select times out.
+	closed := make(chan error, 1)
+	go func() { closed <- ln.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close() hung after an abandoned keep-alive child conn (bridge leak regression)")
+	}
+}
+
 // TestTunnelAddrLoopback covers the non-loopback-bind detection behind
 // the --expose cleartext warning (bug review 1 round 1).
 func TestTunnelAddrLoopback(t *testing.T) {
