@@ -1,19 +1,25 @@
 package commands
 
 import (
+	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
 	"github.com/ripmav/golock/internal/proxy"
+	"github.com/ripmav/golock/internal/resolve"
 )
 
 // e11s4Fixture is a minimal schema fixture for the E11S4 tests.
@@ -381,5 +387,161 @@ func TestDaemonExposeTunnel(t *testing.T) {
 	}
 	if _, err := http.Get(base); err == nil {
 		t.Error("tunnel endpoint still answers after Stop")
+	}
+}
+
+// fakeTunnelAccepter returns queued Accept errors (bug review 1 round
+// 1 test double for the forwarder loop).
+type fakeTunnelAccepter struct {
+	errs []error
+}
+
+func (f *fakeTunnelAccepter) Accept() (net.Conn, error) {
+	if len(f.errs) == 0 {
+		return nil, net.ErrClosed
+	}
+	err := f.errs[0]
+	f.errs = f.errs[1:]
+	return nil, err
+}
+
+// TestServeTunnelForwarderSurvivesBridgeErrors is the bug review 1
+// round 1 regression: one failed bridge dial (a transient host
+// unavailability, one child's bad upgrade) must NOT kill the
+// forwarder for every other child — the loop reports the error to
+// stderr and keeps accepting; only a closed listener ends it.
+func TestServeTunnelForwarderSurvivesBridgeErrors(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+	ln := &fakeTunnelAccepter{errs: []error{
+		errors.New("dial tcp 10.0.0.9:53000: connection refused"),
+		errors.New("proxy: websocket protocol violation: bad Sec-WebSocket-Accept"),
+	}}
+	serveTunnelForwarder(ln, &stderr)
+	out := stderr.String()
+	if !strings.Contains(out, "connection refused") {
+		t.Errorf("stderr lacks the first bridge error: %s", out)
+	}
+	if !strings.Contains(out, "bad Sec-WebSocket-Accept") {
+		t.Errorf("the loop died on the first bridge error (stderr lacks the second): %s", out)
+	}
+	if !strings.Contains(out, "forwarder keeps accepting") {
+		t.Errorf("stderr lacks the keep-going note: %s", out)
+	}
+}
+
+// TestSandboxJailPathsDenyStateRootUnconditionally is the bug review
+// 1 round 1 regression: the state root must be denied even when a
+// store exists — the root also carries ca-persistent.pem OUTSIDE the
+// per-directory state dir, and under a write-allowed root (e.g. /tmp)
+// a jailed child could otherwise overwrite the persistent CA bundle.
+func TestSandboxJailPathsDenyStateRootUnconditionally(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "state")
+	st, err := proxy.NewSessionStore(root, filepath.Join(t.TempDir(), "proj"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	deny, allow := sandboxJailPaths(st, root, "/work/proj")
+	if !slices.Contains(deny, root) {
+		t.Errorf("state root %q not denied with a store present (deny=%v)", root, deny)
+	}
+	if !slices.Contains(deny, st.StateDir()) {
+		t.Errorf("per-directory state dir not denied (deny=%v)", deny)
+	}
+	if !slices.Contains(allow, "/work/proj") {
+		t.Errorf("project dir not read-allowed (allow=%v)", allow)
+	}
+	// Without a store: the state root is still denied.
+	deny2, _ := sandboxJailPaths(nil, root, "/work/proj")
+	if !slices.Contains(deny2, root) {
+		t.Errorf("state root %q not denied without a store (deny=%v)", root, deny2)
+	}
+}
+
+// TestSandboxProjectVolumeReadOnly is the bug review 1 round 1
+// regression: the container backend must mount the project directory
+// READ-ONLY — an untrusted child must not be able to rewrite the
+// schema and ride the daemon's auto-reload into policy control.
+func TestSandboxProjectVolumeReadOnly(t *testing.T) {
+	t.Parallel()
+	got := sandboxProjectVolume("/work/proj")
+	if got != "/work/proj:/work/proj:ro" {
+		t.Errorf("project volume = %q, want the :ro bind mount", got)
+	}
+}
+
+// TestProxyTunnelRefusesTokenFlag is the bug review 1 round 1
+// regression: the --token flag is GONE (the token is env/stdin-only —
+// argv is visible in the process list and readable by a sandbox-exec
+// child); passing it must fail as an unknown flag, never run.
+func TestProxyTunnelRefusesTokenFlag(t *testing.T) {
+	t.Parallel()
+	code, _, stderr := runProxyCLI(t, nil, nil, nil,
+		"proxy", "tunnel", "--server", "ws://127.0.0.1:1/tunnel", "--token", "deadbeef")
+	if code == 0 {
+		t.Error("proxy tunnel --token succeeded; the flag must be gone (env/stdin only)")
+	}
+	if !strings.Contains(stderr, "token") {
+		t.Errorf("stderr does not mention the rejected flag: %s", stderr)
+	}
+}
+
+// TestProxyRunExposeNonLoopbackWarns is the bug review 1 round 1
+// regression: a non-loopback --expose-addr serves the bearer token in
+// cleartext — the run must warn (a TLS terminator is required).
+func TestProxyRunExposeNonLoopbackWarns(t *testing.T) {
+	t.Parallel()
+	dir, stateDir := e11s4Paths(t)
+	issueToken(t, dir, stateDir)
+	code, _, stderr := runProxyCLI(t, nil, nil, nil,
+		"proxy", "run", "--expose", "--expose-addr", "0.0.0.0:0",
+		"--path", dir, "--state-dir", stateDir,
+		"--", "sh", "-c", "echo child-done")
+	if code != 0 {
+		t.Fatalf("--expose --expose-addr 0.0.0.0:0 run: exit %d, stderr: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "NOT loopback") || !strings.Contains(stderr, "cleartext") {
+		t.Errorf("non-loopback --expose-addr lacks the cleartext-token warning: %s", stderr)
+	}
+	// The default loopback bind must NOT warn (no false alarm).
+	code, _, stderr = runProxyCLI(t, nil, nil, nil,
+		"proxy", "run", "--expose", "--path", dir, "--state-dir", stateDir,
+		"--", "sh", "-c", "echo child-done")
+	if code != 0 {
+		t.Fatalf("loopback --expose run: exit %d, stderr: %s", code, stderr)
+	}
+	if strings.Contains(stderr, "NOT loopback") {
+		t.Errorf("loopback --expose warned spuriously: %s", stderr)
+	}
+}
+
+// TestBuildChildEnvDropsSensitiveWithoutPlaceholder is the bug review
+// 1 round 1 defense-in-depth check (question b): NewPolicy guarantees
+// a non-empty placeholder for every sensitive item (an empty
+// @placeholder is a parse error; the generic fallback always yields
+// one), so the sensitive-without-placeholder branch of buildChildEnv
+// is unreachable from a compiled policy — but if a future path ever
+// produces one, the child env must DROP the item (fail closed), never
+// carry the real value.
+func TestBuildChildEnvDropsSensitiveWithoutPlaceholder(t *testing.T) {
+	t.Parallel()
+	res := resolve.Result{"API_KEY": "real-secret-value", "PUBLIC": "public-value"}
+	decide := func(key string) (envspec.ProxyMode, bool, bool, string) {
+		switch key {
+		case "API_KEY":
+			return envspec.ProxyModeNone, true, false, "" // sensitive, NO placeholder (unreachable from NewPolicy)
+		default:
+			return envspec.ProxyModeNone, false, false, ""
+		}
+	}
+	env := buildChildEnv(res, decide, "http://127.0.0.1:1", nil)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "API_KEY=") {
+			t.Errorf("buildChildEnv leaked a sensitive item without a placeholder: %q", entry)
+		}
+	}
+	if !slices.Contains(env, "PUBLIC=public-value") {
+		t.Error("non-sensitive item missing from the child env")
 	}
 }

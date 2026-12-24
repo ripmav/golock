@@ -96,9 +96,10 @@ type ProxyRunArgs struct {
 	// `proxy token issue`).
 	Expose bool `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel (requires proxy token issue)."`
 	// ExposeAddr binds the --expose tunnel listener (default
-	// 127.0.0.1:0; report it and put a TLS terminator in front for
+	// 127.0.0.1:0; a non-loopback bind warns at runtime: the bearer
+	// token travels in cleartext — put a TLS terminator in front for
 	// untrusted networks, or use wss:// on the tunnel client).
-	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener (non-loopback binds warn: the token travels in cleartext without a TLS terminator)."`
 	// Cmd is the child command with its arguments (kong passthrough).
 	Cmd []string `arg:"" passthrough:"" required:"" placeholder:"CMD" help:"Command to run with the proxy wired in."`
 }
@@ -110,7 +111,7 @@ type ProxyStartArgs struct {
 	// (same semantics as on `proxy run`).
 	PersistCA  bool   `name:"persist-ca" help:"Persist the proxy CA (key + certificate) for stable trust across runs; the ephemeral in-memory default bounds the blast radius instead."`
 	Expose     bool   `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel (requires proxy token issue)."`
-	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener (non-loopback binds warn: the token travels in cleartext without a TLS terminator)."`
 }
 
 // ProxyStopArgs are the flags of `proxy stop`.
@@ -192,7 +193,7 @@ type ProxyDaemonArgs struct {
 	// (same semantics as on `proxy run`).
 	PersistCA  bool   `name:"persist-ca" help:"Persist the proxy CA (key + certificate) for stable trust across runs."`
 	Expose     bool   `name:"expose" help:"Expose the proxy for remote sandboxes via the authenticated WebSocket tunnel."`
-	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener."`
+	ExposeAddr string `name:"expose-addr" placeholder:"ADDR" default:"127.0.0.1:0" help:"Bind address of the --expose tunnel listener (non-loopback binds warn: the token travels in cleartext without a TLS terminator)."`
 }
 
 // ProxyTokenArgs is the `proxy token` group (issue/show).
@@ -215,15 +216,15 @@ type ProxyTokenShowArgs struct {
 // forwarder): a local listener that bridges child connections to an
 // exposed host endpoint over the authenticated WebSocket tunnel. The
 // data-plane token comes from GOLOCK_PROXY_TUNNEL_TOKEN or stdin —
-// never a command line that lands in shell history or the process
-// list.
+// NEVER a command line: argv is visible in the process list and shell
+// history, and a sandbox-exec child (granted sysctl-read) can read the
+// forwarder's argv (bug review 1 round 1: the former --token flag
+// contradicted this design and was dropped).
 type ProxyTunnelArgs struct {
 	// Server is the host tunnel endpoint (ws:// or wss://).
 	Server string `name:"server" placeholder:"URL" required:"" help:"Host tunnel endpoint (ws:// or wss://host:port/path)."`
-	// Token is the data-plane token (prefer the env var or stdin).
-	Token string `name:"token" placeholder:"TOKEN" help:"Data-plane token (prefer GOLOCK_PROXY_TUNNEL_TOKEN or --token-stdin over the command line)."`
 	// TokenStdin reads the token from stdin.
-	TokenStdin bool `name:"token-stdin" help:"Read the data-plane token from stdin."`
+	TokenStdin bool `name:"token-stdin" help:"Read the data-plane token from stdin (the alternative to the GOLOCK_PROXY_TUNNEL_TOKEN env var)."`
 	// Listen is the local listener sandboxed children use as their
 	// proxy (default 127.0.0.1:0 — the chosen address is printed).
 	Listen string `name:"listen" placeholder:"ADDR" default:"127.0.0.1:0" help:"Local listener for sandboxed children (HTTP(S)_PROXY points here)."`
@@ -547,7 +548,7 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		if store == nil {
 			return fmt.Errorf("proxy: --expose requires the proxy state (the data-plane token store is unavailable)")
 		}
-		if err := exposeInlineTunnel(ra, store, proxyURL, stdout, &cleanup); err != nil {
+		if err := exposeInlineTunnel(ra, store, proxyURL, stdout, warn, &cleanup); err != nil {
 			return err
 		}
 	}
@@ -566,8 +567,11 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 
 // exposeInlineTunnel starts the --expose tunnel listener for an inline
 // run: the data-plane token gates the endpoint; the listener address
-// is reported (the token never is). The shutdown lands in cleanup.
-func exposeInlineTunnel(ra *ProxyRunArgs, store *proxy.SessionStore, proxyURL string, stdout io.Writer, cleanup *[]func()) error {
+// is reported (the token never is). A non-loopback bind warns: the
+// bearer token rides the cleartext ws:// upgrade and a TLS terminator
+// is required for untrusted networks (bug review 1 round 1). The
+// shutdown lands in cleanup.
+func exposeInlineTunnel(ra *ProxyRunArgs, store *proxy.SessionStore, proxyURL string, stdout io.Writer, warn func(format string, args ...any), cleanup *[]func()) error {
 	token, err := proxy.LoadDataPlaneToken(store)
 	if err != nil {
 		return fmt.Errorf("proxy: --expose requires a data-plane token: run golock proxy token issue first: %w", err)
@@ -575,6 +579,9 @@ func exposeInlineTunnel(ra *ProxyRunArgs, store *proxy.SessionStore, proxyURL st
 	tln, err := net.Listen("tcp", ra.ExposeAddr)
 	if err != nil {
 		return fmt.Errorf("proxy: expose listen: %w", err)
+	}
+	if !proxy.TunnelAddrLoopback(tln.Addr().String()) {
+		warn("--expose listener binds %s which is NOT loopback: the bearer token rides the cleartext ws:// upgrade and all tunneled traffic is plaintext — put a TLS terminator (wss:// on the tunnel clients) in front before exposing this to any untrusted network", tln.Addr())
 	}
 	tsrv := &http.Server{
 		Handler:  &proxy.TunnelEndpoint{ProxyURL: proxyURL, Token: token},
@@ -590,9 +597,16 @@ func exposeInlineTunnel(ra *ProxyRunArgs, store *proxy.SessionStore, proxyURL st
 }
 
 // sandboxJailPaths returns the paths the sandbox-exec jail denies (the
-// golock state directory/root, the keychain, the golock config
-// directory) and allows for reading (the project directory — the
-// child works in it).
+// golock state ROOT, the per-directory state directory, the keychain,
+// the golock config directory) and allows for reading (the project
+// directory — read-only: the child works in it but cannot rewrite the
+// schema it is governed by; see sandboxExecWrites).
+//
+// The state root is denied UNCONDITIONALLY (bug review 1 round 1): it
+// also carries the persistent CA bundle (ca-persistent.pem) OUTSIDE
+// the per-directory state dir, and when the root sits under a
+// write-allowed path (e.g. /tmp) a jailed child could otherwise
+// overwrite it.
 func sandboxJailPaths(store *proxy.SessionStore, stateRoot, projectDir string) (deny, allow []string) {
 	home, homeErr := os.UserHomeDir()
 	if homeErr == nil {
@@ -605,7 +619,8 @@ func sandboxJailPaths(store *proxy.SessionStore, stateRoot, projectDir string) (
 	}
 	if store != nil {
 		deny = append(deny, store.StateDir())
-	} else if stateRoot != "" {
+	}
+	if stateRoot != "" {
 		deny = append(deny, stateRoot)
 	}
 	if projectDir != "" {
@@ -666,14 +681,32 @@ func sandboxChildProcess(ra *ProxyRunArgs, backend proxy.SandboxBackend, cmdArgs
 			Network: proxy.SandboxNetworkName,
 			Image:   ra.SandboxImage,
 			Workdir: workdir,
-			Volumes: []string{workdir + ":" + workdir},
+			Volumes: []string{sandboxProjectVolume(workdir)},
 			Env:     proxy.SandboxChildEnv(childEnv, allowed),
 			Cmd:     cmdArgs,
 		})
-		warn("the child container runs on the --internal network: it reaches the proxy only through a forwarder (golock proxy tunnel against an --expose'd proxy); the loopback proxy URL in its env is unreachable without one")
+		// Bug review 1 round 1 (reworded): the child's HTTP(S)_PROXY
+		// points at the HOST loopback proxy URL — unreachable from
+		// inside the container. Do not overstate what a forwarder
+		// fixes: bridging the container to an exposed proxy needs the
+		// forwarder/tunnel orchestration (a follow-up); the operator
+		// must repoint the child's proxy env at a reachable listener.
+		warn("the child container runs on an --internal network: its HTTP(S)_PROXY env points at the host's loopback proxy URL, which the container cannot reach — container egress needs the forwarder/tunnel orchestration (a follow-up); repoint the child's proxy env at a listener the container can reach or it cannot use the proxy")
 		return exec.CommandContext(ctx, string(backend), runArgs...), os.Environ(), nil
 	}
 	return nil, nil, fmt.Errorf("proxy: unknown sandbox backend %q", backend)
+}
+
+// sandboxProjectVolume is the project-directory bind mount for a
+// sandboxed container: READ-ONLY (bug review 1 round 1). An untrusted
+// child must not be able to rewrite the schema — with reload="auto"
+// the daemon's auto-reload poll would hot-swap an attacker-edited
+// policy (rules, egress, substitution targets, approvals) and could
+// direct the broker to substitute real secrets into attacker-chosen
+// requests. Child writes belong in the container's own filesystem or
+// a dedicated writable volume.
+func sandboxProjectVolume(workdir string) string {
+	return workdir + ":" + workdir + ":ro"
 }
 
 // ensureSandboxNetwork creates the --internal sandbox network
@@ -1198,14 +1231,13 @@ func runProxyTokenShow(args *ProxyTokenShowArgs, stdout io.Writer) error {
 // runProxyTunnel runs the sandbox-side tunnel forwarder (E11S4): a
 // local listener that bridges child connections to an exposed host
 // endpoint over the authenticated WebSocket tunnel. The data-plane
-// token comes from the flag, GOLOCK_PROXY_TUNNEL_TOKEN or stdin — the
-// env var/stdin paths keep it off command lines (shell history, the
-// process list). The forwarder runs until a stop signal.
+// token comes from GOLOCK_PROXY_TUNNEL_TOKEN or stdin — NEVER a
+// command line: argv is visible in the process list (ps) and a
+// sandbox-exec child can read the forwarder's argv (bug review 1
+// round 1 dropped the former --token flag for this reason). The
+// forwarder runs until a stop signal.
 func runProxyTunnel(args *ProxyTunnelArgs, stdout, stderr io.Writer) error {
-	token := args.Token
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv(proxy.TunnelTokenEnvVar))
-	}
+	token := strings.TrimSpace(os.Getenv(proxy.TunnelTokenEnvVar))
 	if token == "" && args.TokenStdin {
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
@@ -1214,7 +1246,7 @@ func runProxyTunnel(args *ProxyTunnelArgs, stdout, stderr io.Writer) error {
 		token = strings.TrimSpace(string(data))
 	}
 	if token == "" {
-		return fmt.Errorf("proxy: tunnel: a data-plane token is required (--token, %s or --token-stdin; issue one with golock proxy token issue)", proxy.TunnelTokenEnvVar)
+		return fmt.Errorf("proxy: tunnel: a data-plane token is required (%s or --token-stdin; issue one with golock proxy token issue)", proxy.TunnelTokenEnvVar)
 	}
 	ln, err := proxy.ListenTunnel(context.Background(), args.Server, token, args.Listen)
 	if err != nil {
@@ -1232,13 +1264,31 @@ func runProxyTunnel(args *ProxyTunnelArgs, stdout, stderr io.Writer) error {
 			_ = ln.Close()
 		}()
 	}
+	serveTunnelForwarder(ln, stderr)
+	return nil
+}
+
+// tunnelAccepter is the Accept side of a TunnelListener (extracted so
+// the forwarder loop is unit-testable).
+type tunnelAccepter interface {
+	Accept() (net.Conn, error)
+}
+
+// serveTunnelForwarder runs the forwarder accept loop until the
+// listener closes (net.ErrClosed). A FAILED BRIDGE — a transient host
+// unavailability, a refused upgrade, one child's bad dial — is
+// reported to stderr and the loop KEEPS ACCEPTING (bug review 1 round
+// 1): a single failed bridge must never take the forwarder down for
+// every other child.
+func serveTunnelForwarder(ln tunnelAccepter, stderr io.Writer) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				return nil
+				return
 			}
-			return err
+			_, _ = fmt.Fprintf(stderr, "warning: tunnel bridge failed (the forwarder keeps accepting): %v\n", err)
+			continue
 		}
 		// The bridge pumps live in goroutines; the accepted conn is
 		// consumed and dropped (the child talks to it directly).
@@ -1511,6 +1561,15 @@ func buildChildEnv(res resolve.Result, decide func(key string) (mode envspec.Pro
 		case sensitive && placeholder != "":
 			// The child never sees the secret — only the placeholder.
 			env[key] = placeholder
+		case sensitive:
+			// Defense in depth (bug review 1 round 1, question b):
+			// NewPolicy guarantees a non-empty placeholder for every
+			// sensitive item (an empty @placeholder is a parse error
+			// and the generic fallback always yields one), so this
+			// branch is unreachable from a compiled policy — fail
+			// CLOSED (drop the item) rather than leak the real value
+			// should a future path ever produce an empty placeholder.
+			continue
 		default:
 			env[key] = value
 		}
