@@ -112,7 +112,7 @@ func NewPolicy(cfg *load.Config, warn func(format string, args ...any)) (*Policy
 					warn("%s: @proxy mode %q is an item mode and is ignored on a detached rule", path, spec.Mode)
 					continue
 				}
-				rules, err := rulesFromSpec(spec.Rule, "")
+				rules, err := rulesFromSpec(spec.Rule, "", warn)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", path, err)
 				}
@@ -143,7 +143,7 @@ func NewPolicy(cfg *load.Config, warn func(format string, args ...any)) (*Policy
 				case spec.Mode != envspec.ProxyModeNone:
 					ip.Mode = spec.Mode
 				case spec.Rule != nil:
-					rules, err := rulesFromSpec(spec.Rule, key)
+					rules, err := rulesFromSpec(spec.Rule, key, warn)
 					if err != nil {
 						decErr = fmt.Errorf("%s: %w", key, err)
 						continue
@@ -270,14 +270,31 @@ func egressMode(s string) EgressMode {
 
 // rulesFromSpec expands one rule spec into compiled rules: the spec
 // itself (when it has a domain) plus every nested rules=[…] entry,
-// all guarding itemKey ("" for detached rules).
-func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) ([]*Rule, error) {
+// all guarding itemKey ("" for detached rules). substituteIn targets
+// that can never be substituted (never-substitute headers) are
+// reported through warn: they compile but no-op at substitution time
+// (IsNeverSubstitute wins), so the config author needs to know.
+func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format string, args ...any)) ([]*Rule, error) {
 	if spec == nil {
 		return nil, nil
 	}
 	out := []*Rule{ruleFromSpec(spec, itemKey)}
 	for _, nested := range spec.Rules {
 		out = append(out, ruleFromSpec(nested, itemKey))
+	}
+	if warn == nil {
+		warn = func(string, ...any) {}
+	}
+	scope := "@proxy rule"
+	if itemKey != "" {
+		scope = itemKey
+	}
+	for _, r := range out {
+		for _, t := range r.Targets {
+			if t.Kind == TargetHeaderNamed && IsNeverSubstitute(t.Name) {
+				warn("%s: substituteIn target %q is a never-substitute header; the target is ignored at substitution time", scope, t.Name)
+			}
+		}
 	}
 	return out, nil
 }

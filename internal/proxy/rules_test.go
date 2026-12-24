@@ -125,7 +125,7 @@ func TestEvaluateBlockWinsAndStrictDeny(t *testing.T) {
 	policy := &Policy{
 		egress: EgressPermissive,
 		rules: []*Rule{
-			{Domains: []string{"api.example.com"}, Keys: []string{"API_KEY"}},
+			{Domains: []string{"api.example.com"}, Keys: []string{"API_KEY"}, Targets: []Target{{Kind: TargetHeaderAll}}},
 			{Domains: []string{"api.example.com"}, Path: "/admin/*", Block: true},
 		},
 	}

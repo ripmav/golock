@@ -199,6 +199,38 @@ func TestNewPolicyBlockRule(t *testing.T) {
 	}
 }
 
+func TestNewPolicyNeverSubstituteTargetWarns(t *testing.T) {
+	t.Parallel()
+	// Regression (bug review 1, LOW): substituteIn=["header:cookie"]
+	// compiles but no-ops at substitution time (IsNeverSubstitute
+	// wins) — the config author must get a warning, not a silent no-op.
+	cfg := &load.Config{}
+	cfg.Set(fixtureItem(t, "API_KEY", "REAL-VALUE-1",
+		`@proxy={domain="api.example.com", substituteIn=["header:cookie", "header:X-API-Key"]}`,
+	))
+	var warnings []string
+	policy, err := NewPolicy(cfg, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	if len(policy.Rules()) != 1 {
+		t.Fatalf("rules = %+v, want 1", policy.Rules())
+	}
+	if !slices.ContainsFunc(warnings, func(w string) bool {
+		return strings.Contains(w, "API_KEY") && strings.Contains(w, "cookie") && strings.Contains(w, "never-substitute")
+	}) {
+		t.Errorf("expected a never-substitute-target warning for header:cookie, got %v", warnings)
+	}
+	// A substitutable named header must NOT warn.
+	if slices.ContainsFunc(warnings, func(w string) bool {
+		return strings.Contains(w, "X-API-Key") || strings.Contains(strings.ToLower(w), "x-api-key")
+	}) {
+		t.Errorf("unexpected warning for a substitutable header: %v", warnings)
+	}
+}
+
 func TestNewPolicyErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("invalid decorator", func(t *testing.T) {

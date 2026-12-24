@@ -301,12 +301,9 @@ func (p *Policy) Evaluate(method, host, reqPath string) Decision {
 				targets = append(targets, t)
 			}
 		}
-		if len(r.Targets) == 0 && !seenTgt[Target{Kind: TargetHeaderAll}] {
-			// A rule without explicit targets defaults to the
-			// substitutable-header target.
-			seenTgt[Target{Kind: TargetHeaderAll}] = true
-			targets = append(targets, Target{Kind: TargetHeaderAll})
-		}
+		// No empty-target fallback here: targetsFromSpec guarantees
+		// every compiled rule at least one target (the default is
+		// TargetHeaderAll), so an empty Targets slice is unreachable.
 	}
 	if blocked {
 		return Decision{Block: true}
