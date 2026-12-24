@@ -264,9 +264,15 @@ func PersistentCAFile(stateRoot string) string {
 }
 
 // LoadOrCreatePersistentCA loads the persistent CA from path, or
-// generates a fresh one and stores it (atomic, 0600 — the bundle
-// carries the signing key). created reports whether a new CA was
-// generated (the caller surfaces it to the operator).
+// generates a fresh one and stores it (0600 — the bundle carries the
+// signing key). created reports whether a new CA was generated (the
+// caller surfaces it to the operator). The create is EXCLUSIVE and
+// ATOMIC (bug review 1 round 1): the bundle is written to a temp file
+// and published with an exclusive link (os.Link fails with EEXIST
+// when the target exists), so concurrent creators cannot diverge
+// (last-writer-wins would split the file from a running daemon's CA)
+// and readers never observe a partial bundle; a loser of the link
+// loads the winner's bundle.
 func LoadOrCreatePersistentCA(path string) (ca *CA, created bool, err error) {
 	data, rerr := os.ReadFile(path)
 	switch {
@@ -287,11 +293,44 @@ func LoadOrCreatePersistentCA(path string) (ca *CA, created bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false, fmt.Errorf("proxy: creating the persistent CA directory: %w", err)
 	}
-	if err := writeStateFileAtomic(path, bundle); err != nil {
-		return nil, false, err
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return nil, false, fmt.Errorf("proxy: creating the persistent CA temporary file: %w", err)
 	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // no-op after the successful link+remove below
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, false, fmt.Errorf("proxy: setting the persistent CA mode: %w", err)
+	}
+	if _, err := tmp.Write(bundle); err != nil {
+		_ = tmp.Close()
+		return nil, false, fmt.Errorf("proxy: writing the persistent CA temporary file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, false, fmt.Errorf("proxy: closing the persistent CA temporary file: %w", err)
+	}
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// A concurrent creator published first: its bundle is
+			// complete (the link published it atomically) — load it.
+			data, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil, false, fmt.Errorf("proxy: reading the persistent CA %s: %w", path, rerr)
+			}
+			loaded, lerr := LoadCAFromBundle(data)
+			if lerr != nil {
+				return nil, false, fmt.Errorf("proxy: loading the persistent CA %s: %w", path, lerr)
+			}
+			return loaded, false, nil
+		}
+		return nil, false, fmt.Errorf("proxy: publishing the persistent CA %s: %w", path, err)
+	}
+	// The link published the bundle; drop the temp directory entry
+	// (the content lives on under path, mode 0600 with the inode).
 	return ca, true, nil
 }

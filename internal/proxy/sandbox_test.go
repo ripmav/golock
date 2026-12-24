@@ -267,3 +267,29 @@ func TestParseSandboxBackend(t *testing.T) {
 		t.Error("ParseSandboxBackend(firejail) succeeded; want error")
 	}
 }
+
+// TestSandboxExecProfileToolchainReadsAndIPOnlyFilters covers bug
+// review 1 round 1: (a) the common toolchain prefixes (/usr/local,
+// /opt/homebrew — Homebrew node/python/go) must be read-allowed or
+// the jail denies the toolchain binaries and their dylibs; (b) the
+// network ip filters carry IP LITERALS ONLY — Seatbelt's ip clause
+// parses addresses, not hostnames, and a "localhost" filter risks the
+// whole profile being refused at load (which would break the macOS
+// backend on every run).
+func TestSandboxExecProfileToolchainReadsAndIPOnlyFilters(t *testing.T) {
+	t.Parallel()
+	profile := SandboxExecProfile(nil, nil)
+	for _, p := range []string{"/usr/local", "/opt/homebrew"} {
+		if !strings.Contains(profile, `(subpath "`+p+`")`) {
+			t.Errorf("profile lacks the toolchain read path %q:\n%s", p, profile)
+		}
+	}
+	if strings.Contains(profile, "localhost") {
+		t.Errorf("profile references the hostname localhost in a network filter (Seatbelt ip clauses take IP literals):\n%s", profile)
+	}
+	for _, lit := range []string{`(remote ip "127.0.0.1:*")`, `(remote ip "::1:*")`, `(local ip "127.0.0.1:*")`, `(local ip "::1:*")`} {
+		if !strings.Contains(profile, lit) {
+			t.Errorf("profile lacks the loopback filter %s:\n%s", lit, profile)
+		}
+	}
+}

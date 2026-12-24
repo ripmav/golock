@@ -187,6 +187,12 @@ func TestWSRejectsOversizedAndInvalidFrames(t *testing.T) {
 		{"oversized 64-bit length", append([]byte{0x82, 0x7f}, bytes.Repeat([]byte{0xFF}, 8)...)},
 		{"control frame too long", append([]byte{0x89, 0x7E, 0x00, 0x7E}, bytes.Repeat([]byte{0x41}, 126)...)},
 		{"truncated header", []byte{0x81}},
+		// Unknown opcodes are protocol violations (bug review 1 round
+		// 1): they must never be mistaken for data frames (the tunnel
+		// would bridge their payload as stream bytes).
+		{"unknown data opcode 0x3", []byte{0x83, 0x00}},
+		{"unknown control opcode 0xB", []byte{0x8B, 0x00}},
+		{"unknown opcode 0xF", []byte{0xFF, 0x00}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,6 +203,34 @@ func TestWSRejectsOversizedAndInvalidFrames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWSRejectsMidMessageDataFrame is the bug review 1 round 1
+// regression: a data frame while a fragmented message is in flight
+// (msgOp != 0) is a protocol violation — including the empty-payload
+// interleaving an accumulated-length check would miss.
+func TestWSRejectsMidMessageDataFrame(t *testing.T) {
+	t.Parallel()
+	t.Run("data frame mid-message", func(t *testing.T) {
+		t.Parallel()
+		var wire bytes.Buffer
+		writeTestFrame(&wire, 0x01, false, []byte("part1")) // text, FIN=0
+		writeTestFrame(&wire, 0x02, true, []byte("oops"))   // binary, FIN=1 — interleaved
+		c := &wsConn{reader: bufio.NewReader(&wire), isClient: false, readLimit: wsMaxMessageBytes}
+		if _, _, err := c.ReadMessage(); err == nil {
+			t.Error("ReadMessage accepted an interleaved data frame")
+		}
+	})
+	t.Run("empty first fragment then data frame", func(t *testing.T) {
+		t.Parallel()
+		var wire bytes.Buffer
+		writeTestFrame(&wire, 0x01, false, nil) // text, FIN=0, EMPTY payload
+		writeTestFrame(&wire, 0x01, true, []byte("tail"))
+		c := &wsConn{reader: bufio.NewReader(&wire), isClient: false, readLimit: wsMaxMessageBytes}
+		if _, _, err := c.ReadMessage(); err == nil {
+			t.Error("ReadMessage accepted an empty-fragment interleaved data frame")
+		}
+	})
 }
 
 func TestWSUpgradeServerValidatesHandshake(t *testing.T) {
@@ -288,6 +322,63 @@ func TestWSDialClientHandshakeAgainstUpgrade(t *testing.T) {
 	}
 	// The bearer token gate is tested at the TunnelEndpoint level
 	// (this test validates the client handshake/echo path).
+}
+
+// TestWSDialClientClearsHandshakeDeadline is the HIGH-priority bug
+// review 1 round 1 regression: the handshake write deadline must NOT
+// survive the handshake. TunnelListener.bridge passes a 10s dial
+// context; without clearing the deadline every WS write on the bridged
+// conn failed 10s in (the bridges went half-dead; sub-second tests
+// missed it). The test bounds the handshake with a SHORT deadline and
+// then outlives it before writing.
+func TestWSDialClientClearsHandshakeDeadline(t *testing.T) {
+	t.Parallel()
+	// Server: upgrade, then echo messages until the conn ends.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := wsUpgradeServer(w, r)
+		if err != nil {
+			http.Error(w, "upgrade failed", http.StatusBadRequest)
+			return
+		}
+		defer func() { _ = ws.Close() }()
+		for {
+			op, data, rerr := ws.ReadMessage()
+			if rerr != nil {
+				return
+			}
+			if op == wsOpClose {
+				return
+			}
+			if werr := ws.WriteMessage(op, data); werr != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/"
+	// A short deadline bounds the HANDSHAKE only (the handshake is a
+	// loopback roundtrip; 500ms is ample even on a loaded machine).
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	ws, err := wsDialClient(ctx, wsURL, "sometoken")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	// Outlive the (now cleared) deadline: a surviving deadline would
+	// fail this write with deadline-exceeded.
+	time.Sleep(700 * time.Millisecond)
+	if err := ws.WriteMessage(wsOpBinary, []byte("after deadline")); err != nil {
+		t.Fatalf("write after the handshake deadline passed: %v (the deadline survived the handshake)", err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	op, data, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("read echo: %v", err)
+	}
+	if op != wsOpBinary || string(data) != "after deadline" {
+		t.Errorf("echo = op:%#x %q, want the binary payload back", op, data)
+	}
 }
 
 // FuzzWebSocketFrameRead feeds arbitrary bytes into the frame reader:

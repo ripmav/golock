@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -244,5 +245,57 @@ func TestTunnelDialOnce(t *testing.T) {
 	}
 	if !strings.Contains(resp, "pong:/once") {
 		t.Errorf("response = %q", resp)
+	}
+}
+
+// TestBridgeTunnelConcurrentPumpExit is the bug review 1 round 1
+// regression: both pumps defer closeDone; when they exit at the same
+// instant the old select/default double-closed the done channel — a
+// panic in a detached goroutine took the whole daemon down. The fix
+// is a sync.Once; this stress loop drives many concurrent pump exits
+// (both pipe ends closed up front) and asserts every bridge finishes
+// cleanly (a double close panics the test process).
+func TestBridgeTunnelConcurrentPumpExit(t *testing.T) {
+	t.Parallel()
+	for i := range 1000 {
+		a, b := net.Pipe()
+		ws := &wsConn{Conn: a, reader: bufio.NewReader(a), isClient: false, readLimit: wsMaxMessageBytes}
+		// Close BOTH ends up front: both pumps' first read fails and
+		// both call closeDone concurrently.
+		_ = a.Close()
+		_ = b.Close()
+		finished := bridgeTunnel(ws, b)
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("bridge %d never finished", i)
+		}
+	}
+}
+
+// TestTunnelAddrLoopback covers the non-loopback-bind detection behind
+// the --expose cleartext warning (bug review 1 round 1).
+func TestTunnelAddrLoopback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		addr string
+		want bool
+	}{
+		{"127.0.0.1:0", true},
+		{"127.0.0.1:8080", true},
+		{"127.5.5.5:80", true}, // 127.0.0.0/8 is loopback
+		{"[::1]:8080", true},
+		{"0.0.0.0:8080", false},
+		{"[::]:8080", false},
+		{":8080", false}, // empty host = all interfaces
+		{"10.0.0.1:8080", false},
+		{"192.168.1.1:443", false},
+		{"garbage", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := TunnelAddrLoopback(tc.addr); got != tc.want {
+			t.Errorf("TunnelAddrLoopback(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
 	}
 }

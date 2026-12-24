@@ -78,8 +78,10 @@ func (t *TunnelEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hostPort, err := tunnelTargetHostPort(t.ProxyURL)
 	if err != nil {
+		// The upgrade response already hijacked the connection: the
+		// only channel left is the WebSocket itself — no http.Error
+		// (a no-op on a hijacked writer); close and return.
 		_ = ws.Close()
-		http.Error(w, "tunnel target misconfigured", http.StatusInternalServerError)
 		return
 	}
 	target, err := net.DialTimeout("tcp", hostPort, 10*time.Second)
@@ -89,6 +91,19 @@ func (t *TunnelEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bridgeTunnel(ws, target)
+}
+
+// TunnelAddrLoopback reports whether a listener address binds loopback
+// only (127.0.0.0/8 or ::1). An empty or non-IP host (e.g. ":8080" =
+// all interfaces, "0.0.0.0:8080") is NOT loopback; an unparseable
+// address is conservatively NOT loopback (the caller warns).
+func TunnelAddrLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // tunnelTargetHostPort extracts the host:port from a proxy URL.
@@ -124,19 +139,24 @@ func bearerToken(r *http.Request) string {
 }
 
 // bridgeTunnel pumps one WS connection and one TCP connection against
-// each other until either side ends; both are then closed.
-func bridgeTunnel(ws *wsConn, target net.Conn) {
+// each other until either side ends; both are then closed. The
+// returned channel is closed when the bridge fully ended.
+func bridgeTunnel(ws *wsConn, target net.Conn) <-chan struct{} {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	done := make(chan struct{})
+	finished := make(chan struct{})
+	// close-once via sync.Once: both pumps defer closeDone, and two
+	// pumps exiting at the same instant would otherwise race through
+	// the select/default and close(done) twice — a panic in a detached
+	// goroutine takes the whole daemon down (bug review 1 round 1).
+	var closeOnce sync.Once
 	closeDone := func() {
-		select {
-		case <-done:
-		default:
+		closeOnce.Do(func() {
 			close(done)
 			_ = ws.Close()
 			_ = target.Close()
-		}
+		})
 	}
 	// WS -> TCP.
 	go func() {
@@ -175,7 +195,12 @@ func bridgeTunnel(ws *wsConn, target net.Conn) {
 	go func() {
 		wg.Wait()
 		closeDone()
+		close(finished)
 	}()
+	// finished is closed when the bridge fully ended (both pumps
+	// exited and both conns closed); callers that must observe the end
+	// (tests) wait on it, the serve path ignores it.
+	return finished
 }
 
 // TunnelListener is the sandbox side of the tunnel: a local listener

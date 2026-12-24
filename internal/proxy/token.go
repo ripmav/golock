@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -50,21 +51,38 @@ func NewDataPlaneToken() (string, error) {
 }
 
 // IssueDataPlaneToken generates a token and stores it 0600 in the
-// state directory (atomic write). Issuing refuses to overwrite an
-// existing token (rotation is explicit: remove the file first) —
-// silent rotation would lock out every running forwarder.
+// state directory. Issuing refuses to overwrite an existing token
+// (rotation is explicit: remove the file first) — silent rotation
+// would lock out every running forwarder. The store is an EXCLUSIVE
+// create (O_EXCL): two concurrent issuers cannot both win and
+// overwrite each other (last-writer-wins would orphan one of the
+// tokens); the losers get the same "already exists" refusal.
 func IssueDataPlaneToken(store *SessionStore) (string, error) {
-	if _, err := LoadDataPlaneToken(store); err == nil {
-		return "", fmt.Errorf("proxy: a data-plane token already exists for %s (remove %s to rotate)", store.Dir(), store.DataPlaneTokenFile())
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
 	token, err := NewDataPlaneToken()
 	if err != nil {
 		return "", err
 	}
-	if err := writeStateFileAtomic(store.DataPlaneTokenFile(), []byte(token+"\n")); err != nil {
+	f, err := os.OpenFile(store.DataPlaneTokenFile(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// A concurrent issuer won the exclusive create.
+			return "", fmt.Errorf("proxy: a data-plane token already exists for %s (remove %s to rotate)", store.Dir(), store.DataPlaneTokenFile())
+		}
 		return "", err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(store.DataPlaneTokenFile())
+		return "", fmt.Errorf("proxy: setting the data-plane token mode: %w", err)
+	}
+	if _, err := io.WriteString(f, token+"\n"); err != nil {
+		_ = f.Close()
+		_ = os.Remove(store.DataPlaneTokenFile())
+		return "", fmt.Errorf("proxy: writing the data-plane token: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(store.DataPlaneTokenFile())
+		return "", fmt.Errorf("proxy: closing the data-plane token file: %w", err)
 	}
 	return token, nil
 }
@@ -85,9 +103,12 @@ func LoadDataPlaneToken(store *SessionStore) (string, error) {
 }
 
 // RevokeDataPlaneToken removes the stored token (a missing token is
-// not an error). Revoking does not drop live tunnels instantly — it
-// refuses the NEXT connection (the endpoint reloads the token per
-// request).
+// not an error). NOTE (bug review 1 round 1): revocation takes effect
+// on the NEXT daemon start — a running daemon holds its token in
+// memory (the tunnel endpoint is constructed once at Serve), so
+// deleting the file does NOT drop live tunnels or refuse new ones.
+// To revoke immediately, stop the daemon (proxy stop) after removing
+// the token.
 func RevokeDataPlaneToken(store *SessionStore) error {
 	err := os.Remove(store.DataPlaneTokenFile())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -199,6 +199,14 @@ func (d *Daemon) Serve() error {
 		go func() { _ = d.tunnelSrv.Serve(tln) }()
 		tunnelAddr = "ws://" + tln.Addr().String() + "/tunnel"
 		d.warn("tunnel exposed on %s (data-plane token required)", tunnelAddr)
+		if !TunnelAddrLoopback(tln.Addr().String()) {
+			// Bug review 1 round 1: a non-loopback bind serves the
+			// bearer token (and all tunnel traffic) in cleartext ws://
+			// — a network MITM can sniff the token and take over the
+			// data plane. Warn loudly; the operator must put a TLS
+			// terminator (wss://) in front for untrusted networks.
+			d.warn("the --expose tunnel listener binds %s which is NOT loopback: the bearer token rides the cleartext ws:// upgrade and all tunneled traffic is plaintext — put a TLS terminator (wss:// on the tunnel clients) in front before exposing this to any untrusted network", tln.Addr())
+		}
 	}
 	d.mu.Lock()
 	sessID := d.session.ID
@@ -221,6 +229,10 @@ func (d *Daemon) Serve() error {
 	if err := writeStateFileAtomic(d.store.CAFile(), d.server.CA().PEM()); err != nil {
 		_ = d.store.ClearDaemon()
 		_ = ln.Close()
+		// The --expose tunnel listener must not leak on this error
+		// path either (bug review 1 round 1: it stayed bound with no
+		// daemon behind it).
+		_ = d.closeTunnel()
 		return err
 	}
 	// The status endpoint answers only requests whose Host is the

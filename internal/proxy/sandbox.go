@@ -193,7 +193,11 @@ func FormatSandboxReport(report []SandboxStatus) string {
 
 // sandboxExecSystemReads are the read-only system paths the Seatbelt
 // profile allows (interpreter, libraries, locale, DNS/resolver files
-// and the random devices). Everything else defaults to deny.
+// and the random devices). /usr/local and /opt/homebrew carry the
+// common toolchain installs (Homebrew node/python/go on Intel and
+// Apple Silicon macOS): without them the jail denied the toolchain
+// binaries and their dylibs, so execve/dyld failed for ordinary child
+// tools (bug review 1 round 1). Everything else defaults to deny.
 var sandboxExecSystemReads = []string{
 	"/usr/lib",
 	"/usr/share",
@@ -203,6 +207,8 @@ var sandboxExecSystemReads = []string{
 	"/sbin",
 	"/usr/bin",
 	"/usr/sbin",
+	"/usr/local",
+	"/opt/homebrew",
 	"/private/etc",
 	"/private/var/db/timezone",
 	"/dev/urandom",
@@ -213,9 +219,15 @@ var sandboxExecSystemReads = []string{
 }
 
 // sandboxExecWrites are the write paths the jail allows (temporary
-// space and the null/tty devices). The child's project directory stays
-// writable (it is passed explicitly by the caller); the golock state
-// directory and the keychain are DENIED (see SandboxExecProfile).
+// space and the null/tty devices). The child's project directory is
+// deliberately READ-ONLY (the caller passes it as a read-allow path;
+// bug review 1 round 1 corrected the stale "stays writable" claim):
+// a writable project directory would let an untrusted child rewrite
+// the schema and — with reload="auto" — ride the daemon's auto-reload
+// into policy control (the same escalation the container backend
+// closes with its :ro project mount). Child writes belong in the
+// temporary paths above. The golock state directory/root and the
+// keychain are DENIED (see SandboxExecProfile).
 var sandboxExecWrites = []string{
 	"/private/tmp",
 	"/tmp",
@@ -230,13 +242,17 @@ var sandboxExecWrites = []string{
 // sandbox-exec jail. The profile is deny-default with:
 //
 //   - LOOPBACK-ONLY EGRESS: network-outbound is allowed to the
-//     loopback addresses only (127.0.0.0/8, ::1); every other outbound
+//     loopback addresses only (127.0.0.1, ::1); every other outbound
 //     connection falls through to (deny default). The child reaches the
-//     credential-broker proxy on loopback and nothing else.
+//     credential-broker proxy on loopback and nothing else. The ip
+//     filters carry IP LITERALS ONLY: Seatbelt's ip clause parses
+//     addresses, not hostnames — a "localhost" filter risks the whole
+//     profile being refused at load (bug review 1 round 1, question a;
+//     127.0.0.1 + ::1 cover everything a child resolves localhost to).
 //   - DENIED PATHS: every path in denyPaths (the golock state
-//     directory, the keychain, the golock config directory) is denied
-//     for read AND write. The deny rules come AFTER the allow rules so
-//     they win under either Seatbelt evaluation order.
+//     directory/root, the keychain, the golock config directory) is
+//     denied for read AND write. The deny rules come AFTER the allow
+//     rules so they win under either Seatbelt evaluation order.
 //   - the standard process/mach/sysctl basics a child interpreter needs
 //     (process-fork/exec, signal self, sysctl-read, mach-lookup).
 //
@@ -270,9 +286,10 @@ func SandboxExecProfile(denyPaths, allowPaths []string) string {
 	}
 	b.WriteString(")\n")
 	// Loopback-only network: outbound restricted to the loopback
-	// ranges; inbound/bind on loopback for local servers.
+	// addresses; inbound/bind on loopback for local servers. IP
+	// LITERALS ONLY in the ip clauses (Seatbelt does not resolve
+	// hostnames there — see SandboxExecProfile).
 	b.WriteString("(allow network-outbound (remote ip \"127.0.0.1:*\"))\n")
-	b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
 	b.WriteString("(allow network-outbound (remote ip \"::1:*\"))\n")
 	b.WriteString("(allow network-inbound (local ip \"127.0.0.1:*\"))\n")
 	b.WriteString("(allow network-inbound (local ip \"::1:*\"))\n")
@@ -330,7 +347,10 @@ type ContainerRunOptions struct {
 	Name string
 	// Workdir is the container working directory ("" = image default).
 	Workdir string
-	// Volumes are host:container bind mounts.
+	// Volumes are host:container bind mounts. The caller mounts the
+	// child's project directory READ-ONLY (":ro"): an untrusted child
+	// must not be able to rewrite the schema the daemon auto-reloads
+	// (bug review 1 round 1).
 	Volumes []string
 	// Env are KEY=VALUE environment entries passed into the container.
 	// NOTE: container users can inspect the container environment —

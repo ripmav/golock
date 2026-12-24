@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -118,5 +119,45 @@ func TestDataPlaneTokenFileLocation(t *testing.T) {
 	// directory per project dir).
 	if !strings.HasPrefix(store.DataPlaneTokenFile(), store.StateDir()) {
 		t.Errorf("token file %q is outside the state dir %q", store.DataPlaneTokenFile(), store.StateDir())
+	}
+}
+
+// TestIssueDataPlaneTokenConcurrentSingleWinner is the bug review 1
+// round 1 regression: issuing used to be check-then-create — two
+// concurrent issuers could both pass the existence check and
+// overwrite each other (last-writer-wins orphans one token). The
+// exclusive create (O_EXCL) makes exactly one winner; every loser
+// gets the "already exists" refusal.
+func TestIssueDataPlaneTokenConcurrentSingleWinner(t *testing.T) {
+	t.Parallel()
+	store := newTokenStore(t)
+	const n = 8
+	var wg sync.WaitGroup
+	results := make(chan error, n)
+	for range n {
+		wg.Go(func() {
+			_, err := IssueDataPlaneToken(store)
+			results <- err
+		})
+	}
+	wg.Wait()
+	close(results)
+	winners := 0
+	for err := range results {
+		switch {
+		case err == nil:
+			winners++
+		case strings.Contains(err.Error(), "already exists"):
+			// The expected loser outcome.
+		default:
+			t.Errorf("unexpected issue error: %v", err)
+		}
+	}
+	if winners != 1 {
+		t.Errorf("concurrent issues: %d winners, want exactly 1", winners)
+	}
+	// The stored token loads (the winner's write is intact).
+	if _, err := LoadDataPlaneToken(store); err != nil {
+		t.Errorf("load after concurrent issue: %v", err)
 	}
 }

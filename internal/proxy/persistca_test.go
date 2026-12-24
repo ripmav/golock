@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/pem"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -136,5 +138,58 @@ func TestEphemeralCAUnchanged(t *testing.T) {
 	}
 	if validity := ca.Certificate().NotAfter.Sub(ca.Certificate().NotBefore); validity > 40*24*3600*1000*1000*1000 {
 		t.Errorf("ephemeral CA validity = %v, want ~30 days", validity)
+	}
+}
+
+// TestLoadOrCreatePersistentCAConcurrentSingleCreator is the bug
+// review 1 round 1 regression: loading-or-creating used to be
+// check-then-create — two concurrent creators could both generate and
+// last-writer-wins, splitting the file from a running daemon's CA.
+// The exclusive create (O_EXCL) + retry-load makes exactly one
+// creator win; every loser shares the winner's CA (same certificate).
+func TestLoadOrCreatePersistentCAConcurrentSingleCreator(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir() + "/ca-persistent.pem"
+	const n = 8
+	type result struct {
+		ca      *CA
+		created bool
+		err     error
+	}
+	var wg sync.WaitGroup
+	results := make(chan result, n)
+	for range n {
+		wg.Go(func() {
+			ca, created, err := LoadOrCreatePersistentCA(path)
+			results <- result{ca: ca, created: created, err: err}
+		})
+	}
+	wg.Wait()
+	close(results)
+	creators := 0
+	var firstPEM []byte
+	for r := range results {
+		if r.err != nil {
+			t.Fatalf("LoadOrCreatePersistentCA: %v", r.err)
+		}
+		if r.created {
+			creators++
+		}
+		if firstPEM == nil {
+			firstPEM = r.ca.PEM()
+		} else if !bytes.Equal(firstPEM, r.ca.PEM()) {
+			t.Error("concurrent creators diverged: two different CAs")
+		}
+	}
+	if creators != 1 {
+		t.Errorf("concurrent LoadOrCreate: %d creators, want exactly 1", creators)
+	}
+	// The stored file is the winner's bundle (0600, parses).
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Errorf("persistent CA mode = %o, want 600", perm)
 	}
 }

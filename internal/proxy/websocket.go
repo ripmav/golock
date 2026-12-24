@@ -16,9 +16,11 @@ package proxy
 //
 // Security notes (documented decision): frame sizes are bounded
 // (wsMaxMessageBytes) so a peer cannot drive the process out of
-// memory; the reader unmasks in place and validates opcodes; control
-// frames are handled per RFC 6455 §5.5 (payload <= 125 bytes). The
-// fuzzer (FuzzWebSocketFrameRead) covers the decode path.
+// memory; the reader unmasks in place and REJECTS opcodes outside the
+// RFC 6455 §5.2 set (unknown opcodes are protocol violations, never
+// bridged as data); control frames are handled per RFC 6455 §5.5
+// (payload <= 125 bytes). The fuzzer (FuzzWebSocketFrameRead) covers
+// the decode path.
 
 import (
 	"bufio"
@@ -83,9 +85,10 @@ type wsConn struct {
 }
 
 // wsReadFrame reads one frame and returns its opcode and unmasked
-// payload. Control frames are validated (payload <= 125, no
-// fragmentation); data frames are returned as-is (the caller
-// accumulates continuations).
+// payload. Unknown opcodes (outside the RFC 6455 §5.2 set) are
+// refused as protocol violations; control frames are validated
+// (payload <= 125, no fragmentation); data frames are returned as-is
+// (the caller accumulates continuations).
 func (c *wsConn) wsReadFrame() (op wsOpCode, fin bool, payload []byte, err error) {
 	var head [2]byte
 	if _, err = io.ReadFull(c.reader, head[:]); err != nil {
@@ -95,6 +98,14 @@ func (c *wsConn) wsReadFrame() (op wsOpCode, fin bool, payload []byte, err error
 	op = wsOpCode(head[0] & 0x0F)
 	if head[0]&0x70 != 0 {
 		return 0, false, nil, fmt.Errorf("%w: reserved bits set", errWSProtocol)
+	}
+	// Opcodes outside the RFC 6455 §5.2 set are protocol violations:
+	// an unknown opcode must never be mistaken for a data frame (the
+	// tunnel would bridge its payload as stream bytes).
+	switch op {
+	case wsOpContinuation, wsOpText, wsOpBinary, wsOpClose, wsOpPing, wsOpPong:
+	default:
+		return 0, false, nil, fmt.Errorf("%w: unknown opcode %#x", errWSProtocol, op)
 	}
 	masked := head[1]&0x80 != 0
 	length := int64(head[1] & 0x7F)
@@ -212,7 +223,11 @@ func (c *wsConn) ReadMessage() (op wsOpCode, data []byte, err error) {
 		case wsOpClose:
 			return wsOpClose, payload, nil
 		case wsOpText, wsOpBinary:
-			if !fin && len(accumulated) > 0 {
+			// A data frame while a fragmented message is in flight
+			// (msgOp != 0) is a protocol violation — including the
+			// empty-payload interleaving an accumulated-length check
+			// would miss.
+			if msgOp != 0 {
 				return 0, nil, fmt.Errorf("%w: interleaved data frames", errWSProtocol)
 			}
 			msgOp = op
@@ -404,6 +419,15 @@ func wsDialClient(ctx context.Context, rawURL, bearerToken string) (*wsConn, err
 	if got := fields["sec-websocket-accept"]; got != wsFormatAcceptKey(key) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: bad Sec-WebSocket-Accept", errWSProtocol)
+	}
+	// The write deadline bounded the HANDSHAKE ONLY: clear it, or the
+	// returned conn carries the caller's (e.g. a short dial context's)
+	// deadline into the bridge — every later write would fail with
+	// deadline-exceeded once it passed (the tunnel bridges went
+	// half-dead; bug review 1 round 1).
+	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("proxy: clearing the tunnel write deadline: %w", err)
 	}
 	return &wsConn{Conn: conn, reader: br, isClient: true, readLimit: wsMaxMessageBytes}, nil
 }
