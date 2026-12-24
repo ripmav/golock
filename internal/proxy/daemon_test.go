@@ -308,6 +308,55 @@ func TestDaemonReloadAppliesAndRefuses(t *testing.T) {
 	}
 }
 
+// TestDaemonReloadPreservesStartedAt pins the fix: a hot reload must
+// not reset the session start — session.json's startedAt is the
+// session start, not the last-reload time (only the schema-derived
+// surface is refreshed; EndedAt carries over as before).
+func TestDaemonReloadPreservesStartedAt(t *testing.T) {
+	t.Parallel()
+	itemDecs := []string{`@proxy={domain="api.example.com"}`}
+	rootDecs := []string{`@proxyConfig={reload="manual"}`}
+	policy := fixturePolicy(t, rootDecs, itemDecs, "startat-suffix")
+	st, err := NewSessionStore(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	d, err := StartDaemon(DaemonOptions{
+		Store:  st,
+		Policy: policy,
+		Reload: func(context.Context) (*Policy, map[string]string, error) {
+			return fixturePolicy(t, rootDecs, itemDecs, "startat-suffix"), map[string]string{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	defer func() { _ = d.Stop() }()
+	sess0, err := st.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	// Make the reload time distinguishable from the start time.
+	time.Sleep(5 * time.Millisecond)
+	if err := d.Reload(t.Context()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	sess1, err := st.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession after reload: %v", err)
+	}
+	if !sess1.StartedAt.Equal(sess0.StartedAt) {
+		t.Errorf("reload reset StartedAt: %v -> %v", sess0.StartedAt, sess1.StartedAt)
+	}
+	if !d.Session().StartedAt.Equal(sess0.StartedAt) {
+		t.Errorf("in-memory session StartedAt reset: %v", d.Session().StartedAt)
+	}
+	// The reload still applied (the fingerprint is unchanged).
+	if d.Server().Policy().Fingerprint() != policy.Fingerprint() {
+		t.Error("runtime policy not swapped")
+	}
+}
+
 func TestDaemonAutoReload(t *testing.T) {
 	t.Parallel()
 	itemDecs := []string{`@proxy={domain="api.example.com"}`}
