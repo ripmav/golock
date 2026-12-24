@@ -562,12 +562,16 @@ func ruleIDs(dec Decision) string {
 }
 
 // checkApproval enforces the approval gate for one request (E11S2).
-// It returns approved=true when no matched rule requires an approval
-// or when the request is approved — by a matching standing grant or
-// by the approval provider. The provider path is FAIL-CLOSED: a nil
-// provider, a provider error or a provider denial all deny. The
-// returned reason is value-free (audit + error messages).
+// EVERY matched approval rule must approve: dec.Keys is the union of
+// the matched rules' keys, so an approval for one rule never carries
+// the secrets of a stricter rule — any denial denies the request. A
+// once-grant is consumed only after every rule has approved (a denied
+// request must not burn it; the consumption is durable — a persist
+// failure denies). The provider path is FAIL-CLOSED: a nil provider, a
+// provider error or a provider denial all deny. The returned reason is
+// value-free (audit + error messages).
 func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bodyHash string) (approved bool, ruleID, reason string) {
+	var pendingOnce []Grant
 	for _, rule := range dec.Matched {
 		if rule.Approval == nil || !rule.Approval.Enabled {
 			continue
@@ -575,7 +579,12 @@ func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bod
 		req := NewApprovalRequest(rule.ID, r.Method, host, reqPath, bodyHash, rule.Approval.MaxDuration, time.Now())
 		if s.grants != nil {
 			if g, ok := s.grants.Match(req, s.sessionID, time.Now()); ok {
-				return true, rule.ID, "standing grant (" + g.Lifetime.String() + ")"
+				if g.Lifetime == ApprovalOnce {
+					// Consumption is deferred until every rule has
+					// approved.
+					pendingOnce = append(pendingOnce, g)
+				}
+				continue
 			}
 		}
 		if s.provider == nil {
@@ -588,7 +597,15 @@ func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bod
 		if !ok {
 			return false, rule.ID, "approval provider denied"
 		}
-		return true, rule.ID, "approval provider approved"
+	}
+	// Every matched approval rule approved: consume the deferred
+	// once-grants. A consumption failure (revoked in the meantime,
+	// concurrently used, or not persistable) denies the request —
+	// fail-closed.
+	for _, g := range pendingOnce {
+		if !s.grants.Consume(g.Key) {
+			return false, g.RuleID, "once grant could not be consumed (revoked, concurrently used or not persistable)"
+		}
 	}
 	return true, "", ""
 }

@@ -344,12 +344,18 @@ func (gs *GrantStore) Grant(spec GrantSpec, now time.Time) (Grant, error) {
 // Match finds the standing grant approving the exact request. Lifetime
 // rules are enforced here: expired duration grants, session grants of
 // another (or an ended) session and consumed once-grants never match.
-// A matching once-grant is consumed (marked used) and persisted.
-// match is false when no grant approves the request.
+// A matching grant is NOT consumed here: the caller consumes a
+// once-grant via Consume once the approval is final (a request that a
+// further matched rule would deny must not burn the grant). match is
+// false when no grant approves the request or the store cannot be
+// refreshed (fail-closed: a stale in-memory view must never approve —
+// it could carry externally revoked grants).
 func (gs *GrantStore) Match(req *ApprovalRequest, sessionID string, now time.Time) (Grant, bool) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	_ = gs.reload()
+	if err := gs.reload(); err != nil {
+		return Grant{}, false
+	}
 	for i := range gs.grants {
 		g := gs.grants[i]
 		if g.RuleID != req.RuleID || !grantCovers(g, req) {
@@ -369,13 +375,41 @@ func (gs *GrantStore) Match(req *ApprovalRequest, sessionID string, now time.Tim
 				continue // expired
 			}
 		}
-		if g.Lifetime == ApprovalOnce {
-			gs.grants[i].Used = true
-			_ = gs.persist()
-		}
-		return gs.grants[i], true
+		return g, true
 	}
 	return Grant{}, false
+}
+
+// Consume marks the once-grant with the given key as used and persists
+// the consumption. It reports true when THIS call consumed the grant.
+// A persist failure rolls the in-memory change back and reports false:
+// a grant is only ever consumed when its consumption is DURABLE, so a
+// failed persist cannot be resurrected by a later file rewrite. The
+// caller must treat false as a denial (fail-closed).
+func (gs *GrantStore) Consume(key string) bool {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	if err := gs.reload(); err != nil {
+		return false
+	}
+	for i := range gs.grants {
+		if gs.grants[i].Key != key {
+			continue
+		}
+		if gs.grants[i].Lifetime != ApprovalOnce || gs.grants[i].Used {
+			return false
+		}
+		gs.grants[i].Used = true
+		if err := gs.persist(); err != nil {
+			// The consumption is not durable: roll back (the file
+			// still carries used:false, memory agrees) and report
+			// failure — the caller denies the request.
+			gs.grants[i].Used = false
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // grantCovers reports whether the grant's granularity scope covers the
