@@ -2,7 +2,8 @@
 
 `golock` is a single static binary ([`cmd/golock`](https://github.com/ripmav/golock/tree/main/cmd/golock));
 all logic runs locally through the CLI, with one local exception: the loopback-only proxy daemon
-(E11S2, below) that brokers credentials for child processes. Design-guiding:
+(E11S2, below; optionally `--expose`d to remote sandboxes via an authenticated WebSocket tunnel,
+E11S4) that brokers credentials for child processes. Design-guiding:
 **T1** ([stdlib-first](./tenets.md); the only dependencies are [kong](./adr/0004-cli-framework-kong.md)
 + [google/uuid](./adr/0006-uuid-validation.md)) and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
 The `.env.schema` format is clean-room ([ADR 0002](./adr/0002-clean-room-formate.md)); decisions
@@ -66,8 +67,7 @@ through an **ApprovalRequest** bound to the exact request (method + verified hos
 granularity host/endpoint/request, persisted, `maxDuration`-capped). **Hot reload** (`proxy reload`,
 SIGHUP) requires an unchanged **schema fingerprint** + `reload="manual"/"auto"` and a **human
 terminal** — agent reloads are refused and logged; the runtime swap is atomic (run-suffix reuse keeps
-child placeholders stable). Decisions: [`docs/tasks/E11S2.log.md`](./tasks/E11S2.log.md). Sandboxing/
-tunnel (E11S4) is deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
+child placeholders stable). Decisions: [`docs/tasks/E11S2.log.md`](./tasks/E11S2.log.md).
 
 **E11S3 (transforms):** rules can carry `transform={scheme=…}` — the transform credential is
 **consumed at the network boundary**: the child only ever holds the placeholder, and the MITM
@@ -84,11 +84,30 @@ refuses the request (502 + a value-free `transform-denied` audit entry). The pla
 transforms (credential-derived headers never travel in the clear); `proxy schemes` lists the
 registry. Decisions: [`docs/tasks/E11S3.log.md`](./tasks/E11S3.log.md).
 
+**E11S4 (sandboxing + tunnel):** `--sandbox=auto|sandbox-exec|docker|podman` runs the child under
+an OS-level jail — the macOS **sandbox-exec** jail (generated Seatbelt profile: deny-default,
+**loopback-only egress**, denied golock state dir/keychain/config paths placed after the allows)
+or the child in a **docker/podman container** on an `--internal` network (the child env enters the
+container REDUCED to the proxy wiring + placeholder surface — the ambient environment never
+does). **Availability is REPORTED, never assumed:** every backend is probed (PATH + version;
+sandbox-exec is macOS-only) and a missing backend is a clear error with the full report — never
+a silent unsandboxed run. `--expose[=ADDR]` serves the **WebSocket tunnel** (hand-rolled minimal
+RFC 6455 on the stdlib — no new dependencies) on its own listener: a **data-plane token**
+(`proxy token issue|show`; 256 bit, 0600, constant-time validation) gates the upgrade BEFORE any
+proxy contact, and each WS connection bridges one stream to the daemon's OWN loopback proxy
+listener — the tunnel is transport, never a bypass. The sandbox side runs `proxy tunnel` (a local
+listener; the token comes from `GOLOCK_PROXY_TUNNEL_TOKEN` or stdin, never a command line; the
+token never appears in status, coordinates or any child env — leak-tested; an ambient tunnel token
+is stripped from the child env). `--persist-ca` persists the CA (PKCS#8 key + certificate bundle,
+0600, per state root) for stable trust across runs — the documented security trade-off vs the
+ephemeral default (a persisted signing key on disk; warned at use). Decisions:
+[`docs/tasks/E11S4.log.md`](./tasks/E11S4.log.md).
+
 ## Cross-cutting
 
 - **Config:** `.env.schema` decorators (`@sensitive`, `@public`, `@type`, `@required`, `@currentEnv`,
   `@internal`, `@proxy`, `@proxyConfig`, `@placeholder`, …); env vars `_GOLOCK_ENV_KEY`, `_GOLOCK_USE_FROZEN_ENV`,
-  `_GOLOCK_USE_INJECTED_ENV`, `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`, `GOLOCK_PROXY_CA_PEM`, `GOLOCK_PROXY_STATE_DIR`.
+  `_GOLOCK_USE_INJECTED_ENV`, `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`, `GOLOCK_PROXY_CA_PEM`, `GOLOCK_PROXY_STATE_DIR`, `GOLOCK_PROXY_TUNNEL_TOKEN`.
 - **Secrets:** never in the repo, logs or artifacts — redaction (▒-mask) + error scrubbing (`***`);
   encryption at rest + blob encryption (see above).
 - **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
