@@ -322,11 +322,15 @@ func ProbeDaemon(ctx context.Context, host string, port int, timeout time.Durati
 		if err == nil {
 			resp, doErr := http.DefaultClient.Do(req)
 			if doErr == nil {
-				defer func() { _ = resp.Body.Close() }()
+				// Close per attempt (no defer inside the retry loop:
+				// both attempts' bodies would otherwise stay open
+				// until return).
 				var body struct {
 					SessionID string `json:"sessionId"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&body) == nil && resp.StatusCode == http.StatusOK {
+				decErr := json.NewDecoder(resp.Body).Decode(&body)
+				_ = resp.Body.Close()
+				if decErr == nil && resp.StatusCode == http.StatusOK {
 					cancel()
 					return body.SessionID, true
 				}
