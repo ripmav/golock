@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,13 @@ type harnessOpts struct {
 	// (written in small flushed pieces, which also splits secrets
 	// across chunk boundaries).
 	originChunked bool
+	// auditPath, when set, enables the per-session audit log there
+	// (E11S2 tests); sessionID/provider/grants wire the approval and
+	// audit surface of the server.
+	auditPath string
+	sessionID string
+	provider  ApprovalProvider
+	grants    *GrantStore
 }
 
 // testHarness wires: fake origin (TLS, certificate minted by the test
@@ -65,6 +73,10 @@ type testHarness struct {
 
 	originMu sync.Mutex
 	captured capturedRequest
+	// audit is the harness audit logger (nil when auditing is off).
+	audit *AuditLogger
+	// auditPath is the audit log location ("" = auditing off).
+	auditPath string
 	// originBody is echoed back by the origin (default: ok JSON).
 	originBody string
 	// originChunked forces chunked response framing (see harnessOpts).
@@ -108,7 +120,7 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 		t.Fatalf("NewPolicy: %v", err)
 	}
 
-	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy, originChunked: opts.originChunked}
+	h := &testHarness{t: t, ca: ca, caPool: caPool, policy: policy, originChunked: opts.originChunked, auditPath: opts.auditPath}
 
 	// Fake origin: TLS server whose certificate is minted by the test
 	// CA for 127.0.0.1; the proxy verifies it against that CA.
@@ -155,6 +167,16 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 	t.Cleanup(func() { origin.Close() })
 
 	// Proxy server.
+	var audit *AuditLogger
+	if opts.auditPath != "" {
+		var err error
+		audit, err = NewAuditLogger(opts.auditPath, opts.sessionID)
+		if err != nil {
+			t.Fatalf("NewAuditLogger: %v", err)
+		}
+		t.Cleanup(func() { _ = audit.Close() })
+		h.audit = audit
+	}
 	server, err := NewServer(ServerOptions{
 		Policy: policy,
 		Secrets: map[string]string{
@@ -164,6 +186,10 @@ func newHarness(t *testing.T, opts harnessOpts) *testHarness {
 		CA:              ca,
 		UpstreamRootCAs: caPool,
 		PublicHost:      opts.publicHost,
+		Audit:           audit,
+		SessionID:       opts.sessionID,
+		Provider:        opts.provider,
+		Grants:          opts.grants,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -195,7 +221,14 @@ func newTestHarness(t *testing.T, itemDecs ...string) *testHarness {
 	// The default harness runs on loopback with the public-host gate
 	// overridden to always-public (the gate itself is tested by
 	// TestServerNonPublicHostNeverInjected with the default checker).
-	opts := harnessOpts{publicHost: func(string) bool { return true }}
+	// The default harness audits into a temp file (session
+	// "test-session"): every harness run exercises the audit path,
+	// and the never-values leak test can inspect the log.
+	opts := harnessOpts{
+		publicHost: func(string) bool { return true },
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+	}
 	if len(itemDecs) > 0 {
 		opts.itemDecs = itemDecs
 	}

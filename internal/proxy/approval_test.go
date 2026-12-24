@@ -1,0 +1,445 @@
+package proxy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ripmav/golock/internal/load"
+)
+
+// fakeProvider is a hand-written approval provider fake.
+type fakeProvider struct {
+	approve bool
+	err     error
+	calls   int
+	lastReq *ApprovalRequest
+}
+
+func (f *fakeProvider) Approve(_ context.Context, req *ApprovalRequest) (bool, error) {
+	f.calls++
+	f.lastReq = req
+	return f.approve, f.err
+}
+
+// newApprovalHarness builds a harness with the given item decorators,
+// approval provider and grant store (audit on, loopback public).
+func newApprovalHarness(t *testing.T, itemDecs []string, provider ApprovalProvider, grants *GrantStore) *testHarness {
+	t.Helper()
+	return newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		itemDecs:   itemDecs,
+		auditPath:  filepath.Join(t.TempDir(), "audit.log"),
+		sessionID:  "test-session",
+		provider:   provider,
+		grants:     grants,
+	})
+}
+
+// firstRuleID returns the ID of the harness policy's first compiled
+// rule (the fixture's single rule).
+func firstRuleID(t *testing.T, h *testHarness) string {
+	t.Helper()
+	rules := h.policy.Rules()
+	if len(rules) == 0 {
+		t.Fatal("harness policy has no rules")
+	}
+	return rules[0].ID
+}
+
+// approvalRequest sends one request through the child client and
+// returns the status code.
+func approvalRequest(t *testing.T, h *testHarness, method, path, body string) int {
+	t.Helper()
+	var bodyReader *strings.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	} else {
+		bodyReader = strings.NewReader("")
+	}
+	req, err := http.NewRequest(method, "https://"+h.originAddr()+path, bodyReader)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.placeholder())
+	resp, err := h.childClient().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
+func TestApprovalFailClosedWithoutProvider(t *testing.T) {
+	t.Parallel()
+	// A rule requiring approval, NO provider and NO grants: the
+	// request is denied (fail-closed), nothing is injected, and the
+	// denial is audited.
+	h := newApprovalHarness(t, []string{`@proxy={domain="127.0.0.1", approval={each="request"}}`}, nil, nil)
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (fail-closed)", code)
+	}
+	// The origin never saw the request (no injection, no forwarding).
+	if captured := h.capturedRequest(); captured.Headers != nil {
+		t.Errorf("origin saw a request despite the approval denial: %+v", captured)
+	}
+	entries := readAuditEntries(t, h.auditPath)
+	var denied *AuditEntry
+	for i := range entries {
+		if entries[i].Decision == AuditApprovalDenied {
+			denied = &entries[i]
+		}
+	}
+	if denied == nil {
+		t.Fatalf("no approval-denied audit entry: %+v", entries)
+	}
+	if !strings.Contains(denied.Reason, "fail-closed") {
+		t.Errorf("denial reason = %q, want a fail-closed reason", denied.Reason)
+	}
+	if denied.Rule == "" {
+		t.Error("denial entry has no rule ID")
+	}
+	if strings.Contains(mustReadFile(t, h.auditPath), testSecret) {
+		t.Error("audit log leaks the secret on the denial path")
+	}
+}
+
+func TestApprovalProviderFailClosed(t *testing.T) {
+	t.Parallel()
+	itemDecs := []string{`@proxy={domain="127.0.0.1", approval={each="request"}}`}
+	tests := []struct {
+		name     string
+		provider ApprovalProvider
+		wantCode int
+	}{
+		{"provider error denies", &fakeProvider{err: context.DeadlineExceeded}, http.StatusForbidden},
+		{"provider denial denies", &fakeProvider{approve: false}, http.StatusForbidden},
+		{"provider approval allows", &fakeProvider{approve: true}, http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newApprovalHarness(t, itemDecs, tc.provider, nil)
+			if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != tc.wantCode {
+				t.Fatalf("status = %d, want %d", code, tc.wantCode)
+			}
+			if tc.provider.(*fakeProvider).calls == 0 {
+				t.Error("provider was not consulted")
+			}
+			if tc.wantCode == http.StatusOK {
+				// The approval bound the EXACT request: method, host,
+				// path, body hash, nonce, expiry (§7.2).
+				req := tc.provider.(*fakeProvider).lastReq
+				if req == nil || req.Method != "GET" || req.Host != "127.0.0.1" || req.Path != "/v1/data" || req.Nonce == "" || req.ExpiresAt.IsZero() {
+					t.Errorf("approval request not bound to the exact request: %+v", req)
+				}
+				if captured := h.capturedRequest(); !strings.Contains(captured.Headers.Get("Authorization"), testSecret) {
+					t.Error("approved request was not injected")
+				}
+			}
+		})
+	}
+}
+
+func TestApprovalGrantGranularity(t *testing.T) {
+	t.Parallel()
+	bodyHash := func(b string) string {
+		sum := sha256.Sum256([]byte(b))
+		return hex.EncodeToString(sum[:])
+	}
+	tests := []struct {
+		name    string
+		each    string
+		spec    GrantSpec
+		method  string
+		path    string
+		body    string
+		wantOK  bool
+		comment string
+	}{
+		{
+			name: "host grant covers any path", each: "host",
+			spec:   GrantSpec{Each: "host", Host: "127.0.0.1", Lifetime: ApprovalSession, SessionID: "test-session"},
+			method: "GET", path: "/v1/anything", wantOK: true,
+		},
+		{
+			name: "endpoint grant covers its path", each: "endpoint",
+			spec:   GrantSpec{Each: "endpoint", Host: "127.0.0.1", Path: "/v1/data", Lifetime: ApprovalSession, SessionID: "test-session"},
+			method: "GET", path: "/v1/data", wantOK: true,
+		},
+		{
+			name: "endpoint grant does not cover other paths", each: "endpoint",
+			spec:   GrantSpec{Each: "endpoint", Host: "127.0.0.1", Path: "/v1/data", Lifetime: ApprovalSession, SessionID: "test-session"},
+			method: "GET", path: "/v1/other", wantOK: false,
+		},
+		{
+			name: "request grant covers the exact request", each: "request",
+			spec: GrantSpec{Each: "request", Host: "127.0.0.1", Path: "/v1/data", Method: "POST", BodyHash: bodyHash("secret-body"), Lifetime: ApprovalOnce},
+			// The request grant is created for the body the test sends.
+			method: "POST", path: "/v1/data", body: "secret-body", wantOK: true,
+		},
+		{
+			name: "request grant does not cover another body", each: "request",
+			spec:   GrantSpec{Each: "request", Host: "127.0.0.1", Path: "/v1/data", Method: "POST", BodyHash: bodyHash("other-body"), Lifetime: ApprovalOnce},
+			method: "POST", path: "/v1/data", body: "secret-body", wantOK: false,
+		},
+		{
+			name: "request grant does not cover another method", each: "request",
+			spec:   GrantSpec{Each: "request", Host: "127.0.0.1", Path: "/v1/data", Method: "GET", Lifetime: ApprovalOnce},
+			method: "POST", path: "/v1/data", body: "secret-body", wantOK: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eachDec := `@proxy={domain="127.0.0.1", approval={each="` + tc.each + `"}}`
+			h := newApprovalHarness(t, []string{eachDec}, nil, nil)
+			gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+			if err != nil {
+				t.Fatalf("NewGrantStore: %v", err)
+			}
+			h.server.grants = gs
+			spec := tc.spec
+			spec.RuleID = firstRuleID(t, h)
+			if _, err := gs.Grant(spec, time.Now()); err != nil {
+				t.Fatalf("Grant: %v", err)
+			}
+			code := approvalRequest(t, h, tc.method, tc.path, tc.body)
+			if tc.wantOK && code != http.StatusOK {
+				t.Errorf("status = %d, want 200 (%s)", code, tc.comment)
+			}
+			if !tc.wantOK && code != http.StatusForbidden {
+				t.Errorf("status = %d, want 403 (%s)", code, tc.comment)
+			}
+		})
+	}
+}
+
+func TestApprovalOnceGrantConsumed(t *testing.T) {
+	t.Parallel()
+	h := newApprovalHarness(t, []string{`@proxy={domain="127.0.0.1", approval={each="host"}}`}, nil, nil)
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	h.server.grants = gs
+	spec := GrantSpec{RuleID: firstRuleID(t, h), Each: "host", Host: "127.0.0.1", Lifetime: ApprovalOnce}
+	if _, err := gs.Grant(spec, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", code)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/other", ""); code != http.StatusForbidden {
+		t.Fatalf("second request status = %d, want 403 (once-grant consumed)", code)
+	}
+	// The consumption is persisted: a reopened store agrees.
+	gs2, err := NewGrantStore(gs.path)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	grants := gs2.List()
+	if len(grants) != 1 || !grants[0].Used {
+		t.Errorf("once-grant not persisted as used: %+v", grants)
+	}
+}
+
+func TestApprovalSessionGrantBoundToSession(t *testing.T) {
+	t.Parallel()
+	h := newApprovalHarness(t, []string{`@proxy={domain="127.0.0.1", approval={each="host"}}`}, nil, nil)
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	h.server.grants = gs
+	// A session grant of ANOTHER session never approves.
+	spec := GrantSpec{RuleID: firstRuleID(t, h), Each: "host", Host: "127.0.0.1", Lifetime: ApprovalSession, SessionID: "other-session"}
+	if _, err := gs.Grant(spec, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (session grant of another session)", code)
+	}
+	// The harness session's own grant approves.
+	spec.SessionID = "test-session"
+	if _, err := gs.Grant(spec, time.Now()); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (own session grant)", code)
+	}
+}
+
+func TestGrantStoreDurationExpiry(t *testing.T) {
+	t.Parallel()
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	now := time.Now()
+	ruleID := "rule-1"
+	req := &ApprovalRequest{RuleID: ruleID, Method: "GET", Host: "api.example.com", Path: "/v1/x"}
+	_, err = gs.Grant(GrantSpec{RuleID: ruleID, Each: "host", Host: "api.example.com", Lifetime: ApprovalDuration, Duration: time.Hour}, now)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, ok := gs.Match(req, "", now.Add(30*time.Minute)); !ok {
+		t.Error("duration grant did not match within its window")
+	}
+	if _, ok := gs.Match(req, "", now.Add(2*time.Hour)); ok {
+		t.Error("expired duration grant still matched")
+	}
+}
+
+func TestGrantMaxDurationCapsDurationGrant(t *testing.T) {
+	t.Parallel()
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	now := time.Now()
+	// A 1h grant request under a schema maxDuration of 10m is CAPPED.
+	g, err := gs.Grant(GrantSpec{
+		RuleID: "rule-1", Each: "host", Host: "api.example.com",
+		Lifetime: ApprovalDuration, Duration: time.Hour, MaxDuration: 10 * time.Minute,
+	}, now)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if limit := now.Add(10 * time.Minute); g.ExpiresAt.After(limit.Add(time.Second)) {
+		t.Errorf("grant expiry %v exceeds the maxDuration cap %v", g.ExpiresAt, limit)
+	}
+	// A request within the cap stays untouched.
+	g, err = gs.Grant(GrantSpec{
+		RuleID: "rule-1", Each: "host", Host: "api.example.com",
+		Lifetime: ApprovalDuration, Duration: 5 * time.Minute, MaxDuration: 10 * time.Minute,
+	}, now)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if want := now.Add(5 * time.Minute); g.ExpiresAt.After(want.Add(time.Second)) {
+		t.Errorf("grant expiry %v was altered although within the cap (%v)", g.ExpiresAt, want)
+	}
+}
+
+func TestGrantStoreValidation(t *testing.T) {
+	t.Parallel()
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	base := GrantSpec{RuleID: "r", Host: "h", Lifetime: ApprovalSession, SessionID: "s"}
+	tests := []struct {
+		name string
+		mut  func(*GrantSpec)
+	}{
+		{"unknown granularity", func(s *GrantSpec) { s.Each = "zone" }},
+		{"endpoint without path", func(s *GrantSpec) { s.Each = "endpoint" }},
+		{"request without method", func(s *GrantSpec) { s.Each = "request"; s.Path = "/x" }},
+		{"session without session ID", func(s *GrantSpec) { s.SessionID = "" }},
+		{"duration without duration", func(s *GrantSpec) { s.Lifetime = ApprovalDuration }},
+		{"missing rule ID", func(s *GrantSpec) { s.RuleID = "" }},
+		{"missing host", func(s *GrantSpec) { s.Host = "" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := base
+			tc.mut(&spec)
+			if _, err := gs.Grant(spec, time.Now()); err == nil {
+				t.Error("invalid grant spec accepted")
+			}
+		})
+	}
+}
+
+func TestNewApprovalRequestBinding(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	req := NewApprovalRequest("r1", "get", "API.EXAMPLE.COM", "/x", "bh", 0, now)
+	if req.Method != "GET" {
+		t.Errorf("method not normalized: %q", req.Method)
+	}
+	if req.Host != "API.EXAMPLE.COM" {
+		t.Errorf("host not preserved: %q", req.Host)
+	}
+	if req.ExpiresAt != now.Add(DefaultApprovalWindow) {
+		t.Errorf("expiry = %v, want now+%v", req.ExpiresAt, DefaultApprovalWindow)
+	}
+	req2 := NewApprovalRequest("r1", "GET", "h", "/x", "bh", 10*time.Minute, now)
+	if req2.ExpiresAt != now.Add(10*time.Minute) {
+		t.Errorf("expiry = %v, want the rule maxDuration window", req2.ExpiresAt)
+	}
+	if req.Nonce == "" || req.Nonce == req2.Nonce {
+		t.Error("nonces must be random per request")
+	}
+}
+
+// mustReadFile reads a file or fails the test.
+func mustReadFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
+// TestPolicyApprovalCompile pins the compiled approval surface:
+// `each` defaults to host, maxDuration carries through, and the rule
+// ID is stable across recompiles of the same schema.
+func TestPolicyApprovalCompile(t *testing.T) {
+	t.Parallel()
+	cfg := &load.Config{}
+	item := &load.Item{Key: "API_KEY", RawValue: "x"}
+	item.Decorators = append(item.Decorators, mustDec(t, `@proxy={domain="api.example.com", approval={each="endpoint", maxDuration="30m"}}`))
+	cfg.Set(item)
+	p1, err := NewPolicy(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	rules := p1.Rules()
+	if len(rules) != 1 || rules[0].Approval == nil {
+		t.Fatalf("approval not compiled: %+v", rules)
+	}
+	if rules[0].Approval.Each != "endpoint" || rules[0].Approval.MaxDuration != 30*time.Minute {
+		t.Errorf("approval spec = %+v", rules[0].Approval)
+	}
+	// Same schema, same run suffix → same rule ID (grant keys survive
+	// hot reloads).
+	p2, err := NewPolicyWithOptions(cfg, nil, NewPolicyOptions{RunSuffix: p1.RunSuffix()})
+	if err != nil {
+		t.Fatalf("NewPolicyWithOptions: %v", err)
+	}
+	if p1.Rules()[0].ID != p2.Rules()[0].ID {
+		t.Error("rule ID not stable across recompiles")
+	}
+	// Bare approval=true defaults to host granularity.
+	cfg2 := &load.Config{}
+	item2 := &load.Item{Key: "API_KEY", RawValue: "x"}
+	item2.Decorators = append(item2.Decorators, mustDec(t, `@proxy={domain="api.example.com", approval=true}`))
+	cfg2.Set(item2)
+	p3, err := NewPolicy(cfg2, nil)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	if got := p3.Rules()[0].Approval.Each; got != ApprovalEachHost {
+		t.Errorf("default each = %q, want host", got)
+	}
+}
+
+// TestGrantKeyShape pins the grant key format (ruleId + granularity +
+// scope, §7.2).
+func TestGrantKeyShape(t *testing.T) {
+	t.Parallel()
+	key := GrantKey("r1", "host", "api.example.com", "", "", "")
+	if !strings.HasPrefix(key, "r1|host|api.example.com") {
+		t.Errorf("grant key = %q", key)
+	}
+}

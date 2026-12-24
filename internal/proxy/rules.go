@@ -1,8 +1,12 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/ripmav/golock/internal/envspec"
 )
@@ -74,8 +78,25 @@ func (t Target) String() string {
 	}
 }
 
+// RuleApproval is the compiled approval option of a rule (E11S2).
+type RuleApproval struct {
+	// Enabled reports approval=true on the rule.
+	Enabled bool
+	// Each is the approval granularity: "host" (the default when the
+	// schema omits it), "endpoint" or "request".
+	Each string
+	// MaxDuration is the optional maximum approval duration (> 0);
+	// it caps duration-lifetime standing grants.
+	MaxDuration time.Duration
+}
+
 // Rule is one compiled proxy rule (attached or detached).
 type Rule struct {
+	// ID is the stable rule identifier (16 hex characters, a SHA-256
+	// prefix over the rule's structural fields): the anchor of the
+	// grant key (ruleId + granularity) and of the audit trail. It is
+	// stable across reloads of the same schema.
+	ID string
 	// ItemKey is the attached item key ("" for detached rules).
 	ItemKey string
 	// Domains holds the domain globs (required, at least one).
@@ -92,6 +113,8 @@ type Rule struct {
 	// Targets lists the substitution targets (never empty: the default
 	// is TargetHeaderAll).
 	Targets []Target
+	// Approval is the rule's approval option (nil = no approval).
+	Approval *RuleApproval
 }
 
 // Matches reports whether the rule applies to a request. host must be
@@ -247,6 +270,11 @@ func targetKind(k envspec.ProxySubstituteTargetKind) TargetKind {
 
 // Decision is the outcome of evaluating a request against the policy.
 type Decision struct {
+	// Matched lists the rules that matched the request (block rules
+	// excluded; stable compile order). Empty for a block or strict
+	// denial. Used for the audit trail (rule IDs) and the approval
+	// gate (E11S2).
+	Matched []*Rule
 	// Block reports a matching block=true rule: the request is
 	// refused with 403 (block always wins).
 	Block bool
@@ -329,5 +357,16 @@ func (p *Policy) Evaluate(method, host, reqPath string) Decision {
 	if len(matched) == 0 && p.egress == EgressStrict {
 		return Decision{StrictDeny: true}
 	}
-	return Decision{Keys: keys, Targets: targets}
+	return Decision{Matched: matched, Keys: keys, Targets: targets}
+}
+
+// RuleID derives the stable rule identifier from a rule spec's
+// structural fields: a 16-hex-character SHA-256 prefix. Identical
+// specs (item key, domains, path, method, block, keys) yield the same
+// ID across runs and reloads, so standing grants keyed by rule ID
+// survive schema reloads.
+func RuleID(itemKey string, domains []string, reqPath, method string, block bool, keys []string) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%t|%s", itemKey, strings.Join(domains, ","), reqPath, method, block, strings.Join(keys, ","))
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }

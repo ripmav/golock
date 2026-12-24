@@ -67,12 +67,31 @@ type ItemPolicy struct {
 // invalid decorators (parse/validate failures) and duplicate explicit
 // placeholders.
 func NewPolicy(cfg *load.Config, warn func(format string, args ...any)) (*Policy, error) {
+	return NewPolicyWithOptions(cfg, warn, NewPolicyOptions{})
+}
+
+// NewPolicyOptions customizes policy compilation (E11S2).
+type NewPolicyOptions struct {
+	// RunSuffix reuses the per-run placeholder suffix of a running
+	// policy for a hot reload: the child processes hold the OLD
+	// placeholders, so a reload must not mint a new suffix. Empty
+	// generates a fresh random suffix (normal start).
+	RunSuffix string
+}
+
+// NewPolicyWithOptions compiles the proxy policy like NewPolicy, with
+// options (run-suffix reuse for hot reloads).
+func NewPolicyWithOptions(cfg *load.Config, warn func(format string, args ...any), opts NewPolicyOptions) (*Policy, error) {
 	if warn == nil {
 		warn = func(string, ...any) {}
 	}
-	runSuffix, err := NewRunSuffix()
-	if err != nil {
-		return nil, err
+	runSuffix := opts.RunSuffix
+	if runSuffix == "" {
+		var err error
+		runSuffix, err = NewRunSuffix()
+		if err != nil {
+			return nil, err
+		}
 	}
 	p := &Policy{
 		egress:    EgressPermissive,
@@ -300,7 +319,8 @@ func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format
 }
 
 func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
-	return &Rule{
+	r := &Rule{
+		ID:      RuleID(itemKey, spec.Domain, spec.Path, spec.Method, spec.Block, spec.Keys),
 		ItemKey: itemKey,
 		Domains: slices.Clone(spec.Domain),
 		Path:    spec.Path,
@@ -309,4 +329,15 @@ func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
 		Keys:    slices.Clone(spec.Keys),
 		Targets: targetsFromSpec(spec.SubstituteIn),
 	}
+	if spec.Approval != nil && spec.Approval.Enabled {
+		each := spec.Approval.Each
+		if each == "" {
+			// Clean-room default: approval without an explicit `each`
+			// gates at host granularity (documented decision,
+			// docs/tasks/E11S2.log.md).
+			each = ApprovalEachHost
+		}
+		r.Approval = &RuleApproval{Enabled: true, Each: each, MaxDuration: spec.Approval.MaxDuration}
+	}
+	return r
 }
