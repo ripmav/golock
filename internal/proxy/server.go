@@ -576,7 +576,7 @@ func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bod
 		if rule.Approval == nil || !rule.Approval.Enabled {
 			continue
 		}
-		req := NewApprovalRequest(rule.ID, r.Method, host, reqPath, bodyHash, rule.Approval.MaxDuration, time.Now())
+		req := NewApprovalRequest(rule.ID, *rule.Approval, r.Method, host, reqPath, bodyHash, time.Now())
 		if s.grants != nil {
 			if g, ok := s.grants.Match(req, s.sessionID, time.Now()); ok {
 				if g.Lifetime == ApprovalOnce {

@@ -412,6 +412,38 @@ func TestGrantOnceConsumptionPersistFailureDenies(t *testing.T) {
 	}
 }
 
+// TestApprovalRuleGranularityBoundsGrants pins the fix: the rule-
+// declared approval granularity is the FLOOR for standing grants — a
+// rule with approval={each="request"} is NOT satisfied by a host-
+// granularity grant (the CLI default); a grant at the rule's own
+// granularity approves.
+func TestApprovalRuleGranularityBoundsGrants(t *testing.T) {
+	t.Parallel()
+	h := newApprovalHarness(t, []string{`@proxy={domain="127.0.0.1", approval={each="request"}}`}, nil, nil)
+	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
+	if err != nil {
+		t.Fatalf("NewGrantStore: %v", err)
+	}
+	h.server.grants = gs
+	// A host-granularity session grant: too coarse for the rule.
+	if _, err := gs.Grant(GrantSpec{RuleID: firstRuleID(t, h), Each: "host", Host: "127.0.0.1", Lifetime: ApprovalSession, SessionID: "test-session"}, time.Now()); err != nil {
+		t.Fatalf("Grant host: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (a host grant cannot satisfy a request-granularity rule)", code)
+	}
+	if captured := h.capturedRequest(); captured.Headers != nil {
+		t.Error("origin saw a request despite the granularity refusal")
+	}
+	// A grant at the rule's OWN granularity approves.
+	if _, err := gs.Grant(GrantSpec{RuleID: firstRuleID(t, h), Each: "request", Host: "127.0.0.1", Path: "/v1/data", Method: "GET", Lifetime: ApprovalOnce}, time.Now()); err != nil {
+		t.Fatalf("Grant request: %v", err)
+	}
+	if code := approvalRequest(t, h, "GET", "/v1/data", ""); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (request grant at the rule's granularity)", code)
+	}
+}
+
 func TestGrantStoreDurationExpiry(t *testing.T) {
 	t.Parallel()
 	gs, err := NewGrantStore(filepath.Join(t.TempDir(), "approvals.json"))
@@ -498,7 +530,7 @@ func TestGrantStoreValidation(t *testing.T) {
 func TestNewApprovalRequestBinding(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	req := NewApprovalRequest("r1", "get", "API.EXAMPLE.COM", "/x", "bh", 0, now)
+	req := NewApprovalRequest("r1", RuleApproval{}, "get", "API.EXAMPLE.COM", "/x", "bh", now)
 	if req.Method != "GET" {
 		t.Errorf("method not normalized: %q", req.Method)
 	}
@@ -508,9 +540,15 @@ func TestNewApprovalRequestBinding(t *testing.T) {
 	if req.ExpiresAt != now.Add(DefaultApprovalWindow) {
 		t.Errorf("expiry = %v, want now+%v", req.ExpiresAt, DefaultApprovalWindow)
 	}
-	req2 := NewApprovalRequest("r1", "GET", "h", "/x", "bh", 10*time.Minute, now)
+	if req.Each != ApprovalEachHost {
+		t.Errorf("each = %q, want the host default", req.Each)
+	}
+	req2 := NewApprovalRequest("r1", RuleApproval{Each: ApprovalEachEndpoint, MaxDuration: 10 * time.Minute}, "GET", "h", "/x", "bh", now)
 	if req2.ExpiresAt != now.Add(10*time.Minute) {
 		t.Errorf("expiry = %v, want the rule maxDuration window", req2.ExpiresAt)
+	}
+	if req2.Each != ApprovalEachEndpoint {
+		t.Errorf("each = %q, want the rule's granularity", req2.Each)
 	}
 	if req.Nonce == "" || req.Nonce == req2.Nonce {
 		t.Error("nonces must be random per request")
