@@ -374,6 +374,13 @@ func TestCacheClearSweepsLitter(t *testing.T) {
 	if err := os.WriteFile(tmpLitter, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write temp litter: %v", err)
 	}
+	// The sweep only removes temp litter older than its few-seconds
+	// age threshold (a young temp is a concurrent writer's in-flight
+	// write); age the litter so it counts as genuine crash debris.
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(tmpLitter, old, old); err != nil {
+		t.Fatalf("age temp litter: %v", err)
+	}
 
 	code, _, stderr := runCacheCmd(t, cacheEnv{isTTY: ttyFalse}, "cache", "clear", "--yes")
 	if code != 0 {
@@ -402,6 +409,12 @@ func TestCacheClearSweepsWithoutFile(t *testing.T) {
 	tmpLitter := filepath.Join(e.cacheDir, ".golock-cache-42.tmp")
 	if err := os.WriteFile(tmpLitter, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write temp litter: %v", err)
+	}
+	// Age the litter past the sweep's few-seconds age threshold (a
+	// young temp is a concurrent writer's in-flight write).
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(tmpLitter, old, old); err != nil {
+		t.Fatalf("age temp litter: %v", err)
 	}
 	code, _, stderr := runCacheCmd(t, cacheEnv{isTTY: ttyFalse}, "cache", "clear", "--yes")
 	if code != 0 {

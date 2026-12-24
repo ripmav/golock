@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -274,6 +275,9 @@ func TestSweepLitterRemovesOnlyLitter(t *testing.T) {
 	}
 	// Litter: an interrupted atomic write (a file) and a quarantine
 	// leftover (a directory — the reclaim renames before removing).
+	// The temp litter must carry an OLD mtime: a young temp file is a
+	// concurrent writer's in-flight write and is deliberately kept
+	// (TestSweepLitterKeepsYoungTempFile pins that rule).
 	tmpFile := filepath.Join(dir, ".golock-cache-123456.tmp")
 	staleDir := filepath.Join(locks, "ab12.lock.stale-1700000000000000000")
 	// Keep: a cache file, a live lock directory, a look-alike name and
@@ -284,6 +288,10 @@ func TestSweepLitterRemovesOnlyLitter(t *testing.T) {
 	tmpDirLitter := filepath.Join(dir, ".golock-cache-9.tmp")
 	if err := os.WriteFile(tmpFile, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write temp litter: %v", err)
+	}
+	old := time.Now().Add(-2 * minTempFileAge)
+	if err := os.Chtimes(tmpFile, old, old); err != nil {
+		t.Fatalf("age temp litter: %v", err)
 	}
 	if err := os.WriteFile(cacheFile, []byte("{}"), 0o600); err != nil {
 		t.Fatalf("write cache file: %v", err)
@@ -326,6 +334,75 @@ func TestSweepLitterMissingDir(t *testing.T) {
 	}
 	if len(removed) != 0 {
 		t.Errorf("removed = %v, want none", removed)
+	}
+}
+
+// TestSweepLitterKeepsYoungTempFile pins the concurrent-writer rule:
+// the sweep runs without the store lock, so a .golock-cache-*.tmp
+// younger than minTempFileAge is a live atomic writer's in-flight file
+// and must survive the sweep (removing it would fail the writer's
+// rename); one at least the threshold old is genuine crash litter and
+// must be removed.
+func TestSweepLitterKeepsYoungTempFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	young := filepath.Join(dir, ".golock-cache-young.tmp")
+	oldFile := filepath.Join(dir, ".golock-cache-old.tmp")
+	for _, p := range []string{young, oldFile} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	oldTime := time.Now().Add(-2 * minTempFileAge)
+	if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
+		t.Fatalf("age old temp: %v", err)
+	}
+	removed, err := SweepLitter(dir)
+	if err != nil {
+		t.Fatalf("SweepLitter: %v", err)
+	}
+	if !slices.Equal(removed, []string{oldFile}) {
+		t.Errorf("removed = %v, want only the old temp %s", removed, oldFile)
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Errorf("young temp file was swept (a concurrent writer would fail its rename): %v", err)
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Errorf("old temp litter survived the sweep: %v", err)
+	}
+}
+
+// TestSweepLitterUnreadableLocksKeepsReport pins the partial-failure
+// report rule: when the locks path cannot be read with a non-NotExist
+// error (e.g. locks exists as a regular file → ENOTDIR), the sweep
+// still reports the temp litter it already removed instead of
+// dropping the paths (the hard error itself stays intentional).
+func TestSweepLitterUnreadableLocksKeepsReport(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tmpFile := filepath.Join(dir, ".golock-cache-123456.tmp")
+	if err := os.WriteFile(tmpFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write temp litter: %v", err)
+	}
+	oldTime := time.Now().Add(-2 * minTempFileAge)
+	if err := os.Chtimes(tmpFile, oldTime, oldTime); err != nil {
+		t.Fatalf("age temp litter: %v", err)
+	}
+	// `locks` as a regular file: os.ReadDir fails with a non-NotExist
+	// error (ENOTDIR on Linux), the pathological shape the review
+	// flags.
+	if err := os.WriteFile(filepath.Join(dir, "locks"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write locks-as-file: %v", err)
+	}
+	removed, err := SweepLitter(dir)
+	if err == nil {
+		t.Fatal("SweepLitter with an unreadable locks path: want a hard error")
+	}
+	if !slices.Equal(removed, []string{tmpFile}) {
+		t.Errorf("removed = %v, want the already-swept temp %s (report must survive the error)", removed, tmpFile)
+	}
+	if _, err := os.Stat(tmpFile); !os.IsNotExist(err) {
+		t.Errorf("temp litter survived the sweep: %v", err)
 	}
 }
 

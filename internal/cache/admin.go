@@ -177,7 +177,10 @@ func CollectStats(getenv func(string) string) (Stats, error) {
 // returns the removed paths, sorted:
 //
 //   - <dir>/.golock-cache-*.tmp — the temp files of an interrupted
-//     atomic cache-file write (the writer died before the rename);
+//     atomic cache-file write (the writer died before the rename).
+//     A temp file younger than minTempFileAge is NOT swept: it is a
+//     concurrent writer's in-flight atomic write, not crash litter
+//     (genuine litter is by definition old — its writer died);
 //   - <dir>/locks/*.lock.stale-<ns> — the quarantine directories of
 //     the lockdir stale reclaim (a reclaimer died between the atomic
 //     rename and the removal).
@@ -187,7 +190,10 @@ func CollectStats(getenv func(string) string) (Stats, error) {
 // cache or locks directory is not an error (nothing to sweep). The
 // sweep is the maintenance action of `cache clear` (decision,
 // docs/tasks/E9S3.log.md; the E9S2 follow-up named cache clear as the
-// natural sweep point): crash litter has no other removal route.
+// natural sweep point): crash litter has no other removal route. On
+// an error the removed paths collected so far are still returned (the
+// caller reports what was actually swept, even when the sweep failed
+// partway).
 func SweepLitter(dir string) ([]string, error) {
 	var removed []string
 	// Temp files of interrupted atomic writes, directly under dir.
@@ -195,6 +201,15 @@ func SweepLitter(dir string) ([]string, error) {
 		for _, de := range dirEntries {
 			name := de.Name()
 			if de.IsDir() || !strings.HasPrefix(name, ".golock-cache-") || !strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			// Skip a young temp file: the sweep runs WITHOUT the store
+			// lock (cache.go calls it after the clear), so a concurrent
+			// atomic writer may hold a fresh CreateTemp file whose
+			// rename would fail if we removed it. An unreadable mtime
+			// does not protect the file — a temp of unknown age is
+			// treated as litter and swept.
+			if fi, ierr := de.Info(); ierr == nil && time.Since(fi.ModTime()) < minTempFileAge {
 				continue
 			}
 			path := filepath.Join(dir, name)
@@ -223,11 +238,24 @@ func SweepLitter(dir string) ([]string, error) {
 			removed = append(removed, path)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("cache: sweep lock directory %s: %w", lockDir, err)
+		// Keep the removed paths collected so far: the report of an
+		// already-successful part of the sweep must not be lost (the
+		// hard error itself stays — sweepLitter documents it).
+		return removed, fmt.Errorf("cache: sweep lock directory %s: %w", lockDir, err)
 	}
 	slices.Sort(removed)
 	return removed, nil
 }
+
+// minTempFileAge is the age at which an interrupted-write temp file
+// (.golock-cache-*.tmp) counts as crash litter: a concurrent atomic
+// writer's temp file is young (the write-and-rename window is
+// milliseconds), while genuine litter is old by definition (its
+// writer died). A few seconds covers even a heavily loaded machine;
+// the cost of a too-small value is a litter file surviving one sweep
+// (the next `cache clear` removes it), of a too-large value a longer
+// delay for orphan cleanup — both bounded and harmless.
+const minTempFileAge = 5 * time.Second
 
 // isStaleQuarantine reports whether name is a lockdir quarantine
 // directory left by an interrupted stale reclaim: the reclaim renames

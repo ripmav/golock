@@ -254,7 +254,9 @@ func runCacheClear(ca *cacheClearArgs, stderr io.Writer, env cacheEnv) error {
 
 // confirmClear asks the yes/no question on stderr and reads the answer
 // from stdin: y/Y/yes (case-insensitive) confirms; anything else —
-// including EOF without input — declines. The prompt route follows
+// including EOF without input — declines. EOF on a PARTIAL line acts
+// on the typed text (e.g. "y"+Ctrl-D confirms, "n"+Ctrl-D declines):
+// only an EOF on an EMPTY line declines. The prompt route follows
 // the encrypt/prompt pattern (questions on stderr, input on stdin).
 func confirmClear(stdin io.Reader, stderr io.Writer, question string) (bool, error) {
 	_, _ = fmt.Fprintf(stderr, "%s ", question)
@@ -396,7 +398,9 @@ func formatEntrySize(n int) string {
 
 // promptChoice reads one browser choice from the reader: a decimal
 // number in [1, count] selects that entry for deletion; q, quit, an
-// empty line or EOF quits (quit=true). Anything else re-prompts.
+// empty line or EOF quits (quit=true). Anything else re-prompts. EOF
+// on a PARTIAL line acts on the typed text (e.g. "3"+Ctrl-D selects
+// entry 3 for deletion); only an EOF on an EMPTY line quits.
 func promptChoice(reader *bufio.Reader, stderr io.Writer, count int) (choice int, quit bool, err error) {
 	for {
 		_, _ = fmt.Fprintf(stderr, "entry number to delete (1-%d), q to quit: ", count)
