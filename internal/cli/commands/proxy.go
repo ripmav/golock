@@ -275,16 +275,39 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		store = nil
 	}
 
-	// Attach to a live daemon for this directory, when one runs.
+	// Attach to a live daemon for this directory, when one runs — and
+	// only when the daemon's session shows NO schema drift. The schema
+	// fingerprint is suffix-dependent (generic placeholders embed the
+	// per-run suffix), so the comparison recompiles the current schema
+	// with the daemon's run suffix — the same mechanism hot reload
+	// uses. Equal fingerprints mean the daemon's rules and
+	// child-visible surface still describe the current schema. On drift
+	// (or an unreadable session record) the attach is refused and the
+	// run continues inline with a freshly compiled policy: attaching to
+	// a drifted daemon would hand the child the REAL values of items
+	// the session record does not know (proxyChildEnvAttach falls
+	// through to the raw value) or the wrong decisions for the rest.
 	if store != nil {
 		if info, err := store.LiveDaemon(context.Background()); err != nil {
 			warn("daemon probe failed: %v", err)
 		} else if info != nil {
-			return runProxyAttach(ra, store, info, cfg, res, stdout, stderr, isTTY, warn)
+			sess, serr := store.LoadSession()
+			if serr != nil {
+				warn("daemon session record unreadable (%v); running inline", serr)
+			} else if drift, derr := sessionDrift(sess, cfg); derr != nil {
+				warn("daemon comparison policy unusable (%v); running inline", derr)
+			} else if drift {
+				warn("daemon schema drift (session fingerprint %s): attach refused, running inline; restart the daemon (proxy stop + proxy start) to apply the schema changes",
+					shortFP(sess.Fingerprint))
+			} else {
+				return runProxyAttach(ra, store, info, sess, cfg, res, stdout, stderr, isTTY, warn)
+			}
 		}
 	}
 
-	// Compile the proxy policy (rules, placeholders, egress modes).
+	// Compile the proxy policy for the inline run (rules, placeholders,
+	// egress modes): a fresh placeholder suffix — this run mints its
+	// own placeholders.
 	policy, err := proxy.NewPolicy(cfg, warn)
 	if err != nil {
 		return err
@@ -361,12 +384,10 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 // the daemon's proxy URL and its published CA certificate; the
 // child-visible placeholder surface comes from the daemon's durable
 // session record (the daemon substitutes with ITS secrets at the
-// network boundary).
-func runProxyAttach(ra *ProxyRunArgs, store *proxy.SessionStore, info *proxy.DaemonInfo, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
-	sess, err := store.LoadSession()
-	if err != nil {
-		return fmt.Errorf("proxy: loading the daemon session: %w", err)
-	}
+// network boundary). The caller has already verified that the session
+// fingerprint matches the freshly compiled policy (no schema drift),
+// so every resolved item is known to the session record.
+func runProxyAttach(ra *ProxyRunArgs, store *proxy.SessionStore, info *proxy.DaemonInfo, sess *proxy.Session, cfg *load.Config, res resolve.Result, stdout, stderr io.Writer, isTTY func(io.Writer) bool, warn func(format string, args ...any)) error {
 	caPEM, err := os.ReadFile(store.CAFile())
 	if err != nil {
 		return fmt.Errorf("proxy: reading the daemon CA certificate: %w", err)
@@ -419,6 +440,13 @@ func runProxyStart(args *ProxyStartArgs, stdout, stderr io.Writer) error {
 	warn := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "warning: "+format+"\n", args...)
 	}
+	// NOTE (documented limitation, E11S2 bug review round 1): the
+	// check-then-spawn below is racy — two concurrent `proxy start`
+	// calls can both pass the probe and spawn daemons; the loser's
+	// daemon.json/ca.pem is overwritten and the orphan serves with
+	// secrets, unrecorded. A lockfile (flock) around the spawn would
+	// close it; deferred (narrow operator-error window, E11S4 owns the
+	// daemon security surface) — see docs/tasks/E11S2.log.md.
 	if live, err := store.LiveDaemon(context.Background()); err == nil && live != nil {
 		return fmt.Errorf("proxy: a daemon already runs for %s (session %s, http://%s:%d)", store.Dir(), live.SessionID, live.Host, live.Port)
 	}
@@ -928,6 +956,33 @@ func proxyChildEnvAttach(res resolve.Result, sess *proxy.Session, proxyURL strin
 		}
 		return parseProxyMode(item.Mode), item.Sensitive, item.Internal, item.Placeholder
 	}, proxyURL, caPEM)
+}
+
+// sessionDrift reports whether the current schema (cfg) has drifted
+// from the daemon's session record: the schema is recompiled with the
+// session's run suffix (the fingerprint is suffix-dependent — generic
+// placeholders embed it) and compared with the recorded fingerprint.
+// Equal fingerprints mean the daemon's rules and child-visible surface
+// still describe the current schema; any difference is drift (the
+// daemon's record would misdescribe the child environment). A legacy
+// record without the suffix compares against a fresh random suffix and
+// therefore always reports drift (fail-safe: attach refused, run
+// inline).
+func sessionDrift(sess *proxy.Session, cfg *load.Config) (bool, error) {
+	cmpPolicy, err := proxy.NewPolicyWithOptions(cfg, nil, proxy.NewPolicyOptions{RunSuffix: sess.RunSuffix})
+	if err != nil {
+		return true, err
+	}
+	return cmpPolicy.Fingerprint() != sess.Fingerprint, nil
+}
+
+// shortFP renders the first 12 characters of a schema fingerprint
+// (warning messages).
+func shortFP(sum string) string {
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return sum
 }
 
 // parseProxyMode parses a session-record mode name.
