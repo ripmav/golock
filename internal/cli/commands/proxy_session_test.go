@@ -214,6 +214,67 @@ func TestProxyRunAttachRefusedOnSchemaDrift(t *testing.T) {
 	}
 }
 
+// TestProxyRunInlineFallbackKeepsDaemonSessionRecord pins the fix: a
+// schema edit under a LIVE daemon makes run #1 refuse the attach and
+// run inline — the inline fallback must NOT overwrite the daemon's
+// session.json (different ID, different run suffix) nor end it.
+// Otherwise run #2 would load the overwritten record, pass the drift
+// check and silently attach to the daemon with placeholder suffixes
+// the daemon's old policy cannot substitute.
+func TestProxyRunInlineFallbackKeepsDaemonSessionRecord(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t, proxyFixture)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	store, _ := startFixtureDaemon(t, dir, stateDir)
+	info, err := store.LiveDaemon(t.Context())
+	if err != nil || info == nil {
+		t.Fatalf("daemon not live: %v", err)
+	}
+	daemonURL := "http://" + info.Host + ":" + itoaPort(info.Port)
+	sessBefore, err := store.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+
+	// Schema drift under the live daemon: run #1 refuses the attach
+	// and runs inline.
+	drift := proxyFixture + "\n# @sensitive\nPROXY_NEW_KEY=sk-drift-secret\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(drift), 0o644); err != nil {
+		t.Fatalf("write drifted fixture: %v", err)
+	}
+	if code, _, stderr := runProxyRunWith(t, dir, stateDir, []string{"sh", "-c", "true"}); code != 0 {
+		t.Fatalf("run #1: %d, %s", code, stderr)
+	}
+	// The daemon's session record survived the inline fallback: same
+	// ID, not ended.
+	sessAfter, err := store.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession after run #1: %v", err)
+	}
+	if sessAfter.ID != sessBefore.ID || sessAfter.ID != info.SessionID {
+		t.Errorf("inline fallback overwrote the daemon's session record: %s != %s (daemon %s)",
+			sessAfter.ID, sessBefore.ID, info.SessionID)
+	}
+	if !sessAfter.EndedAt.IsZero() {
+		t.Error("inline fallback ended the daemon's session record")
+	}
+
+	// Run #2 (schema still drifted): it must NOT silently attach to
+	// the daemon — the record still describes the pre-drift schema,
+	// so the drift gate refuses the attach again, WITH a warning.
+	code, stdout, stderr := runProxyRunWith(t, dir, stateDir,
+		[]string{"sh", "-c", `echo "PROXY=$HTTP_PROXY"`})
+	if code != 0 {
+		t.Fatalf("run #2: %d, %s", code, stderr)
+	}
+	if strings.Contains(stdout, "PROXY="+daemonURL) {
+		t.Errorf("run #2 silently attached to the daemon through a stale record:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "drift") {
+		t.Errorf("run #2 lacks the drift warning:\n%s", stderr)
+	}
+}
+
 func TestProxyReloadAgentRefusedAndLogged(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t, proxyFixture)

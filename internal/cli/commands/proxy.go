@@ -287,13 +287,27 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 	// a drifted daemon would hand the child the REAL values of items
 	// the session record does not know (proxyChildEnvAttach falls
 	// through to the raw value) or the wrong decisions for the rest.
+	// daemonLive records that a live daemon owns this directory's state
+	// directory: the inline fallback below must then leave the daemon's
+	// session record untouched (overwriting it would let a later run
+	// silently attach to the daemon with a record the daemon's policy
+	// cannot serve).
+	daemonLive := false
 	if store != nil {
 		if info, err := store.LiveDaemon(context.Background()); err != nil {
 			warn("daemon probe failed: %v", err)
 		} else if info != nil {
+			daemonLive = true
 			sess, serr := store.LoadSession()
 			if serr != nil {
 				warn("daemon session record unreadable (%v); running inline", serr)
+			} else if sess.ID != info.SessionID {
+				// The record does not belong to the live daemon (a
+				// stale or foreign record): attaching would wire the
+				// child to a daemon whose policy the record does not
+				// describe. Refuse regardless of the fingerprint.
+				warn("daemon session record (%s) does not belong to the live daemon (%s): attach refused, running inline; restart the daemon (proxy stop + proxy start) to reconcile",
+					sess.ID, info.SessionID)
 			} else if drift, derr := sessionDrift(sess, cfg); derr != nil {
 				warn("daemon comparison policy unusable (%v); running inline", derr)
 			} else if drift {
@@ -321,28 +335,42 @@ func runProxyRun(ra *ProxyRunArgs, stdout, stderr io.Writer, isTTY func(io.Write
 		cleanup []func()
 	)
 	if store != nil {
-		sess := proxy.SessionFromPolicy(uuid.NewString(), store.Dir(), policy)
-		if err := store.SaveSession(sess); err != nil {
-			warn("session record: %v", err)
-		} else {
-			sessID = sess.ID
-			a, err := proxy.NewAuditLogger(store.AuditFile(), sess.ID)
-			if err != nil {
-				warn("audit log: %v", err)
-			} else {
-				audit = a
-				_ = a.Log(proxy.AuditEntry{Decision: proxy.AuditSessionStart, Reason: "inline run"})
-				cleanup = append(cleanup, func() {
-					_ = a.Log(proxy.AuditEntry{Decision: proxy.AuditSessionEnd, Reason: "run exit"})
-					_ = a.Close()
-				})
-			}
+		if daemonLive {
+			// A live daemon owns this directory's session record: the
+			// inline fallback must NOT overwrite it (a later run's
+			// attach gate and drift check compare against it) and
+			// must not end it. The standing grants are shared per rule
+			// ID and stay open; this run carries no session record,
+			// hence no session audit lifecycle.
 			if gs, err := proxy.NewGrantStore(store.GrantsFile()); err != nil {
 				warn("grant store: %v", err)
 			} else {
 				grants = gs
 			}
-			cleanup = append(cleanup, func() { _ = store.EndSession() })
+		} else {
+			sess := proxy.SessionFromPolicy(uuid.NewString(), store.Dir(), policy)
+			if err := store.SaveSession(sess); err != nil {
+				warn("session record: %v", err)
+			} else {
+				sessID = sess.ID
+				a, err := proxy.NewAuditLogger(store.AuditFile(), sess.ID)
+				if err != nil {
+					warn("audit log: %v", err)
+				} else {
+					audit = a
+					_ = a.Log(proxy.AuditEntry{Decision: proxy.AuditSessionStart, Reason: "inline run"})
+					cleanup = append(cleanup, func() {
+						_ = a.Log(proxy.AuditEntry{Decision: proxy.AuditSessionEnd, Reason: "run exit"})
+						_ = a.Close()
+					})
+				}
+				if gs, err := proxy.NewGrantStore(store.GrantsFile()); err != nil {
+					warn("grant store: %v", err)
+				} else {
+					grants = gs
+				}
+				cleanup = append(cleanup, func() { _ = store.EndSession() })
+			}
 		}
 	}
 
