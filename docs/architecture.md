@@ -1,7 +1,8 @@
 # Architecture — golock
 
-`golock` is a single static binary ([`cmd/golock`](https://github.com/ripmav/golock/tree/main/cmd/golock))
-with no daemon or network component — all logic runs locally through the CLI. Design-guiding:
+`golock` is a single static binary ([`cmd/golock`](https://github.com/ripmav/golock/tree/main/cmd/golock));
+all logic runs locally through the CLI, with one local exception: the loopback-only proxy daemon
+(E11S2, below) that brokers credentials for child processes. Design-guiding:
 **T1** ([stdlib-first](./tenets.md); the only dependencies are [kong](./adr/0004-cli-framework-kong.md)
 + [google/uuid](./adr/0006-uuid-validation.md)) and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
 The `.env.schema` format is clean-room ([ADR 0002](./adr/0002-clean-room-formate.md)); decisions
@@ -49,14 +50,30 @@ are minted from it; MITM is **HTTP/1.1 only**. Rules come from `@proxy` decorato
 `strict`); substitution targets are header/path/query/body with one substitution per target (otherwise
 403) and a never-substitute header list (`cookie`, `host`, `x-forwarded-*`, …). Small response bodies
 are scrubbed (secret → placeholder) as defense in depth. Child wiring: `HTTP(S)_PROXY`, `NO_PROXY`,
-`GOLOCK_PROXY_CA_PEM`. Secrets and the CA private key stay in memory only. Approvals/transforms
-(E11S2/E11S3) and sandboxing/tunnel (E11S4) are deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
+`GOLOCK_PROXY_CA_PEM`. Secrets and the CA private key stay in memory only.
+
+**E11S2 (sessions, audit, approvals, reload):** every run (inline or daemon) records a durable
+**session** (`session.json`: ID, fingerprint, child-visible placeholder surface — never values) in a
+per-directory state directory (`$GOLOCK_PROXY_STATE_DIR`, else `$XDG_STATE_HOME/golock/proxy`).
+`proxy start` runs a **loopback-only daemon** per directory (liveness = status probe + session-ID
+match, never a PID trust; stale records are invalidated); `proxy run` **attaches** to a live daemon
+(daemon URL + published CA certificate 0600 + the daemon's placeholder surface). A per-session
+**audit log** (NDJSON, rotated) records host/method/path/body hash/rule IDs/decision/key names —
+structurally never values (leak-tested). Rules with `approval={each,maxDuration}` gate requests
+through an **ApprovalRequest** bound to the exact request (method + verified host + path + body hash
++ nonce + expiresAt); lifetimes `once`/`session`/`duration`; the approval **provider is fail-closed**
+(the daemon runs without one — approvals come from **standing grants**, `grantKey` = ruleId +
+granularity host/endpoint/request, persisted, `maxDuration`-capped). **Hot reload** (`proxy reload`,
+SIGHUP) requires an unchanged **schema fingerprint** + `reload="manual"/"auto"` and a **human
+terminal** — agent reloads are refused and logged; the runtime swap is atomic (run-suffix reuse keeps
+child placeholders stable). Decisions: [`docs/tasks/E11S2.log.md`](./tasks/E11S2.log.md). Transforms
+(E11S3) and sandboxing/tunnel (E11S4) are deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
 
 ## Cross-cutting
 
 - **Config:** `.env.schema` decorators (`@sensitive`, `@public`, `@type`, `@required`, `@currentEnv`,
   `@internal`, `@proxy`, `@proxyConfig`, `@placeholder`, …); env vars `_GOLOCK_ENV_KEY`, `_GOLOCK_USE_FROZEN_ENV`,
-  `_GOLOCK_USE_INJECTED_ENV`, `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`, `GOLOCK_PROXY_CA_PEM`.
+  `_GOLOCK_USE_INJECTED_ENV`, `__GOLOCK_ENV`, `_GOLOCK_REDACT_STDOUT`, `_GOLOCK_FILTER`, `GOLOCK_PROXY_CA_PEM`, `GOLOCK_PROXY_STATE_DIR`.
 - **Secrets:** never in the repo, logs or artifacts — redaction (▒-mask) + error scrubbing (`***`);
   encryption at rest + blob encryption (see above).
 - **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
