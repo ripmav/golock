@@ -222,6 +222,45 @@ func (p *Policy) RunSuffix() string { return p.runSuffix }
 // Rules returns the compiled rules (read-only view).
 func (p *Policy) Rules() []*Rule { return slices.Clone(p.rules) }
 
+// SecretMapForKeys builds the placeholder→secret substitution map for
+// the given keys (only keys with a placeholder and a resolved value
+// are included). Secrets stay in memory.
+func (p *Policy) SecretMapForKeys(keys []string, secrets map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, key := range keys {
+		ip := p.items[key]
+		if ip == nil || ip.Placeholder == "" {
+			continue
+		}
+		if v, ok := secrets[key]; ok && v != "" {
+			out[ip.Placeholder] = v
+		}
+	}
+	return out
+}
+
+// ScrubMap builds the secret→placeholder map for response scrubbing
+// (all sensitive items with a placeholder and a resolved value), plus
+// the secrets ordered longest-first for the replacement scan.
+func (p *Policy) ScrubMap(secrets map[string]string) (map[string]string, []string) {
+	out := map[string]string{}
+	for key, ip := range p.items {
+		if ip.Placeholder == "" || !ip.Sensitive {
+			continue
+		}
+		if v, ok := secrets[key]; ok && v != "" {
+			out[v] = ip.Placeholder
+		}
+	}
+	ordered := slices.SortedFunc(maps.Keys(out), func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return out, ordered
+}
+
 func egressMode(s string) EgressMode {
 	if s == envspec.EgressStrict {
 		return EgressStrict
