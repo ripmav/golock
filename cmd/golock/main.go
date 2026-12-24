@@ -39,5 +39,8 @@ func main() {
 	// WP E7S1: the scan command (leak prevention: resolved sensitive
 	// values as substrings in the project files).
 	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
+	// WP E11S1: the proxy command group (credential-broker MITM proxy;
+	// only the `run` subcommand exists in this story).
+	registry.Register(commands.NewProxyCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
