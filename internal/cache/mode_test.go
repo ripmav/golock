@@ -266,21 +266,21 @@ func TestClearKeyAndKeyIDFromEnv(t *testing.T) {
 		t.Fatalf("cache file not written at %s: %v", path, err)
 	}
 
-	removed, err := ClearKey(nil)
+	removed, err := ClearKey(t.Context(), nil)
 	if err != nil || !removed {
 		t.Fatalf("ClearKey = (%t, %v), want (true, nil)", removed, err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("cache file still present after ClearKey: %v", err)
 	}
-	removed, err = ClearKey(nil)
+	removed, err = ClearKey(t.Context(), nil)
 	if err != nil || removed {
 		t.Fatalf("ClearKey again = (%t, %v), want (false, nil)", removed, err)
 	}
 
 	// No key set: nothing removed, no error.
 	t.Setenv(KeyEnvVar, "")
-	removed, err = ClearKey(nil)
+	removed, err = ClearKey(t.Context(), nil)
 	if err != nil || removed {
 		t.Errorf("ClearKey without key = (%t, %v), want (false, nil)", removed, err)
 	}
@@ -290,7 +290,7 @@ func TestClearKeyAndKeyIDFromEnv(t *testing.T) {
 
 	// Invalid key: hard error.
 	t.Setenv(KeyEnvVar, "broken")
-	if _, err := ClearKey(nil); !errors.Is(err, ErrInvalidKey) {
+	if _, err := ClearKey(t.Context(), nil); !errors.Is(err, ErrInvalidKey) {
 		t.Errorf("ClearKey with invalid key error = %v, want ErrInvalidKey", err)
 	}
 }

@@ -215,12 +215,36 @@ func (s *diskStore) Delete(ctx context.Context, key string) error {
 // file is not an error. The removal runs under the store lock so a
 // concurrent Set cannot resurrect entries into a removed file.
 func (s *diskStore) Clear(ctx context.Context) error {
-	return s.withFileLock(ctx, func() error {
-		if err := os.Remove(s.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("cache: remove cache file %s: %w", s.path(), err)
-		}
-		return nil
+	_, err := removeCacheFile(ctx, s.dir, s.keyID, s.lockTimeout)
+	return err
+}
+
+// removeCacheFile removes <dir>/<keyID>.json under the store lock and
+// reports whether a file was removed. The lock (the E9S2 store lock,
+// "store-<keyID>") serializes the removal against the concurrent
+// read-modify-write operations (Set, Delete, the lazy delete), so a
+// concurrent Set cannot resurrect entries into the removed file — the
+// E9S2 follow-up that routed --clear-cache and `cache clear` through
+// the same locked path. lockTimeout <= 0 selects the lockdir default.
+func removeCacheFile(ctx context.Context, dir, keyID string, lockTimeout time.Duration) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path := filepath.Join(dir, keyID+".json")
+	l, err := lockdir.Acquire(ctx, lockdir.Options{
+		Dir:     filepath.Join(dir, "locks"),
+		Name:    "store-" + keyID,
+		Timeout: lockTimeout,
 	})
+	if err != nil {
+		return false, fmt.Errorf("cache: lock cache file %s: %w", path, err)
+	}
+	defer func() { _ = l.Release() }()
+	rerr := os.Remove(path)
+	if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return false, fmt.Errorf("cache: remove cache file %s: %w", path, rerr)
+	}
+	return !errors.Is(rerr, os.ErrNotExist), nil
 }
 
 // decryptEntry validates and decrypts one entry. It returns the JSON
@@ -250,11 +274,22 @@ func (s *diskStore) decryptEntry(key string, entry cacheEntry) ([]byte, error) {
 // a hard error (corruption the user should see — --clear-cache fixes
 // it); only per-entry problems are handled lazily.
 func (s *diskStore) read() (*cacheFile, error) {
-	path := s.path()
+	file, err := loadCacheFile(s.path(), s.keyID)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.emptyFile(), nil
+	}
+	return file, err
+}
+
+// loadCacheFile reads and validates the cache file at path: JSON
+// parse, format-version check and key-id check against wantKeyID. A
+// missing file reports os.ErrNotExist (callers decide whether that is
+// an empty file or an error).
+func loadCacheFile(path, wantKeyID string) (*cacheFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s.emptyFile(), nil
+			return nil, err
 		}
 		return nil, fmt.Errorf("cache: read cache file %s: %w", path, err)
 	}
@@ -265,8 +300,8 @@ func (s *diskStore) read() (*cacheFile, error) {
 	if file.Version != fileVersion {
 		return nil, fmt.Errorf("cache: cache file %s: unsupported version %d (want %d)", path, file.Version, fileVersion)
 	}
-	if file.KeyID != s.keyID {
-		return nil, fmt.Errorf("cache: cache file %s holds key id %q, want %q", path, file.KeyID, s.keyID)
+	if file.KeyID != wantKeyID {
+		return nil, fmt.Errorf("cache: cache file %s holds key id %q, want %q", path, file.KeyID, wantKeyID)
 	}
 	if file.Entries == nil {
 		file.Entries = map[string]cacheEntry{}
