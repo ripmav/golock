@@ -25,7 +25,10 @@ import (
 // verification (pinning the resolved IP at dial time) is documented
 // follow-up hardening, not E11S1 scope.
 func IsPublicHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	// normalizeHost is shared with MatchDomain so the public gate and
+	// the block gate can never disagree on dotted/whitespace forms
+	// ("evil.com..", " evil.com ", "127.0.0.1..").
+	h := normalizeHost(host)
 	if h == "" {
 		return false
 	}

@@ -120,21 +120,39 @@ func (r *Rule) MatchesHost(host string) bool {
 	return false
 }
 
+// normalizeHost prepares a domain pattern or a request host for
+// matching: lower case, surrounding whitespace trimmed, and ALL
+// trailing root dots removed. Both policy gates (MatchDomain and
+// IsPublicHost) normalize through this one helper, so a dotted or
+// whitespace-padded host form can never be classified differently by
+// the two gates — a block rule cannot be bypassed by a multi-dot host
+// ("evil.com.."), and "127.0.0.1.." still parses as the loopback IP.
+//
+// Note: this makes "*." a match-all pattern (it normalizes to "*").
+// That is fail-safe for block rules (blocks everything) and harmless
+// for injection rules (still gated by IsPublicHost); envspec
+// deliberately does not reject "*." at parse time (see
+// docs/tasks/E11S1.log.md, fix round 2).
+func normalizeHost(x string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(x)), ".")
+}
+
 // MatchDomain reports whether the domain glob pattern matches host
 // (both lower case). Clean-room glob semantics (documented in
 // docs/tasks/E11S1.log.md): `*` matches any run of characters
 // including dots; `*.example.com` additionally matches the apex
 // `example.com` (the common convention); no other wildcards.
 //
-// A trailing root dot is normalized away on BOTH sides before
-// matching, so "evil.com." and "evil.com" are the same name — the
-// engine agrees with IsPublicHost (which trims the trailing dot too)
-// and a block rule cannot be bypassed by a dotted host, nor go inert
-// when written with a zone dot. MatchDomain is the single chokepoint
-// for HostBlocked, MatchHost and Evaluate.
+// Pattern and host are normalized with normalizeHost on BOTH sides
+// before matching, so "evil.com.", "evil.com.." and whitespace-padded
+// forms are the same name as "evil.com" — the engine agrees with
+// IsPublicHost (which normalizes the same way) and a block rule
+// cannot be bypassed by a dotted host, nor go inert when written with
+// a zone dot. MatchDomain is the single chokepoint for HostBlocked,
+// MatchHost and Evaluate.
 func MatchDomain(pattern, host string) bool {
-	pattern = strings.TrimSuffix(strings.ToLower(pattern), ".")
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	pattern = normalizeHost(pattern)
+	host = normalizeHost(host)
 	if pattern == "*" {
 		return true
 	}

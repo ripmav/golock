@@ -490,6 +490,25 @@ func TestServerBlockRuleWins(t *testing.T) {
 			t.Errorf("error = %v, want a 403 refusal", err)
 		}
 	})
+	t.Run("multi-dot host is blocked by a wildcard block rule", func(t *testing.T) {
+		t.Parallel()
+		// Regression (bug review 1, round 2): "CONNECT evil.com..:443"
+		// with "block *.evil.com" must be refused. TrimSuffix removed
+		// only ONE dot, so the double-dot form slipped past the block
+		// gate and was MITM'd with secrets injected.
+		h := newHarness(t, harnessOpts{
+			publicHost: func(string) bool { return true },
+			itemDecs:   []string{`@proxy={domain="*.evil.com", block=true}`},
+		})
+		client := h.childClient()
+		_, err := client.Get("https://evil.com..:443/v1/data")
+		if err == nil {
+			t.Fatal("expected the CONNECT to evil.com.. to be refused")
+		}
+		if !strings.Contains(err.Error(), "403") && !strings.Contains(strings.ToLower(err.Error()), "forbidden") {
+			t.Errorf("error = %v, want a 403 refusal", err)
+		}
+	})
 	t.Run("zone-dot block rule blocks the bare host", func(t *testing.T) {
 		t.Parallel()
 		// Mirror face: a block rule written with a trailing zone dot is

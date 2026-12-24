@@ -13,6 +13,10 @@ func TestIsPublicHost(t *testing.T) {
 		"sub.domain.example.co.uk",
 		"API.EXAMPLE.COM", // case-insensitive
 		"example.com.",    // trailing root dot tolerated
+		"evil.com..",      // multi-dot root dots tolerated (regression: bug review 1 round 2)
+		" evil.com ",      // surrounding whitespace trimmed (regression: bug review 1 round 2)
+		"8.8.8.8.",        // dotted IP tolerated
+		"8.8.8.8..",       // multi-dot IP tolerated
 		"8.8.8.8",
 		"93.184.216.34",
 		"2606:2800:220:1:248:1893:25c8:1946",
@@ -28,6 +32,8 @@ func TestIsPublicHost(t *testing.T) {
 	nonPublic := []string{
 		// loopback / private / link-local literals
 		"127.0.0.1",
+		"127.0.0.1..", // multi-dot loopback: single-dot TrimSuffix left "127.0.0.1." which failed ParseIP and was treated as a public name (regression: bug review 1 round 2)
+		" 127.0.0.1 ", // whitespace-padded loopback
 		"127.8.8.8",
 		"10.0.0.1",
 		"172.16.0.1",

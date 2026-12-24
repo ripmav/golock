@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,21 @@ func TestMatchDomain(t *testing.T) {
 		{"evil.com.", "EVIL.COM.", true},
 		{"*.evil.com", "notevil.com.", false},
 		{"evil.com.", "evil.org.", false},
+		// Multi-dot and whitespace forms are fully normalized on both
+		// sides (regression: bug review 1 round 2 — TrimSuffix removed
+		// only ONE dot and never trimmed space, so "evil.com.." or
+		// "evil.com " slipped past the block gate).
+		{"*.evil.com", "evil.com..", true},
+		{"evil.com..", "evil.com", true},
+		{"*.evil.com", "api.evil.com...", true},
+		{"*.evil.com", "evil.com ", true},  // trailing space
+		{"*.evil.com", " evil.com.", true}, // leading space + zone dot
+		{"evil.com\t", "evil.com", true},
+		{"*.evil.com", "notevil.com..", false},
+		{"*.evil.com", "evil.comX", false},
+		// "*." normalizes to "*" (match-all): documented, fail-safe
+		// for block rules, harmless for injection (public-gated).
+		{"*.", "anything.example.com", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.pattern+"|"+tc.host, func(t *testing.T) {
@@ -42,6 +58,64 @@ func TestMatchDomain(t *testing.T) {
 				t.Errorf("MatchDomain(%q, %q) = %v, want %v", tc.pattern, tc.host, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNormalizeHost(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"Evil.COM.", "evil.com"},
+		{"evil.com..", "evil.com"},
+		{"  evil.com. ", "evil.com"},
+		{"*.", "*"},
+		{".", ""},
+		{"..", ""},
+		{"", ""},
+		{"  ", ""},
+		{"api.example.com", "api.example.com"},
+	}
+	for _, tc := range tests {
+		if got := normalizeHost(tc.in); got != tc.want {
+			t.Errorf("normalizeHost(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestHostGateAgreement pins the two policy gates (MatchDomain and
+// IsPublicHost) to the SAME normalization: dotted, multi-dot and
+// whitespace-padded variants of a name must classify exactly like the
+// bare name in BOTH gates (regression: bug review 1 round 2 — the
+// block gate trimmed a single dot with no space trim while the public
+// gate trimmed one dot plus space, so "evil.com.." bypassed the block
+// rule and "127.0.0.1.." failed ParseIP and was treated as a public
+// name).
+func TestHostGateAgreement(t *testing.T) {
+	t.Parallel()
+	const pattern = "*.evil.com"
+	bases := []string{"evil.com", "api.evil.com", "evil.org", "127.0.0.1", "localhost"}
+	for _, base := range bases {
+		variants := []string{
+			base,
+			base + ".",
+			base + "..",
+			base + ". ",
+			" " + base + " ",
+			"\t" + strings.ToUpper(base) + "..",
+		}
+		for _, v := range variants {
+			t.Run(base+"|"+v, func(t *testing.T) {
+				t.Parallel()
+				if got, want := MatchDomain(pattern, v), MatchDomain(pattern, base); got != want {
+					t.Errorf("MatchDomain(%q, %q) = %v, want %v (agreement with the bare form)", pattern, v, got, want)
+				}
+				if got, want := IsPublicHost(v), IsPublicHost(base); got != want {
+					t.Errorf("IsPublicHost(%q) = %v, want %v (agreement with the bare form)", v, got, want)
+				}
+			})
+		}
 	}
 }
 
