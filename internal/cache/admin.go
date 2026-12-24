@@ -191,9 +191,10 @@ func CollectStats(getenv func(string) string) (Stats, error) {
 // sweep is the maintenance action of `cache clear` (decision,
 // docs/tasks/E9S3.log.md; the E9S2 follow-up named cache clear as the
 // natural sweep point): crash litter has no other removal route. On
-// an error the removed paths collected so far are still returned (the
-// caller reports what was actually swept, even when the sweep failed
-// partway).
+// an error the removed paths collected so far are still returned, so
+// a caller CAN report what was actually swept even when the sweep
+// failed partway (whether it prints that report is the caller's
+// choice, not this contract).
 func SweepLitter(dir string) ([]string, error) {
 	var removed []string
 	// Temp files of interrupted atomic writes, directly under dir.
@@ -251,10 +252,14 @@ func SweepLitter(dir string) ([]string, error) {
 // (.golock-cache-*.tmp) counts as crash litter: a concurrent atomic
 // writer's temp file is young (the write-and-rename window is
 // milliseconds), while genuine litter is old by definition (its
-// writer died). A few seconds covers even a heavily loaded machine;
-// the cost of a too-small value is a litter file surviving one sweep
-// (the next `cache clear` removes it), of a too-large value a longer
-// delay for orphan cleanup — both bounded and harmless.
+// writer died). A few seconds covers even a heavily loaded machine.
+// The cost of a too-small value is that the sweep may remove a
+// concurrent writer's in-flight temp file, failing its rename with a
+// spurious ENOENT — exactly the failure this constant exists to
+// prevent, so do NOT lower it for tidiness. The cost of a too-large
+// value is a litter file surviving one sweep (the next `cache clear`
+// removes it) and a longer delay for orphan cleanup — bounded and
+// harmless.
 const minTempFileAge = 5 * time.Second
 
 // isStaleQuarantine reports whether name is a lockdir quarantine
