@@ -117,8 +117,10 @@ func httpBasicSchemeApply(out *OutboundRequest, secret string) error {
 // so no path can smuggle the "?" separator or a newline into the line
 // structure — "/x%3Fy=1" (decoded path "/x?y=1") signs as
 // "/x%3Fy=1", distinct from path "/x" + query "y=1". An origin
-// verifier applies the same encoding to the path it received
-// (url.URL.EscapedPath on the decoded request path) plus the raw query.
+// verifier applies the same encoding to the path it received —
+// escape(url.URL.Path) of the parsed request (percent-encode the
+// DECODED path), NOT r.URL.EscapedPath() of the raw request line —
+// plus the raw query.
 //
 // Headers are deliberately NOT part of the canonical request: wire
 // framing and hop-by-hop headers added by the forward path would make

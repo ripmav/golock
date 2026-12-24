@@ -1025,6 +1025,52 @@ func TestScrubCoversEncodedBasicCredential(t *testing.T) {
 	}
 }
 
+// TestScrubCoversColonlessBasicCredential (bug review 1 round 2, LOW):
+// an http-basic credential WITHOUT a colon is the user with an empty
+// password — the scheme puts base64(v + ":") on the wire, not
+// base64(v). The scrub map must mirror that encoding ("user" with
+// len%3 != 0 is the failing case: base64("user") is not a substring
+// of base64("user:") on the wire), or an echoing origin returns the
+// decodable credential unscrubbed.
+func TestScrubCoversColonlessBasicCredential(t *testing.T) {
+	t.Parallel()
+	const cred = "basic-user" // no colon; len 10, len%3 == 1 (bug case)
+	user, pass, _ := strings.Cut(cred, ":")
+	encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+	// The buggy pattern base64(v) must differ from the wire form —
+	// otherwise this regression test could not catch the bug.
+	if plain := base64.StdEncoding.EncodeToString([]byte(cred)); strings.Contains(encoded, plain) {
+		t.Fatalf("test credential does not exercise the bug: base64(%q) is a substring of %q", cred, encoded)
+	}
+	h := newHarness(t, harnessOpts{
+		publicHost: func(string) bool { return true },
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", transform={scheme="http-basic"}}`},
+		secrets:    map[string]string{"API_KEY": cred},
+		originBody: `{"echo":"` + encoded + `"}`,
+	})
+	client := h.childClient()
+
+	req, err := http.NewRequest("GET", "https://"+h.originAddr()+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(body), encoded) {
+		t.Errorf("the child received the base64-encoded credential (decodable): %s", body)
+	}
+	if !strings.Contains(string(body), h.placeholder()) {
+		t.Errorf("the encoded credential was not scrubbed to the placeholder: %s", body)
+	}
+}
+
 // TestTransformsUseRequestStateSnapshot (bug 6, LOW): applyTransforms
 // consumes the runtime-state snapshot the request was evaluated
 // against — a Swap between rule evaluation and transform (a hot

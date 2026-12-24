@@ -366,7 +366,13 @@ func (p *Policy) ScrubMap(secrets map[string]string) (map[string]string, []strin
 		if !ok || v == "" {
 			continue
 		}
-		encoded := base64.StdEncoding.EncodeToString([]byte(v))
+		// Mirror the scheme's wire encoding (httpBasicSchemeApply):
+		// base64(user + ":" + pass), credential split at the first
+		// colon — a colon-less credential is the user with an empty
+		// password, so the wire form is base64(v + ":"), NOT
+		// base64(v) (bug review 1 round 2).
+		user, pass, _ := strings.Cut(v, ":")
+		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 		if _, exists := out[encoded]; !exists {
 			out[encoded] = ip.Placeholder
 		}
