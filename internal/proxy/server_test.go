@@ -607,6 +607,70 @@ func TestServerPlainHTTPPassesThroughUnsubstituted(t *testing.T) {
 	}
 }
 
+func TestServerStrictPlainHTTPPathScoped403(t *testing.T) {
+	t.Parallel()
+	// Regression (bug review 1, MED): in strict mode a rule scoped to
+	// path="/v1/*" must refuse plain-HTTP requests to other paths too
+	// (request-level Evaluate, same engine as the MITM leg) — not just
+	// rule-less hosts.
+	h := newHarness(t, harnessOpts{
+		rootDecs:   []string{`@proxyConfig={egress="strict"}`},
+		itemDecs:   []string{`@proxy={domain="127.0.0.1", path="/v1/*"}`},
+		publicHost: func(string) bool { return true },
+	})
+	client := h.childClient()
+
+	// A plain-HTTP origin on the matched host.
+	var plainMu sync.Mutex
+	var plainCaptured http.Header
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainMu.Lock()
+		plainCaptured = r.Header.Clone()
+		plainMu.Unlock()
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
+	}))
+	defer plain.Close()
+
+	// Unmatched path on the matched host in strict mode: 403.
+	resp, err := client.Get(plain.URL + "/v2/secret")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("unmatched-path plain status = %d, want 403 (strict, path does not match)", resp.StatusCode)
+	}
+	plainMu.Lock()
+	called := plainCaptured != nil
+	plainMu.Unlock()
+	if called {
+		t.Error("plain origin was called despite the 403")
+	}
+
+	// Matched path: forwarded WITHOUT substitution (plain HTTP never
+	// carries secrets).
+	ph := h.placeholder()
+	req, err := http.NewRequest("GET", plain.URL+"/v1/data", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+ph)
+	resp2, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("matched-path plain status = %d, want 200", resp2.StatusCode)
+	}
+	plainMu.Lock()
+	got := plainCaptured.Get("Authorization")
+	plainMu.Unlock()
+	if got != "Bearer "+ph {
+		t.Errorf("Authorization = %q, want the placeholder untouched (no injection on plain HTTP)", got)
+	}
+}
+
 func TestServerNonPublicHostNeverInjected(t *testing.T) {
 	t.Parallel()
 	// Default public-host gate: 127.0.0.1 is NOT public, so even with

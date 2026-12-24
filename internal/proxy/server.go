@@ -403,14 +403,20 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 // handlePlain forwards plain-HTTP (absolute-form) proxy requests
 // WITHOUT substitution: secrets are never sent in the clear (§7.2
 // injection is for verified public TLS hosts only). Block and strict
-// egress gates still apply.
+// egress gates still apply — with the same request-level method/path
+// scoping as the MITM leg, so a strict rule with a path glob cannot
+// be bypassed over plain HTTP.
 func (s *Server) handlePlain(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Hostname()
+	// Request-level policy evaluation (same engine as the MITM leg).
+	// dec.Keys is deliberately ignored: plain HTTP is never
+	// substituted, only refused.
+	dec := s.policy.Evaluate(r.Method, strings.ToLower(host), CanonicalizePath(r.URL.Path))
 	switch {
-	case s.policy.HostBlocked(host):
-		http.Error(w, "proxy: host blocked by rule", http.StatusForbidden)
+	case dec.Block || s.policy.HostBlocked(host):
+		http.Error(w, "proxy: blocked by rule", http.StatusForbidden)
 		return
-	case s.policy.Egress() == EgressStrict && !s.policy.MatchHost(host):
+	case dec.StrictDeny || (s.policy.Egress() == EgressStrict && !s.policy.MatchHost(host)):
 		http.Error(w, "proxy: egress strict, no rule matches host", http.StatusForbidden)
 		return
 	}
