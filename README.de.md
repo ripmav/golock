@@ -104,6 +104,7 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
+| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
