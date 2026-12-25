@@ -104,6 +104,7 @@ API_KEY=golock("Enter API key")
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
 | `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
+| `flatten [<path>]` | Flatten the `@import` graph structurally into one directory (`--out-dir`, `--include-local`; no value resolution). |
 | `proxy run <cmd> …` | Run a command under the credential-broker proxy: the child gets placeholders instead of secrets; real values are injected only at the network boundary into verified public TLS hosts (ephemeral in-memory CA, per-host certificates; `--redact`). Records a durable session + audit log; attaches to a running daemon for the directory when one exists. `--sandbox=auto\|sandbox-exec\|docker\|podman` runs the child under an OS-level jail (availability is reported, never assumed — a missing backend is a clear error); `--expose[=ADDR]` exposes the proxy for remote sandboxes via the authenticated WebSocket tunnel; `--persist-ca` persists the CA (key + certificate, 0600) for stable trust across runs — the documented security trade-off vs the ephemeral default. |
 | `proxy start [--path PATH]` | Start the background proxy daemon for a directory (durable session, audit log, standing grants; `--persist-ca`, `--expose[=ADDR]` pass through to the daemon). |
 | `proxy stop [--path PATH]` | Stop the daemon (session ended, state cleaned). |
