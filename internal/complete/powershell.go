@@ -152,8 +152,9 @@ func psArrayField(field string, words []string, indent string) string {
 }
 
 // escapePSSingle escapes single quotes for a PowerShell single-quoted
-// string literal (” is the escape). Candidate words never contain
-// quotes in practice; the guard keeps the generator honest.
+// string literal (a doubled single quote is the escape). Candidate
+// words never contain quotes in practice; the guard keeps the generator
+// honest.
 func escapePSSingle(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
