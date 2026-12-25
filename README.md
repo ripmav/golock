@@ -35,6 +35,20 @@ schema format, its own envelopes, its own namespace (`GOLOCK_*`).
 
 ## Installation
 
+**Linux / macOS — one-liner** (downloads the latest release, verifies its
+SHA256 checksum, installs atomically; idempotent — re-running replaces the
+binary; default bindir: `/usr/local/bin` when writable, else
+`~/.local/bin`, override with `INSTALL_DIR`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
+```
+
+The script is POSIX sh and prints a PATH hint when the bindir is not on
+your PATH. **Windows:** download `golock-windows-<arch>.exe` from the
+[releases page](https://github.com/ripmav/golock/releases) and put it on
+your PATH (the install script is POSIX-only by design).
+
 From source (requires Go ≥ 1.27.5):
 
 ```bash
@@ -119,6 +133,7 @@ API_KEY=golock("Enter API key")
 | `proxy token issue\|show` | Issue (0600, refuses silent rotation) and inspect the data-plane token that authenticates the `--expose` tunnel. The token never appears in `proxy status` and never reaches a child environment. |
 | `proxy tunnel --server URL` | Run the sandbox-side tunnel forwarder: a local listener bridging child connections to an exposed proxy over the authenticated WebSocket tunnel (`--token-stdin` or `GOLOCK_PROXY_TUNNEL_TOKEN` — never a command line). |
 | `cache status \| clear \| browse` | Manage the disk cache: report location/size/entries, clear the current cache key (under the store lock; `--yes` required without a terminal), or browse entries interactively (TTY). |
+| `complete <shell>` | Print a shell completion script (`zsh`/`bash`/`fish`/`powershell`) generated from the CLI grammar — subcommands incl. nested groups + static flags (long + short); hidden entries excluded. |
 
 Every command documents itself: `golock <command> --help`.
 
@@ -142,6 +157,42 @@ cleared entries) and sweeps crash litter — `--yes` is required
 without a terminal; a bare `golock cache` opens the interactive
 browser (TTY), which lists the entries (values stay encrypted) and
 deletes single ones.
+
+## Shell completion
+
+`golock complete <shell>` prints a completion script for zsh, bash, fish
+or powershell — subcommands (incl. nested groups and aliases) and static
+flags (long + short), generated from the CLI grammar. Regenerate the
+script after upgrading golock.
+
+**zsh** — place it on a directory of your `fpath` as `_golock` (requires
+`compinit`):
+
+```zsh
+golock complete zsh > "${fpath[1]}/_golock"
+# or source it from your .zshrc after compinit:
+#   source <(golock complete zsh)
+```
+
+**bash** — source it from your `~/.bashrc`, or drop it into your
+bash-completion directory:
+
+```bash
+golock complete bash >> ~/.bashrc
+# or: golock complete bash > ~/.local/share/bash-completion/completions/golock
+```
+
+**fish** — drop it into your completions directory:
+
+```fish
+golock complete fish > ~/.config/fish/completions/golock.fish
+```
+
+**PowerShell** — dot-source it from your profile:
+
+```powershell
+golock complete powershell >> $PROFILE
+```
 
 ## Schema format
 

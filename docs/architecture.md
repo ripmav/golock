@@ -20,7 +20,7 @@ are documented in [`adr/`](./adr/).
 | Validation | [`internal/typeconv`](https://github.com/ripmav/golock/tree/main/internal/typeconv) | Type conversion + validation; errors as SchemaErrors. |
 | Filter | [`internal/filter`](https://github.com/ripmav/golock/tree/main/internal/filter) | Key selectors (globs, negation, decorators) for `--filter`. |
 | Errors | [`internal/errs`](https://github.com/ripmav/golock/tree/main/internal/errs) | SchemaErrors + secret scrubbing (`***`) in error routes. |
-| CLI | [`internal/cli`](https://github.com/ripmav/golock/tree/main/internal/cli) | `load`/`run`/`printenv`/`explain`/`proxy`/… (kong); injection into child processes. |
+| CLI | [`internal/cli`](https://github.com/ripmav/golock/tree/main/internal/cli) | `load`/`run`/`printenv`/`explain`/`proxy`/`complete`/… (kong); injection into child processes. |
 
 ## Secrets & Encryption
 
@@ -114,3 +114,15 @@ ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 - **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
 - **Build/CI:** PR checks in [.github/workflows/test.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/test.yml):
   `go fix -diff`, `gofmt -l`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race -count=1`.
+- **Release:** [.github/workflows/release.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/release.yml)
+  (WP E12S1): a `v*` tag push builds six static cross-compiled binaries (linux/darwin/windows × amd64/arm64;
+  `CGO_ENABLED=0`, `-trimpath`, version injected via `-ldflags -X ...cli.Version=<tag>`) plus `SHA256SUMS` and
+  publishes them as a GitHub Release; `workflow_dispatch` runs the same build as a dry-run (workflow artifacts
+  only, no release) — the pre-first-tag verification path.
+- **Install & completion:** [install.sh](https://github.com/ripmav/golock/blob/main/install.sh) (WP E12S2; POSIX sh,
+  curl-pipe): resolves the latest release via GitHub's `releases/latest` redirect (no API token), verifies
+  SHA256SUMS, installs atomically and idempotently (bindir: `/usr/local/bin` when writable, else `$HOME/.local/bin`,
+  `INSTALL_DIR` override); `golock complete <shell>` generates zsh/bash/fish/powershell completion scripts from the
+  kong grammar model — hand-rolled, stdlib-only (kong v1.17.0 has no built-in completion; [ADR 0004](./adr/0004-cli-framework-kong.md)
+  correction) — as pure functions in [internal/complete](https://github.com/ripmav/golock/tree/main/internal/complete),
+  smoke-tested in CI (test.yml `completion` job).

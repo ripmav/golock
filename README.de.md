@@ -35,6 +35,21 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
 
 ## Installation
 
+**Linux / macOS — Einzeiler** (lädt das neueste Release, prüft dessen
+SHA256-Prüfsumme, installiert atomar; idempotent — ein erneuter Aufruf
+ersetzt die Binärdatei; Zielverzeichnisstandard: `/usr/local/bin` falls
+beschreibbar, sonst `~/.local/bin`, überschreibbar mit `INSTALL_DIR`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
+```
+
+Das Skript ist POSIX-sh und gibt einen PATH-Hinweis aus, wenn das
+Zielverzeichnis nicht im PATH liegt. **Windows:** `golock-windows-<arch>.exe`
+von der [Releases-Seite](https://github.com/ripmav/golock/releases) laden
+und in den PATH legen (das Installationsskript ist bewusst nur für
+POSIX-Systeme).
+
 Aus dem Quellcode (benötigt Go ≥ 1.27.5):
 
 ```bash
@@ -119,6 +134,7 @@ API_KEY=golock("API-Key eingeben")
 | `proxy token issue\|show` | Das Data-Plane-Token ausstellen (0600, verweigert stille Rotation) und einsehen, das den `--expose`-Tunnel authentifiziert. Das Token erscheint nie in `proxy status` und erreicht nie eine Kind-Umgebung. |
 | `proxy tunnel --server URL` | Den Tunnel-Forwarder auf der Sandbox-Seite ausführen: ein lokaler Listener, der Kind-Verbindungen über den authentifizierten WebSocket-Tunnel an einen freigestellten Proxy bridged (`--token-stdin` oder `GOLOCK_PROXY_TUNNEL_TOKEN` — nie als Kommandozeile). |
 | `cache status \| clear \| browse` | Disk-Cache verwalten: Speicherort/Größe/Einträge melden, den aktuellen Cache-Schlüssel leeren (unter der Storesperre; ohne Terminal ist `--yes` Pflicht) oder Einträge interaktiv durchsuchen (TTY). |
+| `complete <shell>` | Shell-Completion-Skript aus der CLI-Grammatik erzeugen (`zsh`/`bash`/`fish`/`powershell`) — Subcommands inkl. verschachtelter Gruppen + statische Flags (lang + kurz); versteckte Einträge ausgeschlossen. |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
@@ -145,6 +161,42 @@ Einträge nicht wiederherstellen) und räumt Crash-Reste auf — ohne
 Terminal ist `--yes` Pflicht; ein bloßes `golock cache` öffnet den
 interaktiven Browser (TTY), der die Einträge auflistet (die Werte
 bleiben verschlüsselt) und einzelne löscht.
+
+## Shell-Completion
+
+`golock complete <shell>` gibt ein Completion-Skript für zsh, bash, fish
+oder powershell aus — Subcommands (inkl. verschachtelter Gruppen und
+Aliases) und statische Flags (lang + kurz), erzeugt aus der CLI-Grammatik.
+Das Skript nach einem golock-Upgrade neu erzeugen.
+
+**zsh** — auf ein Verzeichnis des `fpath` als `_golock` legen (benötigt
+`compinit`):
+
+```zsh
+golock complete zsh > "${fpath[1]}/_golock"
+# oder aus der .zshrc nach compinit sourcen:
+#   source <(golock complete zsh)
+```
+
+**bash** — aus der `~/.bashrc` sourcen oder ins
+bash-completion-Verzeichnis legen:
+
+```bash
+golock complete bash >> ~/.bashrc
+# oder: golock complete bash > ~/.local/share/bash-completion/completions/golock
+```
+
+**fish** — ins Completions-Verzeichnis legen:
+
+```fish
+golock complete fish > ~/.config/fish/completions/golock.fish
+```
+
+**PowerShell** — aus dem Profil dot-sourcen:
+
+```powershell
+golock complete powershell >> $PROFILE
+```
 
 ## Schema-Format
 
