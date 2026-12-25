@@ -43,15 +43,18 @@ jobs:
     # Per-shell coverage (recorded in docs/tasks/E12S2.log.md):
     #   bash        syntax check + COMP_WORDS widget invocations incl.
     #               nested groups, root flags, short flags, value-skip
-    #   zsh         syntax check + source with/without compinit (the
-    #               cargo-style registration footer) + compadd-stubbed
-    #               widget invocations (the completion engine itself needs
-    #               an interactive pty — the widget logic is the contract)
-    #   fish        apt install (~15 s, uncached — accepted per the WP
-    #               design note; the job runs parallel to the test job),
-    #               source + rule registration + end-to-end `complete -C`
-    #               through the real completion machinery
-    #   powershell  pwsh preinstalled on the runners: dot-source +
+    #   zsh         apt install (NOT preinstalled on the runners — CI
+    #               caught it the hard way, task log L-10) + syntax check +
+    #               source with/without compinit (the cargo-style
+    #               registration footer) + compadd-stubbed widget
+    #               invocations (the completion engine itself needs an
+    #               interactive pty — the widget logic is the contract)
+    #   fish        apt install shared with zsh (~15 s, uncached — accepted
+    #               per the WP design note; the job runs parallel to the
+    #               test job), source + rule registration + end-to-end
+    #               `complete -C` through the real completion machinery
+    #   powershell  pwsh preinstalled on the runners (verified against the
+    #               actions/runner-images software list): dot-source +
     #               registration + end-to-end TabExpansion2
     steps:
       - uses: actions/checkout@v7
@@ -110,6 +113,11 @@ jobs:
           echo "bash: OK value-skip -> <none>"
           SMOKE
           bash "$d/bash-smoke.sh" "$d"
+      - name: Install fish + zsh
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fish zsh
       - name: zsh smoke (syntax + registration + stubbed widget)
         run: |
           set -euo pipefail
@@ -136,11 +144,6 @@ jobs:
           print "zsh: OK attached-value token completes the level"
           SMOKE
           zsh -f "$d/zsh-smoke.zsh" "$d"
-      - name: Install fish
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fish
       - name: fish smoke (source + registration + end-to-end)
         run: |
           set -euo pipefail
