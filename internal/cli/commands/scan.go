@@ -45,6 +45,9 @@ import (
 
 // ScanArgs are the flags of the scan command (WP E7S1).
 type ScanArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Paths replace the git file selection entirely (§7.4: explicit
 	// paths bypass all filters); mutually exclusive with
 	// --staged/--include-ignored.
@@ -144,6 +147,9 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 		}
 		return installScanHook(stdout)
 	}
+	if err := applyCacheFlags(&sa.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	if sa.Staged && sa.IncludeIgnored {
 		return errors.New("scan: --staged and --include-ignored are mutually exclusive")
 	}
@@ -151,7 +157,7 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 		return errors.New("scan: PATH arguments replace the file selection; --staged/--include-ignored cannot be combined with them")
 	}
 
-	set, err := loadScanSecrets(stderr, env)
+	set, err := loadScanSecrets(stderr, env, &sa.CacheFlags)
 	if err != nil {
 		return err
 	}
@@ -231,7 +237,7 @@ func scanExtraStats(binary int) string {
 
 // loadScanSecrets runs the load → resolve → sensitivity pipeline (the
 // E4S1 model) over the current directory and builds the search set.
-func loadScanSecrets(stderr io.Writer, env scanEnv) (scanSet, error) {
+func loadScanSecrets(stderr io.Writer, env scanEnv, f *CacheFlags) (scanSet, error) {
 	cfg, err := load.Load(".", load.LoadOptions{})
 	if err != nil {
 		return scanSet{}, fmt.Errorf("scan: %w", err)
@@ -239,7 +245,7 @@ func loadScanSecrets(stderr io.Writer, env scanEnv) (scanSet, error) {
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	res, err := resolve.NewEngine(newReadOnlyLockOption(stderr), resolve.WithEnvLookup(env.lookupEnv)).Resolve(cfg)
+	res, err := resolve.NewEngine(newReadOnlyLockOption(stderr), newCacheOption(f), resolve.WithEnvLookup(env.lookupEnv)).Resolve(cfg)
 	if err != nil {
 		// §6.2: resolve errors can quote raw values — scrub them.
 		return scanSet{}, scrubbedError(cfg, nil, err)

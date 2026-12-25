@@ -24,6 +24,9 @@ import (
 
 // FreezeArgs are the flags of the freeze command.
 type FreezeArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path: a directory or a single file; empty
 	// selects the working directory.
 	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
@@ -69,6 +72,9 @@ func newFreezeCommand(stdout, stderr io.Writer, env freezeEnv) *cli.Command {
 }
 
 func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
+	if err := applyCacheFlags(&fa.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	path := fa.Path
 	if path == "" {
 		path = "."
@@ -100,10 +106,14 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 	}
 
 	res, err := freeze.Run(freeze.Options{
-		Path:        path,
-		Env:         fa.Env,
-		Version:     cli.Version,
-		ResolveOpts: []resolve.Option{newLockOption(stderr)},
+		Path:    path,
+		Env:     fa.Env,
+		Version: cli.Version,
+		// The cache() resolver joins EVERY resolve engine (D-7, E9S2 bug
+		// review 1, bug 2): without it, any cache() schema failed the
+		// whole freeze run with "resolver \"cache\" is not registered".
+		// newCacheOption also makes freeze honor --skip-cache.
+		ResolveOpts: []resolve.Option{newLockOption(stderr), newCacheOption(&fa.CacheFlags)},
 	})
 	if err != nil {
 		// Resolve errors are already scrubbed by freeze.Run (§6.2); load/

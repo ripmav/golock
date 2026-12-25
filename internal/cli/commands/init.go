@@ -26,6 +26,9 @@ var initExampleFiles = []string{".env.example", ".env.sample"}
 
 // InitArgs are the flags of the init command (WP E3S6).
 type InitArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the target directory to scan; empty selects the working
 	// directory.
 	Path string `name:"path" placeholder:"PATH" help:"Directory to scan. Defaults to the current directory."`
@@ -54,6 +57,9 @@ func NewInitCommand(stdout, stderr io.Writer) *cli.Command {
 }
 
 func runInit(ia *InitArgs, stdout, stderr io.Writer) error {
+	if err := applyCacheFlags(&ia.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	dir := ia.Path
 	if dir == "" {
 		dir = "."

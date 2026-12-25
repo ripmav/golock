@@ -27,6 +27,9 @@ import (
 
 // EncryptArgs are the flags of the encrypt command.
 type EncryptArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// KeyID selects the key pair to encrypt for; empty selects the
 	// default key id (encryption.DefaultKeyID, D9).
 	KeyID string `name:"key" placeholder:"KEY-ID" help:"Key id to encrypt for. Defaults to golock-default. Conflicts with --file."`
@@ -79,6 +82,9 @@ func newEncryptCommand(stdout, stderr io.Writer, env encryptEnv) *cli.Command {
 }
 
 func runEncrypt(ea *EncryptArgs, stdout, stderr io.Writer, env encryptEnv) error {
+	if err := applyCacheFlags(&ea.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	if ea.KeyID != "" && ea.File != "" {
 		return errors.New("encrypt: --key and --file cannot be combined (the file batch always uses the default key)")
 	}

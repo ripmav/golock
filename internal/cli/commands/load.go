@@ -19,6 +19,9 @@ import (
 
 // LoadArgs are the flags of the load command (WP E3S2).
 type LoadArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path: a directory or a single file; empty
 	// selects the working directory.
 	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
@@ -87,6 +90,9 @@ func newLoadCommand(stdout, stderr io.Writer, env frozenEnv) *cli.Command {
 // config feeds the redaction routes); any frozen error is hard (no
 // runtime fallback).
 func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
+	if err := applyCacheFlags(&la.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	format, err := loadFormat(la)
 	if err != nil {
 		return err
@@ -124,7 +130,7 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 		if err != nil {
 			return err
 		}
-		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		res, err = resolve.NewEngine(newLockOption(stderr), newCacheOption(&la.CacheFlags)).Resolve(cfg)
 		if err != nil {
 			// §6.2: resolve errors can quote raw values — scrub secrets
 			// with the *** placeholder.
