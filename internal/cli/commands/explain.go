@@ -41,7 +41,6 @@ func NewExplainCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runExplain is the explain command implementation.
 func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 	path := ea.Path
 	if path == "" {

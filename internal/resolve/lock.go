@@ -1,4 +1,4 @@
-// golock() value resolver (WP E5S3, Epic E5): decrypt-at-load and
+// golock() value resolver (WP E5S3): decrypt-at-load and
 // prompt → encrypt → write-back for values at rest in .env files.
 //
 // Value syntax (D9: the resolver is golock(), never varlock(); §6.4
@@ -14,19 +14,19 @@
 //	                           temp+rename); the plaintext value is
 //	                           returned for this run.
 //
-// The envelope payload is the E5S1 binary envelope; .env files are
-// text, so the envelope is base64 (standard alphabet) encoded — the
-// text encoding was explicitly deferred to this story (E5S1 log).
+// The envelope payload is the E5S1 binary envelope, base64-encoded
+// because .env files are text (the text encoding was explicitly deferred
+// to this story; E5S1 log).
 //
 // Write-back scheduling: placeholder resolutions do NOT touch the file
-// during resolution. Each pending replacement is collected on the
-// Scope and committed after ALL items resolved successfully (Engine.
-// Resolve), so a cancelled prompt or any later resolution error leaves
-// every source file byte-identical (no partial batch). Per file, all
-// pending replacements are applied in ONE atomic write.
+// during resolution; each pending replacement is collected on the Scope
+// and committed after ALL items resolved successfully (Engine.Resolve),
+// so a cancelled prompt or any later error leaves every source file
+// byte-identical (no partial batch). Per file, all pending replacements
+// are applied in ONE atomic write.
 //
-// The resolver is opt-in: engines built without WithLock do not
-// register "golock" (base behavior unchanged; CLI wiring is E5S4).
+// The resolver is opt-in: engines built without WithLock do not register
+// "golock" (base behavior unchanged; CLI wiring is E5S4).
 package resolve
 
 import (
@@ -46,8 +46,8 @@ const (
 	// (D9: golock(), never varlock()).
 	GolockResolverName = "golock"
 
-	// DefaultKeyID is the key pair the resolver uses when LockOptions.
-	// KeyID is empty (same default as the generate-key CLI, E5S2).
+	// DefaultKeyID is the key pair used when LockOptions.KeyID is empty
+	// (same default as the generate-key CLI, E5S2).
 	DefaultKeyID = "golock-default"
 
 	// LocalPrefix marks an encrypted value inside golock(): the text
@@ -62,17 +62,17 @@ const (
 var ErrPromptCancelled = errors.New("resolve: prompt cancelled")
 
 // PromptFunc asks the user for a plaintext value; prompt is the
-// golock() argument (the prompt text). Returning an error aborts the
-// resolution — no write-back is scheduled for the cancelled item.
-// ErrPromptCancelled marks a user/EOF cancellation.
+// golock() argument. Returning an error aborts the resolution — no
+// write-back is scheduled for the cancelled item; ErrPromptCancelled
+// marks a user/EOF cancellation.
 type PromptFunc func(prompt string) (string, error)
 
 // StdinPrompter returns a PromptFunc that writes the prompt (plus ": ")
-// to out and reads one line from in. Trailing \r\n is trimmed; the
+// to out and reads one line from in; trailing \r\n is trimmed, the
 // value is otherwise taken verbatim. EOF without any input and empty
-// input yield ErrPromptCancelled (an empty secret is treated as a
-// cancellation — re-running the prompt is cheap, a wrong empty value
-// would be written back and encrypted).
+// input yield ErrPromptCancelled — an empty secret is treated as a
+// cancellation because re-running the prompt is cheap, while a wrong
+// empty value would be written back and encrypted.
 func StdinPrompter(in io.Reader, out io.Writer) PromptFunc {
 	return func(prompt string) (string, error) {
 		if prompt == "" {
@@ -96,11 +96,11 @@ func StdinPrompter(in io.Reader, out io.Writer) PromptFunc {
 	}
 }
 
-// readLine reads one line (up to and including the first \n). EOF
-// before any byte yields io.EOF; EOF after partial input returns the
-// partial line (piped input without trailing newline works). Single-
-// byte reads keep the reader unbuffered, so consecutive prompts on the
-// same stdin do not lose buffered bytes.
+// readLine reads one line (up to and including the first \n). EOF before
+// any byte yields io.EOF; EOF after partial input returns the partial
+// line (piped input without trailing newline works). Single-byte reads
+// keep the reader unbuffered, so consecutive prompts on the same stdin
+// do not lose buffered bytes.
 func readLine(in io.Reader) (string, error) {
 	var b []byte
 	one := make([]byte, 1)
@@ -126,14 +126,14 @@ func readLine(in io.Reader) (string, error) {
 
 // LockOptions configures the golock() resolver (WithLock).
 type LockOptions struct {
-	// Store is the key store holding the key pair (E5S2). Required:
-	// a nil store makes every golock() resolution fail.
+	// Store is the key store holding the key pair (E5S2). Required: a
+	// nil store makes every golock() resolution fail.
 	Store *encryption.Store
 	// KeyID selects the key pair; empty selects DefaultKeyID.
 	KeyID string
 	// Prompt reads the plaintext for placeholder values; nil selects
-	// StdinPrompter(os.Stdin, os.Stderr) (the prompt goes to stderr so
-	// machine-readable stdout stays clean).
+	// StdinPrompter(os.Stdin, os.Stderr) — the prompt goes to stderr so
+	// machine-readable stdout stays clean.
 	Prompt PromptFunc
 }
 
@@ -254,9 +254,9 @@ func (l *Lock) promptEncryptWriteBack(s *Scope, prompt string) (string, error) {
 // unquoteOuter strips one layer of surrounding matching quotes (double
 // quote or backtick) from a call-argument literal: Expand keeps double
 // quotes/backticks verbatim inside call arguments while single-quoted
-// sections arrive unquoted. A prompt or local: value may therefore
-// reach the resolver quoted or unquoted; both normalize to the same
-// text. Non-matching or single characters are kept verbatim.
+// sections arrive unquoted, so a prompt or local: value may reach the
+// resolver quoted or unquoted; both normalize to the same text.
+// Non-matching or single characters are kept verbatim.
 func unquoteOuter(text string) string {
 	if len(text) >= 2 {
 		if q := text[0]; (q == '"' || q == '`') && text[len(text)-1] == q {

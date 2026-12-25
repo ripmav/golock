@@ -1,35 +1,18 @@
-// Package freeze implements the frozen env artifact (WP E6S2, Epic E6,
-// Milestone 2): the complete env graph is resolved ONCE at build/deploy
-// time, validated (including the boot-key restrictions) and serialized
-// as a JSON document so the runtime needs no CLI, no `.env` files and
-// no resolver credentials (docs/varlock-functional-analysis.md §7.1).
+// Package freeze implements the frozen env artifact (WP E6S2): the env
+// graph is resolved ONCE at build/deploy time, validated and serialized
+// as a JSON document (clean-room per ADR 0002; golock naming per D9) so
+// the runtime needs no CLI, no `.env` files and no resolver credentials
+// (§7.1, docs/varlock-functional-analysis.md).
 //
-// The freeze CLI command writes the document either as a file via
-// [WriteFile] — atomic temp+rename, mode 0600 — or as a blob on stdout;
-// encryption uses internal/blobcrypto (E6S1, key env var
-// `_GOLOCK_ENV_KEY`) and is applied by the command layer.
+// The freeze CLI writes the document as a file via [WriteFile] (atomic
+// temp+rename, mode 0600) or as a blob on stdout; encryption uses
+// internal/blobcrypto (E6S1, key env var `_GOLOCK_ENV_KEY`) and is
+// applied by the command layer.
 //
-// JSON format (clean-room per ADR 0002; golock naming per D9):
-//
-//	{
-//	  "blobFormatVersion": 1,
-//	  "golockVersion": "...",
-//	  "basePath": "...",
-//	  "sources": [{"path": "...", "contentHash": "sha256:<hex>"}],
-//	  "absentSourcePaths": ["..."],
-//	  "settings": {"currentEnv": "..."},
-//	  "config": {"KEY": {"value": "...", "isSensitive": true,
-//	                     "isDynamic": false, "source": "...",
-//	                     "type": "...", "boot": {...} | omitted}},
-//	  "frozen": true
-//	}
-//
-// Boot keys (`@dynamic=boot`) are recorded with their
-// `boot={type,typeArgs,required}` metadata; the §7.1 restriction checks
-// (nothing may reference boot keys, builtin/non-composite type, no
-// `@internal`, currentEnv must not be a boot key) fail as schema errors
-// (internal/errs) BEFORE any value is resolved, so a broken boot setup
-// never triggers prompts or write-backs.
+// Boot keys (`@dynamic=boot`) carry their `boot={type,typeArgs,required}`
+// metadata; the §7.1 restriction checks fail as schema errors BEFORE any
+// value is resolved, so a broken boot setup never triggers prompts or
+// write-backs.
 package freeze
 
 import (
@@ -46,42 +29,34 @@ import (
 	"github.com/ripmav/golock/internal/sensitivity"
 )
 
-// BlobFormatVersion is the version of the frozen document format; it
-// bumps together with incompatible format changes (E6S3 validates it
-// fail-closed on load).
+// BlobFormatVersion is the frozen document format version; it bumps
+// with incompatible changes (E6S3 validates it fail-closed on load).
 const BlobFormatVersion = 1
 
-// DefaultFileName is the default output file name (D9 naming:
-// golock-flavored analogue of varlock's `.varlock-frozen-env`).
+// DefaultFileName is the default output file name (D9: golock analogue
+// of varlock's `.varlock-frozen-env`).
 const DefaultFileName = ".golock-frozen-env"
 
 // Size limits of the __GOLOCK_ENV blob transport (WP E6S4, §7.1
-// "Size-Limits 128 KB/4 KB" — clean-room interpretation, flagged in
-// the E6S4 scope note): MaxBlobBytes caps the ENCRYPTED envelope on
-// the `--out -` transport (serverless env vars carry the blob; a
-// blob that exceeds the cap cannot travel through the platform), and
-// MaxValueBytes caps a single recorded value in the same transport
-// (defense against accidental multi-KB dumps in one env var). Both
-// limits apply to the blob transport only; the file artifact has no
-// size cap (the filesystem is the transport there).
+// "Size-Limits 128 KB/4 KB"; clean-room interpretation flagged in the
+// E6S4 scope note). Both apply to the blob transport only — the file
+// artifact has no size cap. MaxBlobBytes caps the encrypted envelope on
+// `--out -` (serverless env vars carry the blob; a blob over the cap
+// cannot travel through the platform), MaxValueBytes caps one recorded
+// value (defense against accidental multi-KB dumps in one env var).
 const (
-	// MaxBlobBytes is the maximum size of the encrypted blob envelope.
-	MaxBlobBytes = 128 * 1024
-	// MaxValueBytes is the maximum size of one config value.
+	MaxBlobBytes  = 128 * 1024
 	MaxValueBytes = 4 * 1024
 )
 
-// ReservedKeyPrefixes are the golock-reserved key prefixes (§4.9
-// inspiration, D9 naming): items whose key starts with one of these
-// prefixes belong to the golock control plane (`_GOLOCK_*` config and
-// `__GOLOCK_*` internal variables) and are EXCLUDED from the frozen
+// ReservedKeyPrefixes are the golock control-plane key prefixes (§4.9
+// inspiration, D9): matching items are excluded from the frozen
 // document (with a warning), so a schema can never shadow a control
 // variable through the blob. Bare `GOLOCK_*` keys are NOT reserved:
-// golock has no computed builtins, and `GOLOCK_ENV` is the user-facing
+// golock has no computed builtins and `GOLOCK_ENV` is the user-facing
 // env selector (clean-room decision, E6S4).
 var ReservedKeyPrefixes = []string{"__GOLOCK_", "_GOLOCK_"}
 
-// IsReservedKey reports whether key uses a reserved golock prefix.
 func IsReservedKey(key string) bool {
 	for _, prefix := range ReservedKeyPrefixes {
 		if strings.HasPrefix(key, prefix) {
@@ -94,77 +69,60 @@ func IsReservedKey(key string) bool {
 // Document is the serialized frozen env graph (JSON; the field tags pin
 // the wire format, §7.1).
 type Document struct {
-	// BlobFormatVersion is the frozen document format version.
-	BlobFormatVersion int `json:"blobFormatVersion"`
-	// GolockVersion is the golock version that produced the document
-	// (cli.Version at freeze time).
-	GolockVersion string `json:"golockVersion"`
-	// BasePath is the project directory (the data-source directory, or
-	// the directory of the file for a single-file source) that Sources
-	// and AbsentSourcePaths are relative to (slash-separated).
+	BlobFormatVersion int    `json:"blobFormatVersion"`
+	GolockVersion     string `json:"golockVersion"` // cli.Version at freeze time
+	// BasePath is the project directory that Sources and
+	// AbsentSourcePaths are relative to.
 	BasePath string `json:"basePath"`
 	// Sources lists the loaded files in merge order with their content
 	// hashes (drift checking, E6S4).
 	Sources []SourceRecord `json:"sources"`
-	// AbsentSourcePaths lists the candidate source files that were
-	// considered but did NOT exist at freeze time (relative paths);
-	// their later appearance is drift for the frozen runtime.
-	AbsentSourcePaths []string `json:"absentSourcePaths,omitempty"`
-	// Settings carries load-time settings (the selected current env).
-	Settings Settings `json:"settings"`
-	// Config maps item keys to their frozen entries.
-	Config map[string]*ConfigEntry `json:"config"`
-	// Frozen is the frozen marker (always true).
-	Frozen bool `json:"frozen"`
+	// AbsentSourcePaths lists candidate source files considered but NOT
+	// present at freeze time; their later appearance is drift.
+	AbsentSourcePaths []string                `json:"absentSourcePaths,omitempty"`
+	Settings          Settings                `json:"settings"`
+	Config            map[string]*ConfigEntry `json:"config"`
+	Frozen            bool                    `json:"frozen"` // always true
 }
 
 // SourceRecord is one loaded source file.
 type SourceRecord struct {
-	// Path is the file path relative to Document.BasePath
-	// (slash-separated; cleaned absolute when the file is not below
-	// basePath).
+	// Path is relative to Document.BasePath; cleaned and absolute when
+	// the file is not below basePath.
 	Path string `json:"path"`
 	// ContentHash is "sha256:" + the hex digest of the file content at
 	// freeze time (E6S4 drift check); "" when the file could not be
-	// re-read at freeze time (a warning is emitted then — see
-	// sourceRecords' caller).
+	// re-read (a warning is emitted then).
 	ContentHash string `json:"contentHash"`
 }
 
 // Settings are the load-time settings recorded in the document.
 type Settings struct {
-	// CurrentEnv is the selected current environment ("" when none).
 	CurrentEnv string `json:"currentEnv,omitempty"`
 }
 
 // ConfigEntry is one frozen item.
 type ConfigEntry struct {
-	// Value is the resolved value at freeze time (boot keys keep their
-	// schema default; the runtime overrides boot values, E6S3).
-	Value string `json:"value"`
-	// IsSensitive is the sensitivity model's determination (E4S1).
-	IsSensitive bool `json:"isSensitive"`
-	// IsDynamic marks items with any `@dynamic` decorator; boot keys
-	// are dynamic too (the Boot field carries the specifics).
-	IsDynamic bool `json:"isDynamic"`
-	// Source is the winning file's path relative to BasePath.
-	Source string `json:"source,omitempty"`
-	// Type is the raw `@type` spec ("" when absent).
-	Type string `json:"type,omitempty"`
-	// Boot is set for `@dynamic=boot` items (§7.1 boot keys).
-	Boot *BootSpec `json:"boot,omitempty"`
+	// Value is the resolved value at freeze time; boot keys keep their
+	// schema default (the runtime overrides boot values, E6S3).
+	Value       string `json:"value"`
+	IsSensitive bool   `json:"isSensitive"`
+	// IsDynamic marks items with any `@dynamic` decorator; boot keys are
+	// dynamic too (Boot carries the specifics).
+	IsDynamic bool      `json:"isDynamic"`
+	Source    string    `json:"source,omitempty"` // winning file, relative to BasePath
+	Type      string    `json:"type,omitempty"`   // raw `@type` spec
+	Boot      *BootSpec `json:"boot,omitempty"`
 }
 
 // BootSpec is the boot metadata of a `@dynamic=boot` key. At runtime
 // (E6S3) the process.env value (set, even when empty) overrides the
 // recorded default and is validated against Type/Required.
 type BootSpec struct {
-	// Type is the type name from `@type` (default "string").
-	Type string `json:"type"`
-	// TypeArgs are the positional `@type` arguments.
+	Type     string   `json:"type"` // `@type` name; default "string"
 	TypeArgs []string `json:"typeArgs,omitempty"`
-	// Required is set by the `@required` decorator (bare or =true);
-	// the runtime then requires a boot value.
+	// Required is set by `@required` (bare or =true); the runtime then
+	// requires a boot value.
 	Required bool `json:"required"`
 }
 
@@ -173,7 +131,7 @@ type Options struct {
 	// Path is the data-source path (directory or file); "" selects the
 	// working directory.
 	Path string
-	// Env is the `--env` fallback for @currentEnv (load.LoadOptions).
+	// Env is the `--env` fallback for @currentEnv.
 	Env string
 	// Version is recorded as Document.GolockVersion.
 	Version string
@@ -184,26 +142,17 @@ type Options struct {
 
 // Result is the outcome of [Run].
 type Result struct {
-	// Doc is the built frozen document (values resolved).
 	Doc *Document
 	// Warnings collects non-fatal findings (load warnings and freeze
-	// notes such as source files that could not be re-hashed).
+	// notes such as unhashable sources).
 	Warnings []string
 }
 
-// Run executes the full freeze pipeline (WP E6S2 core):
-//
-//  1. load.Load resolves and merges the env graph,
-//  2. the boot-key inspection runs and its restriction violations are
-//     returned as joined schema errors — BEFORE any resolution, so a
-//     broken boot setup never triggers prompts or write-backs,
-//  3. resolve.Engine resolves all values (topological order,
-//     process.env layer, golock() resolver via ResolveOpts),
-//  4. the sensitivity model marks items (E4S1), and
-//  5. the Document is assembled (sources with content hashes, absent
-//     source paths, settings, config entries).
-//
-// The input Config is treated read-only apart from the resolver's own
+// Run executes the full freeze pipeline (WP E6S2): load, boot-key
+// inspection (restriction violations fail as joined schema errors
+// BEFORE any resolution, so a broken boot setup never triggers prompts
+// or write-backs), resolution, sensitivity marking and document
+// assembly. The input Config is read-only apart from the resolver's own
 // write-backs (golock() prompt resolution commits to source files,
 // E5S3).
 func Run(opts Options) (*Result, error) {
@@ -220,8 +169,6 @@ func Run(opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	// Boot inspection + §7.1 restriction checks fail before any
-	// resolution (fail-fast: no prompts, no write-backs).
 	insp, err := inspect(cfg)
 	if err != nil {
 		return nil, err
@@ -229,17 +176,15 @@ func Run(opts Options) (*Result, error) {
 	insp.version = opts.Version
 
 	values, err := resolve.NewEngine(opts.ResolveOpts...).Resolve(cfg)
+	// §6.2: resolve errors can quote raw values — scrub redactable
+	// secrets from the message.
 	if err != nil {
-		// Resolve errors can quote raw values (§6.2 error scrubbing):
-		// redactable secrets are removed from the message (same route
-		// as the load command's scrubbedError, raw values included).
 		return nil, scrubSecrets(cfg, err)
 	}
 
 	report := sensitivity.Analyze(cfg, sensitivity.Model{})
-	// basePath is the project directory the sources are relative to:
-	// the data-source directory, or the directory OF the file for a
-	// single-file source (the file itself is then a relative source).
+	// Single-file source: the file's directory is the base, the file
+	// itself becomes a relative source.
 	basePath, isDir := src.Path, src.Kind == load.KindDir
 	if !isDir {
 		basePath = filepath.Dir(src.Path)
@@ -249,9 +194,8 @@ func Run(opts Options) (*Result, error) {
 	return res, nil
 }
 
-// buildDocument assembles the frozen document from the loaded config,
-// the resolved values, the boot inspection and the sensitivity report;
-// warnings (e.g. unhashable sources) are appended to warnings.
+// buildDocument assembles the frozen document; warnings are appended to
+// the slice pointed to by warnings.
 func buildDocument(basePath string, isDir bool, cfg *load.Config, values resolve.Result, insp *inspection, report sensitivity.Report, warnings *[]string) *Document {
 	doc := &Document{
 		BlobFormatVersion: BlobFormatVersion,
@@ -264,15 +208,10 @@ func buildDocument(basePath string, isDir bool, cfg *load.Config, values resolve
 		Frozen:            true,
 	}
 	for key, item := range cfg.Items {
-		// WP E6S4: strip interned/filtered keys from the document. Two
-		// exclusion classes (§4.9 inspiration, clean-room):
-		//   - `@internal` items (E4S1 sensitivity model): excluded from
-		//     the blob and the ambient env by contract;
-		//   - reserved golock-prefixed keys: control-plane namespace,
-		//     a schema item may not shadow it through the blob.
-		// (--filter exclusions are not a separate class yet: the filter
-		// feature is an E3S5 follow-up; items removed by imports never
-		// reach cfg.Items.)
+		// WP E6S4: exclude @internal items and reserved golock-prefixed
+		// keys from the document (§4.9 inspiration, clean-room).
+		// (--filter exclusions are not a separate class yet: E3S5
+		// follow-up; items removed by imports never reach cfg.Items.)
 		if report.Results[key].Internal {
 			*warnings = append(*warnings, fmt.Sprintf(
 				"item %s: @internal: excluded from the frozen env", quote(key)))
@@ -296,9 +235,8 @@ func buildDocument(basePath string, isDir bool, cfg *load.Config, values resolve
 }
 
 // sourceRecords hashes every loaded file (merge order) for the drift
-// check. A file that cannot be re-read at freeze time yields an empty
-// content hash plus a warning (the content was loaded successfully a
-// moment ago; the freeze keeps going, the drift check degrades).
+// check; an unhashable file yields an empty hash plus a warning — the
+// freeze keeps going, the drift check degrades.
 func sourceRecords(basePath string, files []string, warnings *[]string) []SourceRecord {
 	out := make([]SourceRecord, 0, len(files))
 	for _, f := range files {
@@ -315,13 +253,10 @@ func sourceRecords(basePath string, files []string, warnings *[]string) []Source
 	return out
 }
 
-// absentSourcePaths lists the candidate source files that the load
-// considered but that did not exist at freeze time: the base auto-load
-// files (`.env.schema`, `.env`, `.env.local`) plus the current-env
-// files (`.env.<env>`, `.env.<env>.local`) when an env is selected.
-// Only directory data sources have a candidate set (a single-file
-// source loads exactly that file); imported files always existed (a
-// missing import is a load warning, not a candidate). Their later
+// absentSourcePaths lists candidate source files that were considered
+// but did not exist at freeze time: the base auto-load files plus the
+// current-env files when an env is selected. Only directory data sources
+// have a candidate set; imported files always existed. Their later
 // appearance is drift for E6S3/E6S4.
 func absentSourcePaths(basePath string, isDir bool, cfg *load.Config) []string {
 	if !isDir || cfg == nil || len(cfg.Files) == 0 {
@@ -342,8 +277,8 @@ func absentSourcePaths(basePath string, isDir bool, cfg *load.Config) []string {
 			continue
 		}
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			// Exists but was not loaded (e.g. a file of another env):
-			// not a candidate that is "absent".
+			// Exists but was not loaded (e.g. another env's file): not
+			// "absent".
 			continue
 		}
 		out = append(out, toSlash(name))
@@ -351,9 +286,8 @@ func absentSourcePaths(basePath string, isDir bool, cfg *load.Config) []string {
 	return out
 }
 
-// relativeTo renders path relative to basePath (slash-separated); when
-// the path is not below basePath (imports with `..`), the cleaned path
-// is kept as-is.
+// relativeTo renders path relative to basePath; paths not below basePath
+// (imports with `..`) are kept cleaned and absolute.
 func relativeTo(basePath, path string) string {
 	if path == "" {
 		return ""
@@ -365,16 +299,16 @@ func relativeTo(basePath, path string) string {
 	return toSlash(rel)
 }
 
-// toSlash normalizes a path to slash separators (the wire format is
-// platform-independent) and cleans it.
+// toSlash cleans a path and normalizes it to slashes (the wire format is
+// platform-independent).
 func toSlash(p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }
 
-// scrubSecrets removes the raw values of redactable sensitive items
-// from err's message (the *** placeholder route, mirroring the load
-// command's scrubbedError with res=nil: resolution failed, so only the
-// raw values remain as scrubbing material).
+// scrubSecrets removes the raw values of redactable sensitive items from
+// err's message (*** placeholder route, mirroring the load command's
+// scrubbedError with res=nil: resolution failed, so only the raw values
+// remain as scrubbing material).
 func scrubSecrets(cfg *load.Config, err error) error {
 	if err == nil || cfg == nil {
 		return err

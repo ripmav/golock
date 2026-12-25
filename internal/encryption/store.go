@@ -29,8 +29,7 @@ const keyFilePerm os.FileMode = 0o600
 //
 //	$XDG_CONFIG_HOME/golock            if XDG_CONFIG_HOME is set to an
 //	                                   absolute path
-//	$HOME/.config/golock (fallback)    otherwise (XDG_CONFIG_HOME unset,
-//	                                   empty or relative)
+//	$HOME/.config/golock (fallback)    otherwise
 //
 // The varlock legacy fallback ("~/.varlock", functional analysis §6.4)
 // is deliberately NOT part of this chain (ADR 0002/D8, clean-room).
@@ -46,11 +45,9 @@ func ConfigDir() (string, error) {
 }
 
 // Store persists key pairs as JSON files (mode 0600) below its keys
-// directory, the file backend of ADR 0005. Keys live in
-// <dir>/keys/<keyID>.json.
+// directory, the file backend of ADR 0005: <dir>/keys/<keyID>.json.
 type Store struct {
-	// dir is the config directory (ConfigDir or NewStoreAt override).
-	dir string
+	dir string // config directory (ConfigDir or NewStoreAt override)
 }
 
 // NewStore returns a Store at the user's golock config directory
@@ -69,7 +66,6 @@ func NewStoreAt(dir string) *Store {
 	return &Store{dir: dir}
 }
 
-// Dir returns the store's config directory.
 func (s *Store) Dir() string { return s.dir }
 
 // KeysDir returns the directory holding the key files.
@@ -127,8 +123,8 @@ func (s *Store) Generate(keyID string) (*KeyPair, error) {
 	return kp, nil
 }
 
-// Load reads and validates the key file of keyID. A missing key
-// yields ErrKeyNotFound.
+// Load reads and validates the key file of keyID; a missing key yields
+// ErrKeyNotFound.
 func (s *Store) Load(keyID string) (*KeyPair, error) {
 	path, err := s.Path(keyID)
 	if err != nil {
@@ -157,12 +153,9 @@ func (s *Store) Load(keyID string) (*KeyPair, error) {
 
 // KeyInfo is the summary of a stored key pair returned by List.
 type KeyInfo struct {
-	// KeyID is the id of the key pair.
-	KeyID string
-	// CreatedAt is the creation timestamp (UTC).
-	CreatedAt time.Time
-	// PublicHex is the hex-encoded uncompressed public key.
-	PublicHex string
+	KeyID     string
+	CreatedAt time.Time // UTC
+	PublicHex string    // hex-encoded uncompressed public key
 }
 
 // List returns the stored key pairs sorted by key id. Key files that
@@ -211,7 +204,7 @@ func (s *Store) List() ([]KeyInfo, error) {
 	return infos, nil
 }
 
-// Delete removes the key file of keyID. A missing key yields
+// Delete removes the key file of keyID; a missing key yields
 // ErrKeyNotFound.
 func (s *Store) Delete(keyID string) error {
 	path, err := s.Path(keyID)

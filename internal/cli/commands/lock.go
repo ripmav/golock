@@ -29,7 +29,6 @@ func NewLockCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runLock is the lock command implementation.
 func runLock(stderr io.Writer) error {
 	_, _ = fmt.Fprint(stderr,
 		"lock: the golock file backend holds no session and no key cache — "+

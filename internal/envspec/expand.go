@@ -21,9 +21,9 @@ const (
 	// ExprExec is a command substitution `$(cmd)`; Text holds the command.
 	ExprExec
 	// ExprCall is a function call `name(args)` (WP E1S6); Name holds the
-	// function name, Args the (possibly nested) argument expressions.
-	// Named arguments (`key=value`) are represented as single-entry
-	// ExprObject values inside Args — see ParseValueExpr (literal.go).
+	// function name, Args the argument expressions. Named arguments
+	// (`key=value`) are single-entry ExprObject values inside Args — see
+	// ParseValueExpr (literal.go).
 	ExprCall
 	// ExprObject is an object literal `{key=value, …}` (WP E1S6); Entries
 	// holds the parsed key/value pairs.
@@ -48,8 +48,7 @@ type ExprEntry struct {
 // "no expansion at all" is expressed by the caller context (E2), not by
 // a dedicated kind.
 type Expr struct {
-	// Kind selects the active fields below.
-	Kind ExprKind
+	Kind ExprKind // selects the active fields below
 	// Text holds the literal text (ExprLiteral), the variable name
 	// (ExprRef) or the command (ExprExec).
 	Text string
@@ -58,57 +57,46 @@ type Expr struct {
 	// Ref holds the referenced expression of ExprFallback.
 	Ref *Expr
 	// Default holds the fallback expression of ExprFallback (itself a
-	// full expression — literal, ref, nested fallback or concat).
-	//
-	// Technical deviation from the WP sketch (`Default Expr`): Go
-	// forbids recursive value fields, so Default is a pointer, matching
-	// the Ref field style. Expand always sets it (an empty default
-	// `${FOO:-}` yields a pointer to the zero-value literal, i.e. the
-	// default exists but is empty); a manually-built Fallback with
-	// nil Default means "empty default" to the E2 resolver.
+	// full expression). A pointer, not a value: Go forbids recursive
+	// value fields (technical deviation from the WP sketch
+	// `Default Expr`). Expand always sets it — an empty default
+	// `${FOO:-}` yields a pointer to the zero-value literal; a
+	// manually-built Fallback with nil Default means "empty default"
+	// to the E2 resolver.
 	Default *Expr
-	// Name holds the function name of an ExprCall (WP E1S6, additive —
-	// unused by all E1S4 kinds).
+	// Name holds the function name of an ExprCall (WP E1S6).
 	Name string
-	// Args holds the argument expressions of an ExprCall (WP E1S6,
-	// additive — unused by all E1S4 kinds). Positional and named
-	// arguments may be mixed; a named argument (`key=value`) is a
-	// single-entry ExprObject (see literal.go).
+	// Args holds the argument expressions of an ExprCall; positional and
+	// named arguments may be mixed, a named argument (`key=value`) is a
+	// single-entry ExprObject (see literal.go) (WP E1S6).
 	Args []Expr
-	// Entries holds the key/value pairs of an ExprObject (WP E1S6,
-	// additive — unused by all E1S4 kinds).
+	// Entries holds the key/value pairs of an ExprObject (WP E1S6).
 	Entries []ExprEntry
-	// Elements holds the element expressions of an ExprArray (WP E1S6,
-	// additive — unused by all E1S4 kinds).
+	// Elements holds the element expressions of an ExprArray (WP E1S6).
 	Elements []Expr
 }
 
 // Expand parses the expansion syntax of a raw value into an Expr AST
-// (WP E1S4). It runs in a single pass (Abweichung 3: no multi-pass
-// ordering model) and is quote-aware:
+// (WP E1S4), single-pass (Abweichung 3: no multi-pass ordering model)
+// and quote-aware. Input contract: Expand receives the raw value text
+// (which may include quotes); quoting/unquoting is E1S2's job — a
+// single-quoted section is kept verbatim with no expansion.
 //
-// Input contract: Expand receives the raw value text (which may include
-// quotes); quoting/unquoting is E1S2's job — a single-quoted section is
-// kept verbatim with no expansion.
-//
-//   - `'…'` single-quoted sections are literal: no expansion and no
-//     escape processing inside (content kept verbatim, quotes removed).
-//     An unterminated section is an error (consistent with E1S2's
-//     unterminated-quoted-value handling).
+//   - `'…'` single-quoted sections are literal: no expansion, no escape
+//     processing (§4.8); an unterminated section is an error.
 //   - `$NAME` → ExprRef (NAME = `[A-Za-z_][A-Za-z0-9_]*`, no dots).
 //   - `${NAME}` → ExprRef (dots allowed in NAME).
 //   - `${NAME:-default}` / `${NAME-default}` → ExprFallback; the two
-//     operators are NOT distinguished, and the default runs to the
-//     matching `}` (nested `${…}` counted). The default is parsed as a
-//     full expression itself, so `${FOO:-$BAR}` yields
-//     Fallback{Ref(FOO), Ref(BAR)} — Abweichung 1: this fixes the
-//     varlock multi-pass defect instead of replicating it.
+//     operators are NOT distinguished, the default runs to the matching
+//     `}` (nested `${…}` counted) and is parsed as a full expression —
+//     Abweichung 1: this fixes the varlock multi-pass defect instead of
+//     replicating it.
 //   - `$(cmd)` → ExprExec with the raw command text (balanced
 //     parentheses plus quote/backslash awareness while scanning; the
 //     Text itself is not rewritten). An unbalanced `$(cmd` is an error.
 //   - `\$` → literal `$` in ALL contexts (Abweichung 2: varlock keeps
-//     `\$` unquoted; golock normalizes to `$`, consistent with E1S2).
-//     Any other backslash escape is kept verbatim.
+//     `\$` unquoted; golock normalizes to `$`, consistent with E1S2);
+//     any other backslash escape is kept verbatim.
 //   - A `$` that introduces no known construct is a literal `$`.
 //
 // Mixed forms collapse into ExprConcat; a lone expression is returned
@@ -188,10 +176,9 @@ func Expand(raw string) (Expr, error) {
 	return minimize(parts), nil
 }
 
-// minimize collapses a part list: a single part is returned directly
-// (minimal nesting), an empty list the zero-value literal. Literal
-// merging is already guaranteed by the single accumulation buffer in
-// Expand, so no re-merge is needed here.
+// minimize collapses a part list: a single part is returned directly,
+// an empty list the zero-value literal. Literal merging is already
+// guaranteed by the single accumulation buffer in Expand.
 func minimize(parts []Expr) Expr {
 	switch len(parts) {
 	case 0:
@@ -250,7 +237,7 @@ func parseBracedName(inner string) (Expr, error) {
 	// `${FOO:-$BAR}` yields Fallback{Ref(FOO), Ref(BAR)}.
 	if defText == "" {
 		// Empty default: pointer to the zero-value literal (default
-		// exists, but is empty — same as shell `${FOO:-}`).
+		// exists but is empty — same as shell `${FOO:-}`).
 		return Expr{Kind: ExprFallback, Ref: &ref, Default: &Expr{}}, nil
 	}
 	def, err := Expand(defText)
@@ -293,8 +280,8 @@ func findBraceClose(raw string, i int) (int, bool) {
 // the raw command text plus the index just after the closing `)`. It is
 // paren-balanced and quote-aware (single, double and backtick quotes and
 // `\X` escapes are skipped while scanning — except inside single quotes,
-// where `\` is verbatim per shell semantics); the command Text itself is
-// kept raw. Unbalanced input is an error.
+// where `\` is verbatim per shell semantics); the command Text itself
+// stays raw. Unbalanced input is an error.
 func scanExec(raw string, i int) (string, int, error) {
 	depth := 0
 	for j := i; j < len(raw); j++ {

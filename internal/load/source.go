@@ -30,22 +30,17 @@ func (k Kind) String() string {
 	}
 }
 
-// Source is a resolved data-source path (WP E2S1 scope item 1).
-//
-// A path is classified by the entry point itself: an existing directory
-// becomes a KindDir data source, an existing file a KindFile data source.
-// A missing path is an error at construction time (existence check).
+// Source is a resolved data-source path (WP E2S1 scope item 1): an
+// existing directory becomes a KindDir data source, an existing file a
+// KindFile data source; a missing path is an error at construction time.
 type Source struct {
-	// Path is the original path as given to NewSource.
-	Path string
-	// Kind is the resolved kind (dir or file).
+	Path string // the original path as given to NewSource
 	Kind Kind
 }
 
-// NewSource resolves path to a data source with an existence check.
-// A missing path yields an error (wrapped). An existing directory yields
-// KindDir; only regular files count as KindFile (symlinks and other
-// non-regular entries are errors).
+// NewSource resolves path to a data source with an existence check; only
+// regular files count as KindFile (symlinks and other non-regular
+// entries are errors).
 func NewSource(path string) (*Source, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -66,18 +61,14 @@ func NewSource(path string) (*Source, error) {
 
 // Files lists the env-spec candidate files of the data source.
 //
-//   - KindDir: reads the directory and returns the paths of all entries
-//     whose names match the `.env[.<env>][.<suffix>]` pattern (see
-//     ClassifyFile), sorted lexicographically for determinism. Hidden
-//     non-matching entries (`.envrc`, `.environment`, subdirectories)
-//     are skipped.
-//   - KindFile: returns the single file path.
+//   - KindDir: all entries matching the `.env[.<env>][.<suffix>]`
+//     pattern (see ClassifyFile), sorted lexicographically for
+//     determinism; hidden non-matching entries are skipped.
+//   - KindFile: the single file path.
 //
 // Symlink rule: symlinks are followed, consistent with Load's file
-// existence check (os.Stat). A candidate counts iff stat-ing its path
-// yields a regular file; symlink → regular file is kept, broken
-// symlinks, symlinked directories and other non-regular targets are
-// skipped.
+// existence check (os.Stat); a candidate counts iff stat-ing its path
+// yields a regular file.
 func (s *Source) Files() ([]string, error) {
 	if s.Kind == KindFile {
 		return []string{s.Path}, nil
