@@ -1,0 +1,132 @@
+name: release
+
+# WP E12S1: a `v*` tag push builds the six static cross-compiled binaries
+# plus SHA256SUMS and publishes them as a GitHub Release. `workflow_dispatch`
+# is the dry-run path (identical build, workflow artifacts only, no release)
+# — the pre-first-tag check that makes "cross-compile in CI green" verifiable
+# on demand.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (must match v*; dry-run, no release)"
+        required: true
+        type: string
+
+# contents: write — `gh release create` on the tag-push path (this workflow
+# only; test.yml stays `contents: read`). actions: write — upload/download of
+# the build artifacts between the matrix and the publishing jobs.
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve and validate version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="${DISPATCH_VERSION:-}"
+          else
+            version="$REF_NAME"
+          fi
+          # The dispatch input must match v* (the tag trigger already
+          # guarantees that; validated here once for both paths).
+          if [[ ! "$version" =~ ^v[[:alnum:]_.+-]+$ ]]; then
+            echo "::error::version must match v* (got: '$version')" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build (static, reproducible)
+        id: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          name="golock-${GOOS}-${GOARCH}"
+          if [ "$GOOS" = "windows" ]; then name="${name}.exe"; fi
+          # A1: static (CGO_ENABLED=0) and reproducible (-trimpath, toolchain
+          # pinned via go-version-file). A3: the version equals the release
+          # tag verbatim, injected via the existing ldflags mechanism.
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w -X github.com/ripmav/golock/internal/cli.Version=${VERSION}" \
+            -o "$name" ./cmd/golock
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: golock-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ steps.build.outputs.artifact }}
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: golock-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum golock-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # A2: all six artifacts + SHA256SUMS attached to the tag's release.
+          # Minimal notes by design (no changelog automation, E12S1 scope).
+          gh release create "$TAG" dist/golock-* dist/SHA256SUMS \
+            --title "$TAG" \
+            --notes "golock ${TAG}: static release binaries (linux/darwin/windows x amd64/arm64; CGO_ENABLED=0, -trimpath). Verify downloads with: sha256sum -c SHA256SUMS"
+
+  dry-run:
+    name: upload artifacts (no release)
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: golock-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum golock-* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: golock-dist-${{ inputs.version }}
+          path: dist
+          if-no-files-found: error
