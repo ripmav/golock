@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/ripmav/golock/internal/cache"
+	"github.com/ripmav/golock/internal/resolve"
 )
 
 // CacheFlags are the per-invocation cache flags (WP E9S1, functional
@@ -21,10 +22,9 @@ import (
 //     (GOLOCK_CACHE_KEY) before the command runs. Without a cache key
 //     set it warns and continues: there is nothing scoped to clear,
 //     and a full, scoped clear is the `cache clear` command of E9S3.
-//   - --skip-cache is parsed and recorded now; it takes effect when
-//     the resolver consults the cache (E9S2 wires it into resolution;
-//     the library side already exists — cache.Options.SkipCache
-//     forces the disabled store).
+//   - --skip-cache is parsed here and wired into resolution through
+//     newCacheOption (E9S2): the cache() resolver then uses the
+//     disabled store — no cache reads or writes for the invocation.
 type CacheFlags struct {
 	SkipCache  bool `name:"skip-cache" help:"Skip the cache for this invocation (no cache reads or writes)."`
 	ClearCache bool `name:"clear-cache" help:"Clear the cache file of the current cache key (GOLOCK_CACHE_KEY) before running."`
@@ -32,9 +32,10 @@ type CacheFlags struct {
 
 // applyCacheFlags applies the per-invocation cache flags at command
 // start: --clear-cache removes the current cache key's cache file
-// (status or warning on stderr), --skip-cache needs no action until
-// the cache resolver lands (E9S2). getenv reads the process
-// environment (nil selects os.Getenv; tests inject their own).
+// (status or warning on stderr); --skip-cache needs no action here —
+// it reaches the resolver through newCacheOption (E9S2).
+// getenv reads the process environment (nil selects os.Getenv; tests
+// inject their own).
 func applyCacheFlags(f *CacheFlags, stderr io.Writer, getenv func(string) string) error {
 	if f == nil || !f.ClearCache {
 		return nil
@@ -59,4 +60,16 @@ func applyCacheFlags(f *CacheFlags, stderr io.Writer, getenv func(string) string
 		_, _ = fmt.Fprintln(stderr, "cache: nothing to clear (no cache file for the current cache key)")
 	}
 	return nil
+}
+
+// newCacheOption wires the cache() resolver into a resolve engine
+// (WP E9S2): the engine opens the cache store lazily from the
+// environment on the first cache() resolution (a malformed
+// GOLOCK_CACHE_KEY therefore only fails cache() resolutions);
+// --skip-cache forces the disabled store — cache() resolves every
+// time, no store reads or writes.
+func newCacheOption(f *CacheFlags) resolve.Option {
+	return resolve.WithCache(resolve.CacheOptions{
+		SkipCache: f != nil && f.SkipCache,
+	})
 }

@@ -10,8 +10,9 @@
 // value resolver (E5S3, lock.go) additionally imports
 // internal/encryption (no cycle). The engine ships the base resolvers;
 // call expressions dispatch by function name through the same open
-// registry — E5S3 plugs the golock() resolver in via WithLock, follow-up
-// utilities register additively under new names without engine changes.
+// registry — E5S3 plugs the golock() resolver in via WithLock, E9S2
+// plugs the cache() resolver in via WithCache, follow-up utilities
+// register additively under new names without engine changes.
 package resolve
 
 import (
@@ -56,6 +57,9 @@ type Engine struct {
 	// lock is the golock() resolver configuration (E5S3, WithLock); nil:
 	// the resolver is not registered (base behavior unchanged).
 	lock *Lock
+	// cacheCfg is the cache() resolver configuration (E9S2, WithCache);
+	// nil: the resolver is not registered (base behavior unchanged).
+	cacheCfg *cacheConfig
 }
 
 // Option customizes an Engine.

@@ -119,9 +119,18 @@ Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
 Globale Cache-Flags (jeder Command): `--skip-cache` überspringt den
 Cache für diesen Aufruf; `--clear-cache` leert die Cache-Datei des
-aktuellen Cache-Schlüssels (`GOLOCK_CACHE_KEY`) vor dem Lauf. Cache-
-Store, TTL und Modi stehen bereits (Epic E9); den `cache()`-Resolver,
-der den Cache aus Secret-Backend-Aufrufen füllt, baut E9S2.
+aktuellen Cache-Schlüssels (`GOLOCK_CACHE_KEY`) vor dem Lauf.
+Der Resolver `cache(<Ausdruck>, ttl=…, key=…)` cached den Wert eines
+eingebetteten Resolvers (z. B. `cache($(cmd))` oder
+`cache(golock(...))`): Bei einem Treffer wird der zwischengespeicherte
+Wert geliefert, bei einem Miss wird unter einer Sperre pro Wert
+abgerufen (gleichzeitige Prozesse warten, statt erneut abzurufen);
+`ttl=` Standard ist `forever`; `key=` pinnt den Eintrag (das Ändern des
+eingebetteten Ausdrucks invalidiert einen gepinnten Schlüssel nicht) —
+sonst invalidiert das Ändern des Ausdrucks automatisch.
+`cache(generateOtp(...))` wird abgelehnt — Einmal-Passwörter werden
+niemals gecacht. `GOLOCK_CACHE_KEY` (256-Bit-Hexadezimal) setzt einen
+dauerhaften Disk-Cache; ohne ihn ist der Cache nur im Speicher.
 
 ## Schema-Format
 
