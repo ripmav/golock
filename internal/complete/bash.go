@@ -96,7 +96,9 @@ func bashScript(name string, levels []Level) string {
         fi
         case "$w" in
             -*)
-                w="${w%%%%=*}"
+                # Attached-value rule: skip the following word only when
+                # the RAW token is a value flag — an attached --flag=value
+                # consumes no following word, so never strip at '='.
                 if %[2]s_is_value_flag "$path" "$w"; then
                     skip=1
                 fi

@@ -100,6 +100,7 @@ jobs:
           check "root short flags" -h golock -
           check "load flag" --filter golock load --
           check "3-level group" add golock proxy grant ad
+          check "attached value" --filter golock load --filter=x -
           COMP_WORDS=(golock load --filter x); COMP_CWORD=3
           _golock_complete
           if [ "${#COMPREPLY[@]}" -ne 0 ]; then
@@ -130,6 +131,9 @@ jobs:
           words=(golock load --filter x); CURRENT=4; _golock
           words=(golock proxy grant ad); CURRENT=4; _golock
           print "zsh: OK widget runs (candidates above; value-skip silent)"
+          out=$(words=(golock load --filter=x -); CURRENT=4; _golock)
+          [[ "$out" == *--filter* ]] || { print "zsh: FAIL attached value: $out" >&2; exit 1 }
+          print "zsh: OK attached-value token completes the level"
           SMOKE
           zsh -f "$d/zsh-smoke.zsh" "$d"
       - name: Install fish
@@ -153,6 +157,9 @@ jobs:
           set -l vals (__golock_complete golock load --filter)
           test (count $vals) -eq 0; or begin; echo "fish: FAIL value-skip: $vals" >&2; exit 1; end
           echo "fish: OK value position completes nothing"
+          set -l av (__golock_complete golock load --filter=x -)
+          string match -q -- "--filter" -- $av; or begin; echo "fish: FAIL attached value: $av" >&2; exit 1; end
+          echo "fish: OK attached-value token completes the level"
           set -l e2e (complete -C "golock pro")
           string match -q -- "proxy" -- $e2e; or begin; echo "fish: FAIL complete -C: $e2e" >&2; exit 1; end
           echo "fish: OK complete -C golock pro -> $e2e"
@@ -184,5 +191,9 @@ jobs:
           Write-Output "pwsh: OK TabExpansion2 golock -- -> $($texts3 -join ', ')"
           if (@(TabExpansion2 -inputScript "golock load --filter x" -cursorColumn 22).CompletionMatches.Count -ne 0) { throw "pwsh: FAIL value-skip" }
           Write-Output "pwsh: OK TabExpansion2 value position -> empty"
+          $r4 = TabExpansion2 -inputScript "golock load --filter=x -" -cursorColumn 24
+          $texts4 = @($r4.CompletionMatches.CompletionText)
+          if ($texts4 -notcontains "--filter") { throw "pwsh: FAIL attached value: $($texts4 -join ', ')" }
+          Write-Output "pwsh: OK TabExpansion2 attached-value -> $($texts4 -join ', ')"
           SMOKE
           pwsh -NoProfile -File "$d/pwsh-smoke.ps1"

@@ -120,8 +120,10 @@ Register-ArgumentCompleter -CommandName 'golock' -ScriptBlock {
         if ($skip) { $skip = $false; continue }
         $w = [string]$w
         if ($w.StartsWith('-')) {
-            $fw = $w.Split('=')[0]
-            if (Get-GolockIsValueFlag $path $fw) { $skip = $true }
+            # Attached-value rule: skip the following word only when
+            # the RAW token is a value flag — an attached --flag=value
+            # consumes no following word, so never strip at '='.
+            if (Get-GolockIsValueFlag $path $w) { $skip = $true }
         } elseif (Get-GolockIsCommand $path $w) {
             if ($path) { $path = "$path $w" } else { $path = $w }
         }

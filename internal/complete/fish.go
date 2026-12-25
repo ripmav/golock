@@ -72,8 +72,10 @@ function %[2]s_complete --description 'Walk the command-line tokens and emit the
             continue
         end
         if string match -q -- '-*' $w
-            set -l fw (string replace -r '=.*' '' -- $w)
-            if %[2]s_is_value_flag "$path" "$fw"
+            # Attached-value rule: skip the following word only when
+            # the RAW token is a value flag — an attached --flag=value
+            # consumes no following word, so never strip at '='.
+            if %[2]s_is_value_flag "$path" "$w"
                 set skip 1
             end
         else if %[2]s_is_command "$path" "$w"

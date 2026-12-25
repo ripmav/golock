@@ -61,8 +61,10 @@ function __golock_complete --description 'Walk the command-line tokens and emit 
             continue
         end
         if string match -q -- '-*' $w
-            set -l fw (string replace -r '=.*' '' -- $w)
-            if __golock_is_value_flag "$path" "$fw"
+            # Attached-value rule: skip the following word only when
+            # the RAW token is a value flag — an attached --flag=value
+            # consumes no following word, so never strip at '='.
+            if __golock_is_value_flag "$path" "$w"
                 set skip 1
             end
         else if __golock_is_command "$path" "$w"

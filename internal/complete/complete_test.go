@@ -120,6 +120,43 @@ func TestGenerateDeterministic(t *testing.T) {
 	}
 }
 
+// TestGenerateAttachedValueRule pins the attached-value (--flag=value)
+// rule of bug round 1 (finding 2): the walk skips the following word
+// only when the RAW token is a value flag — an attached --flag=value
+// consumes no following word, so no generator may strip at '='. (The
+// pre-round script strips were live in ALL four generators — the bash/zsh
+// source line w="${w%%%%=*}" renders to "${w%%=*}" through fmt.Fprintf's
+// %% unescaping — and over-skipped the attached form: kong's attached
+// form consumes no following word.) The generated scripts must therefore
+// contain no strip expression and must document the rule; the behavioural
+// pin (a --flag=value token through the real shells) lives in the CI
+// smoke job (.github/workflows/test.yml, completion job).
+func TestGenerateAttachedValueRule(t *testing.T) {
+	t.Parallel()
+	k := fixtureKong(t)
+	strips := map[string]string{
+		Bash:       `w="${w%%=*}"`,
+		Zsh:        `w="${w%%=*}"`,
+		Fish:       `string replace -r '=.*'`,
+		Powershell: `$w.Split('=')[0]`,
+	}
+	for _, shell := range Shells {
+		t.Run(shell, func(t *testing.T) {
+			t.Parallel()
+			got, err := Generate(shell, k)
+			if err != nil {
+				t.Fatalf("Generate(%s): %v", shell, err)
+			}
+			if strip := strips[shell]; strings.Contains(got, strip) {
+				t.Errorf("generated %s script contains an attached-value strip (%s)", shell, strip)
+			}
+			if !strings.Contains(got, "Attached-value rule") {
+				t.Errorf("generated %s script does not document the raw-token attached-value rule", shell)
+			}
+		})
+	}
+}
+
 // TestGenerateUnsupportedShell: an invalid shell errors listing the four
 // valid values (WP E12S2 A1).
 func TestGenerateUnsupportedShell(t *testing.T) {

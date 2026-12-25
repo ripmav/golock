@@ -102,8 +102,10 @@ Register-ArgumentCompleter -CommandName '%[1]s' -ScriptBlock {
         if ($skip) { $skip = $false; continue }
         $w = [string]$w
         if ($w.StartsWith('-')) {
-            $fw = $w.Split('=')[0]
-            if (%[2]sIsValueFlag $path $fw) { $skip = $true }
+            # Attached-value rule: skip the following word only when
+            # the RAW token is a value flag — an attached --flag=value
+            # consumes no following word, so never strip at '='.
+            if (%[2]sIsValueFlag $path $w) { $skip = $true }
         } elseif (%[2]sIsCommand $path $w) {
             if ($path) { $path = "$path $w" } else { $path = $w }
         }
