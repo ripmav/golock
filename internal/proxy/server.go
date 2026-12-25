@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,25 +22,50 @@ import (
 	"time"
 )
 
+// runtimeState is the atomically swappable runtime surface of a
+// Server: the policy and the secrets derived from it. Hot reload
+// (E11S2) swaps the whole state at once; readers always see a
+// consistent policy/secrets/scrub combination.
+type runtimeState struct {
+	policy       *Policy
+	secrets      map[string]string
+	scrubSecrets map[string]string
+	scrubOrdered []string
+}
+
 // Server is the credential-broker proxy. It terminates child
 // connections (CONNECT + plain HTTP), mints per-host certificates from
 // the ephemeral CA for the MITM leg, applies the rules engine and the
-// substitution at the network boundary, and scrubs small response
-// bodies (defense in depth). Secrets are held in memory only.
+// substitution at the network boundary, gates approvals, writes the
+// per-session audit log and scrubs small response bodies (defense in
+// depth). Secrets are held in memory only.
 type Server struct {
-	policy    *Policy
+	rt        atomic.Pointer[runtimeState]
 	ca        *CA
 	minter    *CertMinter
-	secrets   map[string]string // key → resolved value (memory only)
 	publicFn  func(string) bool
 	transport *http.Transport
 	bodyLimit int64
 	scrubMax  int64
-	// scrubSecrets/scrubOrdered: secret → placeholder for response
-	// scrubbing (all sensitive items).
-	scrubSecrets map[string]string
-	scrubOrdered []string
-	warn         func(format string, args ...any)
+	warn      func(format string, args ...any)
+
+	// audit is the per-session audit log (nil disables auditing).
+	audit *AuditLogger
+	// sessionID tags audit entries.
+	sessionID string
+	// provider is the approval provider (nil = fail-closed: every
+	// approval-required request is denied unless a standing grant
+	// covers it).
+	provider ApprovalProvider
+	// grants is the standing-grant store (nil disables standing
+	// grants).
+	grants *GrantStore
+
+	// statusHostPort, when set (daemon mode), enables the loopback
+	// status endpoint: GET daemonStatusPath with Host equal to the
+	// daemon's own address answers the session ID (liveness probe).
+	// Child requests carry other Hosts and never hit it.
+	statusHostPort string
 
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
@@ -47,6 +73,9 @@ type Server struct {
 	httpSrv  *http.Server
 	listener net.Listener
 }
+
+// state returns the current runtime state.
+func (s *Server) state() *runtimeState { return s.rt.Load() }
 
 // ServerOptions configures a Server. The zero value is not useful:
 // Policy is required (Secrets may be an empty map).
@@ -73,6 +102,18 @@ type ServerOptions struct {
 	Warn func(format string, args ...any)
 	// CA reuses an existing ephemeral CA (tests); nil generates one.
 	CA *CA
+	// Audit is the per-session audit log (nil disables auditing; the
+	// log records request coordinates and decisions, never values).
+	Audit *AuditLogger
+	// SessionID tags audit entries (the durable session record ID).
+	SessionID string
+	// Provider is the approval provider for approval-required rules
+	// (nil = fail-closed: requests requiring an approval are denied
+	// unless a standing grant covers them).
+	Provider ApprovalProvider
+	// Grants is the standing-grant store (nil disables standing
+	// grants; only the provider path can then approve).
+	Grants *GrantStore
 }
 
 // NewServer builds a Server. The ephemeral CA is generated per server
@@ -115,21 +156,19 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		pool = sysPool
 	}
 	s := &Server{
-		policy:       opts.Policy,
-		ca:           ca,
-		minter:       NewCertMinter(ca),
-		secrets:      opts.Secrets,
-		publicFn:     publicFn,
-		bodyLimit:    bodyLimit,
-		scrubMax:     scrubMax,
-		warn:         opts.Warn,
-		conns:        map[net.Conn]struct{}{},
-		scrubSecrets: map[string]string{},
+		ca:        ca,
+		minter:    NewCertMinter(ca),
+		publicFn:  publicFn,
+		bodyLimit: bodyLimit,
+		scrubMax:  scrubMax,
+		warn:      opts.Warn,
+		conns:     map[net.Conn]struct{}{},
+		audit:     opts.Audit,
+		sessionID: opts.SessionID,
+		provider:  opts.Provider,
+		grants:    opts.Grants,
 	}
-	if s.secrets == nil {
-		s.secrets = map[string]string{}
-	}
-	s.scrubSecrets, s.scrubOrdered = opts.Policy.ScrubMap(opts.Secrets)
+	s.setRuntime(opts.Policy, opts.Secrets)
 	s.transport = &http.Transport{
 		// Direct connection: the proxy dials upstreams itself.
 		Proxy: nil,
@@ -155,8 +194,31 @@ func NewServer(opts ServerOptions) (*Server, error) {
 // PEM).
 func (s *Server) CA() *CA { return s.ca }
 
-// Policy returns the server's policy.
-func (s *Server) Policy() *Policy { return s.policy }
+// Policy returns the server's current policy.
+func (s *Server) Policy() *Policy { return s.state().policy }
+
+// setRuntime installs a policy + secrets as the current runtime state
+// (deriving the scrub map).
+func (s *Server) setRuntime(policy *Policy, secrets map[string]string) {
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	scrubSecrets, scrubOrdered := policy.ScrubMap(secrets)
+	s.rt.Store(&runtimeState{
+		policy:       policy,
+		secrets:      secrets,
+		scrubSecrets: scrubSecrets,
+		scrubOrdered: scrubOrdered,
+	})
+}
+
+// Swap hot-swaps the policy and secrets (E11S2 hot reload). Callers
+// MUST gate the swap (CheckReload: reload mode + unchanged schema
+// fingerprint); the swap itself is atomic — in-flight requests keep
+// the state they evaluated against.
+func (s *Server) Swap(policy *Policy, secrets map[string]string) {
+	s.setRuntime(policy, secrets)
+}
 
 // Serve serves the proxy on ln until Close is called.
 func (s *Server) Serve(ln net.Listener) error {
@@ -213,9 +275,18 @@ func (s *Server) untrack(c net.Conn) {
 	delete(s.conns, c)
 }
 
-// ServeHTTP dispatches proxy requests: CONNECT (HTTPS) and absolute-
-// form plain HTTP.
+// setStatusHostPort enables the daemon status endpoint for the given
+// listener address (called before Serve; no concurrent reader yet).
+func (s *Server) setStatusHostPort(hostPort string) { s.statusHostPort = hostPort }
+
+// ServeHTTP dispatches proxy requests: the daemon status probe, CONNECT
+// (HTTPS) and absolute-form plain HTTP.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.statusHostPort != "" && r.Method == http.MethodGet && r.URL.Path == daemonStatusPath && r.Host == s.statusHostPort {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, "{\"sessionId\":%q}\n", s.sessionID)
+		return
+	}
 	if r.Method == http.MethodConnect {
 		s.handleConnect(w, r)
 		return
@@ -234,22 +305,27 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	hostPort := net.JoinHostPort(host, port)
 
+	st := s.state()
 	switch {
-	case s.policy.HostBlocked(host):
+	case st.policy.HostBlocked(host):
+		s.auditRecord(AuditEntry{Host: host, Method: "CONNECT", Path: "/-", Decision: AuditBlock, Reason: "host blocked by rule"})
 		http.Error(w, "proxy: host blocked by rule", http.StatusForbidden)
 		return
-	case s.policy.Egress() == EgressStrict && !s.policy.MatchHost(host):
+	case st.policy.Egress() == EgressStrict && !st.policy.MatchHost(host):
+		s.auditRecord(AuditEntry{Host: host, Method: "CONNECT", Path: "/-", Decision: AuditStrictDeny, Reason: "egress strict, no rule matches host"})
 		http.Error(w, "proxy: egress strict, no rule matches host", http.StatusForbidden)
 		return
 	case !s.publicFn(host):
 		// Non-public host: never MITM, never inject. Tunnel blindly
 		// (the child talks TLS to the real host with its
 		// placeholders; no secret crosses this boundary).
+		s.auditRecord(AuditEntry{Host: host, Method: "CONNECT", Path: "/-", Decision: AuditTunnel, Reason: "non-public host, blind tunnel"})
 		s.tunnel(w, hostPort)
 		return
-	case s.policy.Egress() == EgressPermissive && !s.policy.MatchHost(host):
+	case st.policy.Egress() == EgressPermissive && !st.policy.MatchHost(host):
 		// Permissive, unmatched: tunnel blindly; placeholders pass
 		// through untouched.
+		s.auditRecord(AuditEntry{Host: host, Method: "CONNECT", Path: "/-", Decision: AuditTunnel, Reason: "no matching rule, blind tunnel"})
 		s.tunnel(w, hostPort)
 		return
 	}
@@ -332,18 +408,44 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 	reqPath := CanonicalizePath(r.URL.Path)
 	// On a MITM leg the request URL is origin-form (no host); the
 	// authoritative host is the CONNECT target.
-	dec := s.policy.Evaluate(r.Method, strings.ToLower(HostnameOrAddr(hostPort)), reqPath)
+	host := strings.ToLower(HostnameOrAddr(hostPort))
+	st := s.state()
+	dec := st.policy.Evaluate(r.Method, host, reqPath)
 
 	switch {
 	case dec.Block:
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, Decision: AuditBlock, Reason: "blocked by rule"})
 		http.Error(w, "proxy: blocked by rule", http.StatusForbidden)
 		return
 	case dec.StrictDeny:
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, Decision: AuditStrictDeny, Reason: "egress strict, no matching rule"})
 		http.Error(w, "proxy: egress strict, no matching rule", http.StatusForbidden)
 		return
 	}
 
-	secrets := s.policy.SecretMapForKeys(dec.Keys, s.secrets)
+	// Read + hash the body AS RECEIVED (placeholders and all): the
+	// audit binding and the approval request bind the exact request.
+	// The body is restored for the substitution path.
+	var bodyHash string
+	if r.Body != nil {
+		data, err := io.ReadAll(io.LimitReader(r.Body, auditBodyLimit+1))
+		if err != nil {
+			http.Error(w, "proxy: cannot read request body", http.StatusBadRequest)
+			return
+		}
+		bodyHash = HashRequestBody(data)
+		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), r.Body))
+	}
+
+	// Approval gate (E11S2): fail-closed — without an approval the
+	// request is refused BEFORE any secret is substituted.
+	if approved, ruleID, reason := s.checkApproval(r, dec, host, reqPath, bodyHash); !approved {
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleID, Decision: AuditApprovalDenied, Reason: reason})
+		http.Error(w, "proxy: approval required", http.StatusForbidden)
+		return
+	}
+
+	secrets := st.policy.SecretMapForKeys(dec.Keys, st.secrets)
 	mutator := NewRequestMutator(secrets, dec.Targets)
 	if err := mutator.Apply(r, s.bodyLimit); err != nil {
 		if errors.Is(err, ErrTargetConflict) {
@@ -354,6 +456,7 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 		}
 		return
 	}
+	s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleIDs(dec), Decision: AuditAllow, Keys: slices.Clone(dec.Keys)})
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -376,7 +479,8 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 // scrubMax are skipped with a warning (documented gap — response
 // headers and protocol upgrades are out of scrubbing scope).
 func (s *Server) scrubResponse(resp *http.Response) error {
-	if len(s.scrubOrdered) == 0 {
+	st := s.state()
+	if len(st.scrubOrdered) == 0 {
 		return nil
 	}
 	host := ""
@@ -394,7 +498,7 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 		// holdback (internal/streamredact design) instead of skipping.
 		// The scrubbed length is unknown, so drop the announced framing
 		// and let the server re-frame the response.
-		resp.Body = newScrubReader(resp.Body, s.scrubOrdered, s.scrubSecrets)
+		resp.Body = newScrubReader(resp.Body, st.scrubOrdered, st.scrubSecrets)
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 		return nil
@@ -416,7 +520,7 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 		resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), resp.Body))
 		return nil
 	}
-	scrubbed := ScrubBody(s.scrubOrdered, s.scrubSecrets, data)
+	scrubbed := ScrubBody(st.scrubOrdered, st.scrubSecrets, data)
 	// The body length may change: keep the announced Content-Length in
 	// sync (a stale header makes the server reset the connection).
 	resp.Header.Set("Content-Length", strconv.Itoa(len(scrubbed)))
@@ -427,6 +531,96 @@ func (s *Server) scrubResponse(resp *http.Response) error {
 
 // scrubChunk is the read chunk size of the streaming scrubber.
 const scrubChunk = 32 << 10
+
+// auditBodyLimit bounds the request body HashRequestBody hashes in
+// full; larger bodies are recorded as "oversize" (the body hash is an
+// audit/approval binding, not a completeness guarantee).
+const auditBodyLimit = 64 << 10
+
+// auditRecord logs one entry (a nil audit log disables auditing);
+// logging failures are warnings — the broker never dies over a full
+// disk, but the finding is surfaced.
+func (s *Server) auditRecord(e AuditEntry) {
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Log(e); err != nil {
+		s.warn("audit log: %v", err)
+	}
+}
+
+// ruleIDs renders the matched rule IDs for the audit trail.
+func ruleIDs(dec Decision) string {
+	if len(dec.Matched) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(dec.Matched))
+	for _, r := range dec.Matched {
+		ids = append(ids, r.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// checkApproval enforces the approval gate for one request (E11S2).
+// EVERY matched approval rule must approve: dec.Keys is the union of
+// the matched rules' keys, so an approval for one rule never carries
+// the secrets of a stricter rule — any denial denies the request. A
+// once-grant is consumed only after every rule has approved (a denied
+// request must not burn it; the consumption is durable — a persist
+// failure denies). The provider path is FAIL-CLOSED: a nil provider, a
+// provider error or a provider denial all deny. The returned reason is
+// value-free (audit + error messages).
+func (s *Server) checkApproval(r *http.Request, dec Decision, host, reqPath, bodyHash string) (approved bool, ruleID, reason string) {
+	var pendingOnce []Grant
+	// queuedOnce guards against duplicate consumption: two
+	// structurally identical rules compile to the SAME rule ID (the
+	// ID excludes neither the duplication nor identical fields), so
+	// both copies land in dec.Matched and Match returns the SAME
+	// once-grant for both. Queueing the grant twice would make the
+	// second Consume see it already used and DENY a legitimate
+	// request; each grant key is consumed at most once.
+	queuedOnce := map[string]bool{}
+	for _, rule := range dec.Matched {
+		if rule.Approval == nil || !rule.Approval.Enabled {
+			continue
+		}
+		req := NewApprovalRequest(rule.ID, *rule.Approval, r.Method, host, reqPath, bodyHash, time.Now())
+		if s.grants != nil {
+			if g, ok := s.grants.Match(req, s.sessionID, time.Now()); ok {
+				if g.Lifetime == ApprovalOnce {
+					// Consumption is deferred until every rule has
+					// approved; a duplicated rule ID must not queue
+					// the same grant key twice.
+					if !queuedOnce[g.Key] {
+						queuedOnce[g.Key] = true
+						pendingOnce = append(pendingOnce, g)
+					}
+				}
+				continue
+			}
+		}
+		if s.provider == nil {
+			return false, rule.ID, "no approval provider available (fail-closed)"
+		}
+		ok, err := s.provider.Approve(r.Context(), req)
+		if err != nil {
+			return false, rule.ID, "approval provider unavailable (fail-closed)"
+		}
+		if !ok {
+			return false, rule.ID, "approval provider denied"
+		}
+	}
+	// Every matched approval rule approved: consume the deferred
+	// once-grants. A consumption failure (revoked in the meantime,
+	// concurrently used, or not persistable) denies the request —
+	// fail-closed.
+	for _, g := range pendingOnce {
+		if !s.grants.Consume(g.Key) {
+			return false, g.RuleID, "once grant could not be consumed (revoked, concurrently used or not persistable)"
+		}
+	}
+	return true, "", ""
+}
 
 // scrubReader stream-scrubs known secrets out of a response body of
 // unknown length (chunked). It mirrors the internal/streamredact
@@ -565,15 +759,38 @@ func (s *Server) handlePlain(w http.ResponseWriter, r *http.Request) {
 	// Request-level policy evaluation (same engine as the MITM leg).
 	// dec.Keys is deliberately ignored: plain HTTP is never
 	// substituted, only refused.
-	dec := s.policy.Evaluate(r.Method, strings.ToLower(host), CanonicalizePath(r.URL.Path))
+	st := s.state()
+	reqPath := CanonicalizePath(r.URL.Path)
+	dec := st.policy.Evaluate(r.Method, strings.ToLower(host), reqPath)
 	switch {
-	case dec.Block || s.policy.HostBlocked(host):
+	case dec.Block || st.policy.HostBlocked(host):
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, Decision: AuditBlock, Reason: "blocked by rule"})
 		http.Error(w, "proxy: blocked by rule", http.StatusForbidden)
 		return
-	case dec.StrictDeny || (s.policy.Egress() == EgressStrict && !s.policy.MatchHost(host)):
+	case dec.StrictDeny || (st.policy.Egress() == EgressStrict && !st.policy.MatchHost(host)):
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, Decision: AuditStrictDeny, Reason: "egress strict, no rule matches host"})
 		http.Error(w, "proxy: egress strict, no rule matches host", http.StatusForbidden)
 		return
 	}
+	// Approval gate (E11S2): the same fail-closed gate as the MITM leg
+	// (a rule's approval requirement cannot be bypassed over plain
+	// HTTP).
+	var bodyHash string
+	if r.Body != nil {
+		data, err := io.ReadAll(io.LimitReader(r.Body, auditBodyLimit+1))
+		if err != nil {
+			http.Error(w, "proxy: cannot read request body", http.StatusBadRequest)
+			return
+		}
+		bodyHash = HashRequestBody(data)
+		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(data), r.Body))
+	}
+	if approved, ruleID, reason := s.checkApproval(r, dec, strings.ToLower(host), reqPath, bodyHash); !approved {
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleID, Decision: AuditApprovalDenied, Reason: reason})
+		http.Error(w, "proxy: approval required", http.StatusForbidden)
+		return
+	}
+	s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleIDs(dec), Decision: AuditAllow})
 	rp := &httputil.ReverseProxy{
 		// The URL is already absolute (plain-HTTP proxy request); no
 		// rewriting needed.

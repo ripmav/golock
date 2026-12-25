@@ -30,7 +30,8 @@ PROXY_PLAIN=visible
 
 // runProxyFixture executes the proxy command through the full CLI
 // stack against a temp dir holding the given fixture; flags go before
-// the -- separator, the child command after it.
+// the -- separator, the child command after it. The proxy state root
+// is a temp dir (sessions/audit never touch the real user state).
 func runProxyFixture(t *testing.T, fixture string, flags, cmd []string) (code int, stdout, stderr string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -40,7 +41,7 @@ func runProxyFixture(t *testing.T, fixture string, flags, cmd []string) (code in
 	var outBuf, errBuf bytes.Buffer
 	reg := cli.NewRegistry()
 	reg.Register(NewProxyCommand(&outBuf, &errBuf))
-	full := append([]string{"proxy", "run", "--path", dir}, flags...)
+	full := append([]string{"proxy", "run", "--path", dir, "--state-dir", filepath.Join(t.TempDir(), "state")}, flags...)
 	full = append(full, append([]string{"--"}, cmd...)...)
 	code = cli.New(reg).Run(full, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String()

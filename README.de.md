@@ -104,7 +104,13 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
-| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). |
+| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). Schreibt eine dauerhafte Session + Audit-Log; bindet an einen laufenden Daemon fürs Verzeichnis, wenn einer existiert. |
+| `proxy start [--path PATH]` | Den Hintergrund-Daemon für ein Verzeichnis starten (dauerhafte Session, Audit-Log, standing grants). |
+| `proxy stop [--path PATH]` | Den Daemon stoppen (Session beendet, State bereinigt). |
+| `proxy status [--path PATH]` | Session-/Daemon-Status anzeigen (Egress, Reload-Modus, Schema-Fingerprint). |
+| `proxy audit [--path PATH]` | Das Session-Audit-Log anzeigen (Koordinaten + Entscheidungen, niemals Werte; `--tail`, `--json`). |
+| `proxy reload [--path PATH]` | Den Daemon hot-reloaden — nur von einem menschlichen Terminal (Agent-Reloads werden abgelehnt und protokolliert); der Schema-Fingerprint muss unverändert sein. |
+| `proxy grant add/list/revoke` | Stehende Freigabe-Grants verwalten (Lebensdauern `once`/`session`/`duration`, Granularität host/endpoint/request, begrenzt durch das `maxDuration` der Regel). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 

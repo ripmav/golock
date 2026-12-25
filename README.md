@@ -104,7 +104,13 @@ API_KEY=golock("Enter API key")
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
 | `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
-| `proxy run <cmd> …` | Run a command under the credential-broker proxy: the child gets placeholders instead of secrets; real values are injected only at the network boundary into verified public TLS hosts (ephemeral in-memory CA, per-host certificates; `--redact`). |
+| `proxy run <cmd> …` | Run a command under the credential-broker proxy: the child gets placeholders instead of secrets; real values are injected only at the network boundary into verified public TLS hosts (ephemeral in-memory CA, per-host certificates; `--redact`). Records a durable session + audit log; attaches to a running daemon for the directory when one exists. |
+| `proxy start [--path PATH]` | Start the background proxy daemon for a directory (durable session, audit log, standing grants). |
+| `proxy stop [--path PATH]` | Stop the daemon (session ended, state cleaned). |
+| `proxy status [--path PATH]` | Show the session/daemon status (egress, reload mode, schema fingerprint). |
+| `proxy audit [--path PATH]` | Show the session audit log (coordinates + decisions, never values; `--tail`, `--json`). |
+| `proxy reload [--path PATH]` | Hot reload the daemon — human terminal only (agent reloads are refused and logged); the schema fingerprint must be unchanged. |
+| `proxy grant add/list/revoke` | Manage standing approval grants (lifetimes `once`/`session`/`duration`, granularity host/endpoint/request, capped by the rule's `maxDuration`). |
 
 Every command documents itself: `golock <command> --help`.
 
