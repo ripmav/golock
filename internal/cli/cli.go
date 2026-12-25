@@ -49,6 +49,13 @@ type Command struct {
 	// command itself (e.g. ["grant", "add"]). When set, App.Run calls
 	// it instead of Run. Panics are converted like in Run.
 	RunPath func(args any, selected []string) error
+	// RunGrammar is the alternative to Run/RunPath for commands that
+	// need the kong grammar model itself (WP E12S2: the `complete`
+	// command generating shell completion scripts): it receives the
+	// parsed Args plus the *kong.Kong whose Model field is the grammar
+	// tree. The three run hooks are mutually exclusive; when more than
+	// one is set, RunGrammar wins. Panics are converted like in Run.
+	RunGrammar func(args any, k *kong.Kong) error
 }
 
 // Registry holds the registered commands; commands become part of the
@@ -139,7 +146,7 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "%s: missing command\n", AppName)
 		return 1
 	}
-	if cmd.Run == nil && cmd.RunPath == nil {
+	if cmd.Run == nil && cmd.RunPath == nil && cmd.RunGrammar == nil {
 		_, _ = fmt.Fprintf(stderr, "%s: command %q is not implemented\n", AppName, cmd.Name)
 		return 1
 	}
@@ -155,17 +162,21 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) (code int) {
 	return 0
 }
 
-// runCommand dispatches the selected command: RunPath (command groups
-// with nested subcommands; see Command.RunPath) or Run. A panic inside
-// the command implementation becomes an error — App.Run's "never
-// panics" contract: a buggy registered command is reported like any
-// other error instead of crashing with a stack trace.
+// runCommand dispatches the selected command: RunGrammar (grammar-aware
+// commands; see Command.RunGrammar), RunPath (command groups with nested
+// subcommands; see Command.RunPath) or Run. A panic inside the command
+// implementation becomes an error — App.Run's "never panics" contract: a
+// buggy registered command is reported like any other error instead of
+// crashing with a stack trace.
 func runCommand(cmd *Command, ctx *kong.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("command %q panicked: %v", cmd.Name, r)
 		}
 	}()
+	if cmd.RunGrammar != nil {
+		return cmd.RunGrammar(cmd.Args, ctx.Kong)
+	}
 	if cmd.RunPath == nil {
 		return cmd.Run(cmd.Args)
 	}
