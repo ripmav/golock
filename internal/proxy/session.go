@@ -124,6 +124,11 @@ type DaemonInfo struct {
 	SessionID string `json:"sessionId"`
 	// StartedAt is the daemon start time (UTC).
 	StartedAt time.Time `json:"startedAt"`
+	// Tunnel is the --expose listener address (ws://host:port/tunnel)
+	// when the daemon exposes the tunnel (E11S4); empty when the
+	// daemon is loopback-only. The address is NOT a secret; the
+	// data-plane token never appears here (leak-tested).
+	Tunnel string `json:"tunnel,omitempty"`
 }
 
 // SessionStore is the on-disk state of one project directory: the
@@ -198,6 +203,14 @@ func (s *SessionStore) GrantsFile() string { return filepath.Join(s.dirPath(), "
 
 // CAFile returns the daemon CA certificate path.
 func (s *SessionStore) CAFile() string { return filepath.Join(s.dirPath(), "ca.pem") }
+
+// DataPlaneTokenFile returns the data-plane token path (E11S4): the
+// bearer token authenticating the WebSocket tunnel of an --expose'd
+// proxy. It is a secret (0600) and is NEVER printed by `proxy status`
+// nor placed in a child environment (leak-tested).
+func (s *SessionStore) DataPlaneTokenFile() string {
+	return filepath.Join(s.dirPath(), "dataplane.token")
+}
 
 // DaemonLogFile returns the daemon process log path (stdout/stderr of
 // the background daemon; `proxy start` redirects them there).

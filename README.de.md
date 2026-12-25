@@ -104,14 +104,16 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
-| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). Schreibt eine dauerhafte Session + Audit-Log; bindet an einen laufenden Daemon fürs Verzeichnis, wenn einer existiert. |
-| `proxy start [--path PATH]` | Den Hintergrund-Daemon für ein Verzeichnis starten (dauerhafte Session, Audit-Log, standing grants). |
+| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). Schreibt eine dauerhafte Session + Audit-Log; bindet an einen laufenden Daemon fürs Verzeichnis, wenn einer existiert. `--sandbox=auto\|sandbox-exec\|docker\|podman` führt das Kind unter einer OS-Jail aus (Verfügbarkeit wird gemeldet, nie angenommen — ein fehlender Backend ist ein klarer Fehler); `--expose[=ADDR]` stellt den Proxy für entfernte Sandboxes über den authentifizierten WebSocket-Tunnel bereit; `--persist-ca` persistiert die CA (Schlüssel + Zertifikat, 0600) für stabiles Vertrauen über Runs hinweg — das dokumentierte Security-Tradingoff gegen den flüchtigen Default. |
+| `proxy start [--path PATH]` | Den Hintergrund-Daemon für ein Verzeichnis starten (dauerhafte Session, Audit-Log, standing grants; `--persist-ca`, `--expose[=ADDR]` gehen an den Daemon durch). |
 | `proxy stop [--path PATH]` | Den Daemon stoppen (Session beendet, State bereinigt). |
 | `proxy status [--path PATH]` | Session-/Daemon-Status anzeigen (Egress, Reload-Modus, Schema-Fingerprint). |
 | `proxy audit [--path PATH]` | Das Session-Audit-Log anzeigen (Koordinaten + Entscheidungen, niemals Werte; `--tail`, `--json`). |
 | `proxy reload [--path PATH]` | Den Daemon hot-reloaden — nur von einem menschlichen Terminal (Agent-Reloads werden abgelehnt und protokolliert); der Schema-Fingerprint muss unverändert sein. |
 | `proxy grant add/list/revoke` | Stehende Freigabe-Grants verwalten (Lebensdauern `once`/`session`/`duration`, Granularität host/endpoint/request, begrenzt durch das `maxDuration` der Regel). |
 | `proxy schemes` | Die registrierten Transform-Schemes anzeigen (`hmac-sha256`, `hmac-sha512`, `http-basic`; Plugin-Schemes über `RegisterProxyTransformScheme`). Transforms sind schema-gesteuert: `transform={scheme=…}` auf einer `@proxy`-Regel verbraucht das Credential an der Netzwerkgrenze — die Signatur deckt die endgültige ausgehende Anfrage ab, das Kind hält nur den Platzhalter. |
+| `proxy token issue\|show` | Das Data-Plane-Token ausstellen (0600, verweigert stille Rotation) und einsehen, das den `--expose`-Tunnel authentifiziert. Das Token erscheint nie in `proxy status` und erreicht nie eine Kind-Umgebung. |
+| `proxy tunnel --server URL` | Den Tunnel-Forwarder auf der Sandbox-Seite ausführen: ein lokaler Listener, der Kind-Verbindungen über den authentifizierten WebSocket-Tunnel an einen freigestellten Proxy bridged (`--token-stdin` oder `GOLOCK_PROXY_TUNNEL_TOKEN` — nie als Kommandozeile). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 

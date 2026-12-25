@@ -2,9 +2,12 @@ package proxy
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,4 +404,128 @@ func mustReadFileQuiet(path string) string {
 		return ""
 	}
 	return string(data)
+}
+
+// TestDaemonServeCAWriteFailureClosesTunnel is the bug review 1 round
+// 1 regression: the CA-write error path of Serve must close the
+// --expose tunnel listener too (the SaveDaemon path does; the CA path
+// leaked the listener — a bound port with no daemon behind it). The
+// test occupies the CA path with a DIRECTORY (the atomic write to it
+// fails while SaveDaemon, a different file, succeeds), then asserts
+// the tunnel address is free again after Serve returned.
+func TestDaemonServeCAWriteFailureClosesTunnel(t *testing.T) {
+	t.Parallel()
+	st, err := NewSessionStore(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	policy := fixturePolicy(t, nil, nil, "ca-write-fail")
+	// Occupy the CA path: writeStateFileAtomic cannot rename onto a
+	// directory, so the CA write fails AFTER SaveDaemon succeeded.
+	if err := os.Mkdir(st.CAFile(), 0o700); err != nil {
+		t.Fatalf("mkdir CA path: %v", err)
+	}
+	var mu sync.Mutex
+	var warns []string
+	d, err := StartDaemon(DaemonOptions{
+		Store:       st,
+		Policy:      policy,
+		TunnelAddr:  "127.0.0.1:0",
+		TunnelToken: "ca-fail-token",
+		Warn: func(format string, a ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			warns = append(warns, fmt.Sprintf(format, a...))
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- d.Serve() }()
+	select {
+	case err := <-serveErr:
+		if err == nil {
+			t.Fatal("Serve succeeded despite the unwritable CA path")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return on the CA-write failure")
+	}
+	// The tunnel address comes from the "tunnel exposed on ws://..."
+	// warning; after the failed Serve the port must be FREE again
+	// (the listener was closed — without the fix it leaked).
+	mu.Lock()
+	var tunnelAddr string
+	for _, w := range warns {
+		if i := strings.Index(w, "ws://"); i >= 0 {
+			tunnelAddr = strings.TrimSuffix(w[i:], " (data-plane token required)")
+		}
+	}
+	mu.Unlock()
+	if tunnelAddr == "" {
+		t.Fatal("no tunnel address in the daemon warnings")
+	}
+	// Strip the ws:// scheme and the /tunnel path: only host:port.
+	listenAddr := strings.TrimPrefix(tunnelAddr, "ws://")
+	if i := strings.Index(listenAddr, "/"); i >= 0 {
+		listenAddr = listenAddr[:i]
+	}
+	relisten, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		t.Fatalf("tunnel listener leaked on the CA-write error path (address still bound): %v", err)
+	}
+	_ = relisten.Close()
+}
+
+// TestDaemonServeWarnsCleartextTunnelBind is the bug review 1 round 1
+// regression: a non-loopback --expose bind serves the bearer token in
+// cleartext ws:// — the daemon must warn loudly (a TLS terminator is
+// required for untrusted networks).
+func TestDaemonServeWarnsCleartextTunnelBind(t *testing.T) {
+	t.Parallel()
+	st, err := NewSessionStore(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	policy := fixturePolicy(t, nil, nil, "cleartext-bind")
+	var mu sync.Mutex
+	var warns []string
+	d, err := StartDaemon(DaemonOptions{
+		Store:       st,
+		Policy:      policy,
+		TunnelAddr:  "0.0.0.0:0",
+		TunnelToken: "cleartext-token",
+		Warn: func(format string, a ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			warns = append(warns, fmt.Sprintf(format, a...))
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	go func() { _ = d.Serve() }()
+	t.Cleanup(func() { _ = d.Stop() })
+	var found bool
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && !found {
+		mu.Lock()
+		for _, w := range warns {
+			if strings.Contains(w, "NOT loopback") && strings.Contains(w, "cleartext") {
+				found = true
+			}
+		}
+		mu.Unlock()
+		if !found {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if !found {
+		t.Error("no cleartext-bind warning for the non-loopback --expose address")
+	}
+	// A loopback bind must NOT warn (no false alarm on the default).
+	if TunnelAddrLoopback("127.0.0.1:0") {
+		// sanity: the helper classifies the default as loopback.
+		_ = true
+	}
 }

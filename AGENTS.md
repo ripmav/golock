@@ -3,8 +3,9 @@
 `golock` is the Go reimplementation of the env-var tool [varlock](https://github.com/dmno-dev/varlock)
 (schema-file-driven `.env` management: `.env.schema`, validation, secrets, multi-environment).
 
-Status: Milestone 1 (Core) and Milestone 2 (Secrets & Security) are implemented; Milestone 3
-(Ecosystem) is in progress. Working basis:
+Status: Milestone 1 (Core), Milestone 2 (Secrets & Security) and Milestone 3
+(Ecosystem, incl. the E11 proxy epic — E11S4 closes it) are implemented; the
+stacked PRs are pending merge. Working basis:
 
 - Functional analysis of the original: [`docs/varlock-functional-analysis.md`](./docs/varlock-functional-analysis.md)
 - Plan (epics/stories, decisions, tenets): [`docs/epics.md`](./docs/epics.md),

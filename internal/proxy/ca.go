@@ -28,6 +28,7 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -35,15 +36,21 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 )
 
-// CA is an ephemeral, in-memory certificate authority for one proxy
-// run. The private key never leaves the process; only the certificate
-// PEM is handed to children (via the CA env var).
+// CA is a certificate authority for proxy runs: ephemeral by default
+// (in memory only; the private key never leaves the process) or
+// persistent via --persist-ca (the key is written 0600 to disk — the
+// documented security trade-off; see BundlePEM/LoadCAFromBundle).
+// Only the certificate PEM is handed to children (via the CA env var).
 type CA struct {
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
@@ -55,6 +62,11 @@ type CA struct {
 // ample.
 const (
 	defaultCAValidity = 30 * 24 * time.Hour
+	// persistedCAValidity is the validity of a --persist-ca CA: the
+	// point of persisting is stable trust across runs, so the CA gets
+	// a long window (documented trade-off — see
+	// docs/tasks/E11S4.log.md).
+	persistedCAValidity = 10 * 365 * 24 * time.Hour
 	// clockSkew accounts for small clock differences between parent
 	// and child.
 	clockSkew = time.Hour
@@ -62,19 +74,30 @@ const (
 
 // NewCA generates a fresh ephemeral CA (ECDSA P-256, self-signed,
 // in memory only).
-func NewCA() (*CA, error) {
+func NewCA() (*CA, error) { return newCA("golock ephemeral proxy CA", defaultCAValidity) }
+
+// NewPersistentCA generates a fresh PERSISTENT CA (same shape, long
+// validity, distinct common name): the --persist-ca surface. The key
+// is persisted by the caller (BundlePEM) — persisting the key is the
+// documented security trade-off vs the ephemeral default.
+func NewPersistentCA() (*CA, error) {
+	return newCA("golock proxy CA (persistent)", persistedCAValidity)
+}
+
+// newCA generates a self-signed ECDSA P-256 CA.
+func newCA(cn string, validity time.Duration) (*CA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("proxy: generating CA key: %w", err)
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: "golock ephemeral proxy CA"},
+		Subject:               pkix.Name{CommonName: cn},
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		NotBefore:             now.Add(-clockSkew),
-		NotAfter:              now.Add(defaultCAValidity),
+		NotAfter:              now.Add(validity),
 		SerialNumber:          randomSerial(),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -155,4 +178,159 @@ func randomSerial() *big.Int {
 
 func certToPEM(cert *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// BundlePEM returns the persistent-CA bundle: the PKCS#8 private key
+// followed by the certificate (PEM). The bundle IS the trust anchor
+// plus its signing capability — 0600 on disk, never printed, never
+// placed in a child environment (the ephemeral default exists exactly
+// to avoid persisting the key; --persist-ca is the documented
+// opt-in trade-off).
+func (ca *CA) BundlePEM() ([]byte, error) {
+	der, err := x509.MarshalPKCS8PrivateKey(ca.key)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: encoding the CA key: %w", err)
+	}
+	var b []byte
+	b = append(b, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
+	b = append(b, ca.certPEM...)
+	return b, nil
+}
+
+// LoadCAFromBundle parses a persistent-CA bundle (BundlePEM) and
+// verifies that the key and the certificate belong together (the
+// public keys must match — a mismatched pair would mint certificates
+// no child trusts).
+func LoadCAFromBundle(data []byte) (*CA, error) {
+	var keyDER, certDER []byte
+	rest := data
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		switch block.Type {
+		case "PRIVATE KEY":
+			if keyDER == nil {
+				keyDER = block.Bytes
+			}
+		case "CERTIFICATE":
+			if certDER == nil {
+				certDER = block.Bytes
+			}
+		}
+	}
+	if keyDER == nil || certDER == nil {
+		return nil, fmt.Errorf("proxy: CA bundle must carry a PRIVATE KEY and a CERTIFICATE block")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(keyDER)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: parsing the CA key: %w", err)
+	}
+	ecKey, ok := key.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("proxy: the CA bundle key is not ECDSA")
+	}
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: parsing the CA certificate: %w", err)
+	}
+	if !cert.IsCA {
+		return nil, fmt.Errorf("proxy: the CA bundle certificate is not a CA")
+	}
+	if err := cert.CheckSignatureFrom(cert); err != nil {
+		return nil, fmt.Errorf("proxy: the CA bundle certificate is not self-signed: %w", err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: encoding the CA public key: %w", err)
+	}
+	certPubDER, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("proxy: encoding the CA certificate key: %w", err)
+	}
+	if !bytes.Equal(pubDER, certPubDER) {
+		return nil, fmt.Errorf("proxy: the CA bundle key and certificate do not match")
+	}
+	return &CA{cert: cert, key: ecKey, certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})}, nil
+}
+
+// PersistentCAFile returns the shared persistent-CA path under the
+// state root: one CA per state root (not per project directory) — the
+// point of --persist-ca is stable trust ACROSS runs and projects.
+func PersistentCAFile(stateRoot string) string {
+	return filepath.Join(stateRoot, "ca-persistent.pem")
+}
+
+// LoadOrCreatePersistentCA loads the persistent CA from path, or
+// generates a fresh one and stores it (0600 — the bundle carries the
+// signing key). created reports whether a new CA was generated (the
+// caller surfaces it to the operator). The create is EXCLUSIVE and
+// ATOMIC (bug review 1 round 1): the bundle is written to a temp file
+// and published with an exclusive link (os.Link fails with EEXIST
+// when the target exists), so concurrent creators cannot diverge
+// (last-writer-wins would split the file from a running daemon's CA)
+// and readers never observe a partial bundle; a loser of the link
+// loads the winner's bundle.
+func LoadOrCreatePersistentCA(path string) (ca *CA, created bool, err error) {
+	data, rerr := os.ReadFile(path)
+	switch {
+	case rerr == nil:
+		loaded, lerr := LoadCAFromBundle(data)
+		if lerr != nil {
+			return nil, false, fmt.Errorf("proxy: loading the persistent CA %s: %w", path, lerr)
+		}
+		return loaded, false, nil
+	case !errors.Is(rerr, fs.ErrNotExist):
+		return nil, false, fmt.Errorf("proxy: reading the persistent CA %s: %w", path, rerr)
+	}
+	ca, err = NewPersistentCA()
+	if err != nil {
+		return nil, false, err
+	}
+	bundle, err := ca.BundlePEM()
+	if err != nil {
+		return nil, false, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, fmt.Errorf("proxy: creating the persistent CA directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return nil, false, fmt.Errorf("proxy: creating the persistent CA temporary file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // no-op after the successful link+remove below
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, false, fmt.Errorf("proxy: setting the persistent CA mode: %w", err)
+	}
+	if _, err := tmp.Write(bundle); err != nil {
+		_ = tmp.Close()
+		return nil, false, fmt.Errorf("proxy: writing the persistent CA temporary file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, false, fmt.Errorf("proxy: closing the persistent CA temporary file: %w", err)
+	}
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			// A concurrent creator published first: its bundle is
+			// complete (the link published it atomically) — load it.
+			data, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil, false, fmt.Errorf("proxy: reading the persistent CA %s: %w", path, rerr)
+			}
+			loaded, lerr := LoadCAFromBundle(data)
+			if lerr != nil {
+				return nil, false, fmt.Errorf("proxy: loading the persistent CA %s: %w", path, lerr)
+			}
+			return loaded, false, nil
+		}
+		return nil, false, fmt.Errorf("proxy: publishing the persistent CA %s: %w", path, err)
+	}
+	// The link published the bundle; drop the temp directory entry
+	// (the content lives on under path, mode 0600 with the inode).
+	return ca, true, nil
 }

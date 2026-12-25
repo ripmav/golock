@@ -23,7 +23,10 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"io"
+	"log"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -61,6 +64,14 @@ type DaemonOptions struct {
 	// check (the CLI wires a data-source mtime check). Required when
 	// AutoReloadInterval > 0.
 	SchemaChanged func() (bool, error)
+	// TunnelAddr binds the --expose tunnel listener (E11S4); ""
+	// disables the tunnel (loopback-only daemon). When set, the daemon
+	// serves the authenticated WebSocket tunnel on it.
+	TunnelAddr string
+	// TunnelToken is the data-plane token for the tunnel listener
+	// (required when TunnelAddr != "": the endpoint is fail-closed
+	// without one).
+	TunnelToken string
 }
 
 // Daemon is a running per-directory proxy daemon.
@@ -72,10 +83,14 @@ type Daemon struct {
 	schemaChanged func() (bool, error)
 	autoInterval  time.Duration
 	warn          func(format string, args ...any)
+	tunnelAddr    string
+	tunnelToken   string
 
-	mu      sync.Mutex
-	session *Session
-	closed  bool
+	mu        sync.Mutex
+	session   *Session
+	tunnelLn  net.Listener
+	tunnelSrv *http.Server
+	closed    bool
 }
 
 // StartDaemon creates the session record, the audit log and the
@@ -134,11 +149,16 @@ func StartDaemon(opts DaemonOptions) (*Daemon, error) {
 		autoInterval:  opts.AutoReloadInterval,
 		warn:          warn,
 		session:       sess,
+		tunnelAddr:    opts.TunnelAddr,
+		tunnelToken:   opts.TunnelToken,
 	}, nil
 }
 
 // Serve listens on a loopback port, publishes the daemon coordinates
 // and the CA certificate, and serves until Stop or a listener error.
+// With a configured TunnelAddr (E11S4 --expose) the daemon additionally
+// serves the authenticated WebSocket tunnel on it (the endpoint is
+// fail-closed without the data-plane token).
 func (d *Daemon) Serve() error {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -154,6 +174,40 @@ func (d *Daemon) Serve() error {
 		_ = ln.Close()
 		return fmt.Errorf("proxy: daemon port: %w", err)
 	}
+	// The --expose tunnel listener (optional): it serves ONLY the
+	// authenticated tunnel endpoint — no proxy semantics, no status
+	// path — on its own port.
+	var tunnelAddr string
+	if d.tunnelAddr != "" {
+		if d.tunnelToken == "" {
+			_ = ln.Close()
+			return fmt.Errorf("proxy: daemon --expose requires the data-plane token (proxy token issue)")
+		}
+		tln, terr := net.Listen("tcp", d.tunnelAddr)
+		if terr != nil {
+			_ = ln.Close()
+			return fmt.Errorf("proxy: daemon tunnel listen: %w", terr)
+		}
+		d.tunnelLn = tln
+		d.tunnelSrv = &http.Server{
+			Handler: &TunnelEndpoint{
+				ProxyURL: fmt.Sprintf("http://%s:%s", host, portStr),
+				Token:    d.tunnelToken,
+			},
+			ErrorLog: log.New(io.Discard, "", 0),
+		}
+		go func() { _ = d.tunnelSrv.Serve(tln) }()
+		tunnelAddr = "ws://" + tln.Addr().String() + "/tunnel"
+		d.warn("tunnel exposed on %s (data-plane token required)", tunnelAddr)
+		if !TunnelAddrLoopback(tln.Addr().String()) {
+			// Bug review 1 round 1: a non-loopback bind serves the
+			// bearer token (and all tunnel traffic) in cleartext ws://
+			// — a network MITM can sniff the token and take over the
+			// data plane. Warn loudly; the operator must put a TLS
+			// terminator (wss://) in front for untrusted networks.
+			d.warn("the --expose tunnel listener binds %s which is NOT loopback: the bearer token rides the cleartext ws:// upgrade and all tunneled traffic is plaintext — put a TLS terminator (wss:// on the tunnel clients) in front before exposing this to any untrusted network", tln.Addr())
+		}
+	}
 	d.mu.Lock()
 	sessID := d.session.ID
 	d.mu.Unlock()
@@ -163,8 +217,10 @@ func (d *Daemon) Serve() error {
 		Port:      port,
 		SessionID: sessID,
 		StartedAt: time.Now().UTC(),
+		Tunnel:    tunnelAddr,
 	}); err != nil {
 		_ = ln.Close()
+		_ = d.closeTunnel()
 		return err
 	}
 	// The CA certificate is published for attaching children (0600;
@@ -173,6 +229,10 @@ func (d *Daemon) Serve() error {
 	if err := writeStateFileAtomic(d.store.CAFile(), d.server.CA().PEM()); err != nil {
 		_ = d.store.ClearDaemon()
 		_ = ln.Close()
+		// The --expose tunnel listener must not leak on this error
+		// path either (bug review 1 round 1: it stayed bound with no
+		// daemon behind it).
+		_ = d.closeTunnel()
 		return err
 	}
 	// The status endpoint answers only requests whose Host is the
@@ -261,9 +321,9 @@ func (d *Daemon) AutoReload(ctx context.Context) {
 	}
 }
 
-// Stop shuts the daemon down: the server closes, the session is ended
-// and the daemon coordinates + CA certificate are removed (a dead
-// daemon must never be advertised).
+// Stop shuts the daemon down: the server closes, the tunnel listener
+// closes, the session is ended and the daemon coordinates + CA
+// certificate are removed (a dead daemon must never be advertised).
 func (d *Daemon) Stop() error {
 	d.mu.Lock()
 	if d.closed {
@@ -273,10 +333,23 @@ func (d *Daemon) Stop() error {
 	d.closed = true
 	d.mu.Unlock()
 	_ = d.server.Close()
+	_ = d.closeTunnel()
 	_ = d.audit.Log(AuditEntry{Decision: AuditSessionEnd, Reason: "daemon stop"})
 	_ = d.audit.Close()
 	_ = d.store.EndSession()
 	_ = d.store.ClearDaemon()
 	_ = os.Remove(d.store.CAFile())
+	return nil
+}
+
+// closeTunnel shuts the --expose tunnel listener down (no-op when the
+// daemon is loopback-only).
+func (d *Daemon) closeTunnel() error {
+	if d.tunnelSrv != nil {
+		_ = d.tunnelSrv.Close()
+	}
+	if d.tunnelLn != nil {
+		return d.tunnelLn.Close()
+	}
 	return nil
 }
