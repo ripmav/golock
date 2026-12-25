@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/ripmav/golock/internal/cli"
 	"github.com/ripmav/golock/internal/encryption"
@@ -15,6 +16,9 @@ import (
 
 // GenerateKeyArgs are the flags of the generate-key command.
 type GenerateKeyArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// KeyID is the optional positional key id; empty selects the
 	// default key id (encryption.DefaultKeyID, D9).
 	KeyID string `arg:"" optional:"" placeholder:"KEY-ID" help:"Key id to create. Defaults to golock-default."`
@@ -38,8 +42,10 @@ func NewGenerateKeyCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runGenerateKey is the generate-key command implementation.
 func runGenerateKey(ga *GenerateKeyArgs, stdout, stderr io.Writer) error {
+	if err := applyCacheFlags(&ga.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	keyID := ga.KeyID
 	if keyID == "" {
 		keyID = encryption.DefaultKeyID
@@ -78,8 +84,13 @@ func mustStorePath(store *encryption.Store, keyID string) string {
 	return path
 }
 
-// ListKeyArgs are the flags of the list-key command (none so far).
-type ListKeyArgs struct{}
+// ListKeyArgs are the flags of the list-key command (the global cache
+// flags of WP E9S1 only).
+type ListKeyArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1), accepted by
+	// every command.
+	CacheFlags
+}
 
 // NewListKeyCommand returns the list-key command (WP E5S2): it lists
 // the stored key pairs (id, creation time, public key), sorted by id.
@@ -89,12 +100,15 @@ func NewListKeyCommand(stdout, stderr io.Writer) *cli.Command {
 		Help: "List the stored key pairs.",
 		Args: &ListKeyArgs{},
 		Run: func(args any) error {
+			la := args.(*ListKeyArgs)
+			if err := applyCacheFlags(&la.CacheFlags, stderr, os.Getenv); err != nil {
+				return err
+			}
 			return runListKey(stdout, stderr)
 		},
 	}
 }
 
-// runListKey is the list-key command implementation.
 func runListKey(stdout, stderr io.Writer) error {
 	store, err := encryption.NewStore()
 	if err != nil {
@@ -117,6 +131,9 @@ func runListKey(stdout, stderr io.Writer) error {
 
 // DeleteKeyArgs are the flags of the delete-key command.
 type DeleteKeyArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// KeyID is the optional positional key id; empty selects the
 	// default key id (encryption.DefaultKeyID, D9).
 	KeyID string `arg:"" optional:"" placeholder:"KEY-ID" help:"Key id to delete. Defaults to golock-default."`
@@ -137,8 +154,10 @@ func NewDeleteKeyCommand(stdout, stderr io.Writer) *cli.Command {
 	}
 }
 
-// runDeleteKey is the delete-key command implementation.
 func runDeleteKey(da *DeleteKeyArgs, stdout, stderr io.Writer) error {
+	if err := applyCacheFlags(&da.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	keyID := da.KeyID
 	if keyID == "" {
 		keyID = encryption.DefaultKeyID

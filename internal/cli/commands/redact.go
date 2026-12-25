@@ -10,8 +10,7 @@ import (
 	"github.com/ripmav/golock/internal/sensitivity"
 )
 
-// maskedSecret pairs one secret value with its §6.2 mask (the
-// replacement text used when the secret occurs in output).
+// maskedSecret pairs one secret value with its §6.2 mask.
 type maskedSecret struct {
 	secret string
 	masked string
@@ -19,19 +18,14 @@ type maskedSecret struct {
 
 // redactSecrets returns a copy of res with every sensitive value
 // redacted (WP E4S2, §6.2): each value of an item the sensitivity
-// model marks as redactable (sensitive + `redact` option on) is
-// replaced by its §6.2 mask — first 2 characters + ▒, composite values
-// become [REDACTED] (sensitivity.Mask) — and the secret is masked
-// wherever it is embedded in another value (exact-string,
-// longest-first matching). Items that are not sensitive (@public,
-// @sensitive=false — the E4S1 determination model, fixing the E3S2
-// decorator-presence check) or carry redact=false are left untouched
-// and their values are not registered as secrets. Keys are not secrets
-// and are never redacted.
+// model marks redactable is replaced by its §6.2 mask (sensitivity.Mask)
+// and the secret is masked wherever it is embedded in another value
+// (exact-string, longest-first matching). Items that are not sensitive
+// or carry redact=false are left untouched and their values are not
+// registered as secrets. Keys are not secrets and are never redacted.
 //
-// Note on error messages: they deliberately keep the errs scrubbing
-// placeholder (***, complete removal) instead of the ▒ mask — see
-// scrubbedError.
+// Error messages deliberately keep the errs scrubbing placeholder
+// (***, complete removal) instead of the ▒ mask — see scrubbedError.
 func redactSecrets(cfg *load.Config, res resolve.Result) resolve.Result {
 	pairs := collectMaskedSecrets(cfg, res)
 	out := make(resolve.Result, len(res))
@@ -41,8 +35,8 @@ func redactSecrets(cfg *load.Config, res resolve.Result) resolve.Result {
 	return out
 }
 
-// scrubOutput redacts the registered sensitive values from text (WP
-// E4S2: the explain output route).
+// scrubOutput redacts the registered sensitive values from text
+// (WP E4S2: the explain output route).
 func scrubOutput(cfg *load.Config, res resolve.Result, text string) string {
 	return scrubMasked(collectMaskedSecrets(cfg, res), text)
 }
@@ -71,9 +65,8 @@ func collectMaskedSecrets(cfg *load.Config, res resolve.Result) []maskedSecret {
 			}
 			mask := sensitivity.Mask(secret, result.Options)
 			if old, dup := bySecret[secret]; dup {
-				// The same secret value under two items with
-				// different options: the strictest mask wins
-				// (fail-safe, WP E4S2).
+				// Same secret under two items with different options:
+				// the strictest mask wins (fail-safe, WP E4S2).
 				if stricterMask(mask, old) {
 					bySecret[secret] = mask
 				}
@@ -101,10 +94,10 @@ func collectMaskedSecrets(cfg *load.Config, res resolve.Result) []maskedSecret {
 	return pairs
 }
 
-// stricterMask reports whether candidate hides more of the secret
-// than current: [REDACTED] is the strictest form; otherwise the mask
-// with fewer visible (non-▒) characters wins. Equal strictness keeps
-// the incumbent (deterministic via key-order registration).
+// stricterMask reports whether candidate hides more of the secret than
+// current: [REDACTED] is the strictest form; otherwise the mask with
+// fewer visible (non-▒) characters wins. Equal strictness keeps the
+// incumbent (deterministic via key-order registration).
 func stricterMask(candidate, current string) bool {
 	if candidate == sensitivity.RedactedValue {
 		return current != sensitivity.RedactedValue
@@ -116,7 +109,7 @@ func stricterMask(candidate, current string) bool {
 }
 
 // visibleCount counts the characters of a mask that are not the
-// masking rune (the kept prefix; [REDACTED] never reaches here).
+// masking rune (the kept prefix).
 func visibleCount(mask string) int {
 	count := 0
 	for _, r := range mask {
@@ -158,10 +151,9 @@ func scrubMasked(pairs []maskedSecret, text string) string {
 
 // collectSecrets gathers the plain secret values for the errs
 // scrubber (WP E4S2: model-driven — sensitive items per the E4S1
-// determination, replacing the E3S2 decorator-presence check, so
-// @sensitive=false / @public values are no longer scrubbed): for every
-// redactable item its resolved value and raw value (when non-empty).
-// Empty values are skipped (errs.NewScrubber drops them anyway).
+// determination, replacing the E3S2 decorator-presence check): for
+// every redactable item its resolved value and raw value (when
+// non-empty); empty values are skipped.
 func collectSecrets(cfg *load.Config, res resolve.Result) []string {
 	if cfg == nil {
 		return nil
@@ -185,12 +177,11 @@ func collectSecrets(cfg *load.Config, res resolve.Result) []string {
 
 // scrubbedError returns err with all redactable sensitive values
 // removed from its message (WP E4S2 error scrubbing). The errs
-// scrubber's *** placeholder is kept for this route — a deliberate
-// decision, not the E3S2 shortcut: error messages end up in logs and
-// CI artifacts, where complete removal (no prefix, no length hint) is
-// the safe default; the ▒ mask is reserved for output routes where
-// shape helps correlate values. Pass res=nil when resolution failed
-// (raw values still scrub the messages resolve emits).
+// scrubber's *** placeholder is kept for this route — deliberate:
+// error messages end up in logs and CI artifacts, where complete
+// removal (no prefix, no length hint) is the safe default; the ▒ mask
+// is reserved for output routes where shape helps correlate values.
+// Pass res=nil when resolution failed.
 func scrubbedError(cfg *load.Config, res resolve.Result, err error) error {
 	if err == nil {
 		return nil
