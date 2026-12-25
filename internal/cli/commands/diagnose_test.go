@@ -30,6 +30,10 @@ DIAG_TOP=$DIAG_MID-top
 DIAG_FALLBACK=${DIAG_MISSING:-fallback-value}
 DIAG_EXTREF=${DIAG_EXTVALUE:-fallback-ext}
 DIAG_OVERRIDE=config-value
+DIAG_BUILTIN=$GOLOCK_BRANCH
+DIAG_BUILTIN_FB=${GOLOCK_BRANCH:-dev-branch}
+DIAG_BUILTIN_CONCAT=pre-$GOLOCK_BRANCH-post
+DIAG_STILL_UNKNOWN=${DIAG_NOPE_SURELY:-fallback-val}
 `
 
 // runDiagnose executes the printenv or explain command through the
@@ -211,6 +215,72 @@ func TestExplainNoOverrideNote(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "resolved: visible") {
 		t.Errorf("stdout missing resolved value (got:\n%s)", stdout)
+	}
+}
+
+// TestExplainBuiltinRefStep is the E12S3 bug round 1 regression:
+// GOLOCK_* builtin refs (not in process.env) resolve through the
+// platform-detection layer (Scope.lookup: process.env > config values
+// > builtins > UnknownRefError) — explain must trace them as
+// builtin-sourced, never "unknown" (which would contradict the
+// resolved line). Covers refs inside fallbacks and concats
+// (collectRefNames recursion reaches them) and keeps the genuine
+// unknown branch intact.
+func TestExplainBuiltinRefStep(t *testing.T) {
+	// Not parallel: the skip guard reads process.env; the builtin-step
+	// assertion needs GOLOCK_BRANCH absent (the process.env layer would
+	// legitimately win if it were set).
+	if _, ok := os.LookupEnv("GOLOCK_BRANCH"); ok {
+		t.Skip("GOLOCK_BRANCH set in process.env; builtin-step assertions need it unset")
+	}
+	tests := []struct {
+		name string
+		key  string
+		want []string
+	}{
+		{
+			name: "builtin ref traces as builtin",
+			key:  "DIAG_BUILTIN",
+			want: []string{"- $GOLOCK_BRANCH → builtin (platform detection)"},
+		},
+		{
+			name: "builtin ref inside fallback traces as builtin",
+			key:  "DIAG_BUILTIN_FB",
+			want: []string{"- $GOLOCK_BRANCH → builtin (platform detection)"},
+		},
+		{
+			name: "builtin ref inside concat traces as builtin",
+			key:  "DIAG_BUILTIN_CONCAT",
+			want: []string{"- $GOLOCK_BRANCH → builtin (platform detection)"},
+		},
+		{
+			name: "genuinely unknown ref still reports unknown",
+			key:  "DIAG_STILL_UNKNOWN",
+			want: []string{"- $DIAG_NOPE_SURELY → unknown (not in config, not in process.env)"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr, _ := runDiagnose(t, "explain", tt.key)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("stdout missing %q (got:\n%s)", want, stdout)
+				}
+			}
+			// The E12S3 contradiction: a builtin-sourced ref must never
+			// be reported as unknown alongside the resolved line.
+			if tt.key == "DIAG_BUILTIN" || tt.key == "DIAG_BUILTIN_FB" || tt.key == "DIAG_BUILTIN_CONCAT" {
+				if strings.Contains(stdout, "unknown") {
+					t.Errorf("stdout must not report unknown for a builtin ref (got:\n%s)", stdout)
+				}
+			}
+			if !strings.Contains(stdout, "resolved: ") {
+				t.Errorf("stdout missing the resolved line (got:\n%s)", stdout)
+			}
+		})
 	}
 }
 
