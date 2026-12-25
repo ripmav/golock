@@ -24,15 +24,17 @@ import (
 
 // FreezeArgs are the flags of the freeze command.
 type FreezeArgs struct {
-	// Path is the data-source path: a directory (base auto-load) or a
-	// single file. Empty selects the working directory.
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
+	// Path is the data-source path: a directory or a single file; empty
+	// selects the working directory.
 	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
 	// Env is the --env fallback for @currentEnv selection (E2S3); a
 	// @currentEnv decorator overrides it.
 	Env string `name:"env" placeholder:"ENV" help:"Current environment (fallback for @currentEnv)."`
 	// Out selects the output: a file path (default
-	// <source>/.golock-frozen-env) or "-" for the blob transport
-	// (envelope on stdout, summary on stderr).
+	// <source>/.golock-frozen-env) or "-" for the blob transport.
 	Out string `name:"out" placeholder:"PATH" help:"Output path ('-' = blob on stdout). Defaults to <source>/.golock-frozen-env."`
 	// AllowPlaintext permits an unencrypted frozen file for keyless
 	// schemas; without a blob key it downgrades the encryption-required
@@ -41,11 +43,10 @@ type FreezeArgs struct {
 }
 
 // freezeEnv carries the injectable dependencies of the freeze command
-// (tests inject a fake environment lookup; the blob key comes from
-// `_GOLOCK_ENV_KEY`). Zero values select the production defaults.
+// (tests inject a fake environment lookup); zero values select the
+// production defaults.
 type freezeEnv struct {
-	// getenv reads environment variables (blobcrypto.KeyEnvVar).
-	getenv func(string) string
+	getenv func(string) string // blobcrypto.KeyEnvVar
 }
 
 // NewFreezeCommand returns the freeze command (WP E6S2): load + resolve
@@ -56,8 +57,6 @@ func NewFreezeCommand(stdout, stderr io.Writer) *cli.Command {
 	return newFreezeCommand(stdout, stderr, freezeEnv{getenv: os.Getenv})
 }
 
-// newFreezeCommand builds the freeze command with the given
-// dependencies (see freezeEnv).
 func newFreezeCommand(stdout, stderr io.Writer, env freezeEnv) *cli.Command {
 	if env.getenv == nil {
 		env.getenv = os.Getenv
@@ -72,19 +71,19 @@ func newFreezeCommand(stdout, stderr io.Writer, env freezeEnv) *cli.Command {
 	}
 }
 
-// runFreeze is the freeze command implementation.
 func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
+	if err := applyCacheFlags(&fa.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	path := fa.Path
 	if path == "" {
 		path = "."
 	}
 
-	// Fail-fast on the key BEFORE any load/resolve side effect
-	// (prompts, write-backs): encryption is required unless
-	// --allow-plaintext selects the keyless route. The blob transport
-	// (`--out -`) is the exception (WP E6S4): the blob rides through
-	// the process environment, so it is ALWAYS encrypted — there is no
-	// plaintext blob route.
+	// Fail-fast on the key BEFORE any load/resolve side effect (prompts,
+	// write-backs). The blob transport (`--out -`) is ALWAYS encrypted
+	// (WP E6S4): it rides through the process environment, so there is
+	// no plaintext blob route.
 	key, keyErr := blobcrypto.KeyFromEnv(env.getenv)
 	haveKey := keyErr == nil
 	outPath, err := freezeOutPath(fa, path)
@@ -107,14 +106,18 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 	}
 
 	res, err := freeze.Run(freeze.Options{
-		Path:        path,
-		Env:         fa.Env,
-		Version:     cli.Version,
-		ResolveOpts: []resolve.Option{newLockOption(stderr)},
+		Path:    path,
+		Env:     fa.Env,
+		Version: cli.Version,
+		// The cache() resolver joins EVERY resolve engine (D-7, E9S2 bug
+		// review 1, bug 2): without it, any cache() schema failed the
+		// whole freeze run with "resolver \"cache\" is not registered".
+		// newCacheOption also makes freeze honor --skip-cache.
+		ResolveOpts: []resolve.Option{newLockOption(stderr), newCacheOption(&fa.CacheFlags)},
 	})
 	if err != nil {
-		// Resolve errors are already scrubbed by freeze.Run (§6.2);
-		// load/inspect errors quote no resolved secrets.
+		// Resolve errors are already scrubbed by freeze.Run (§6.2); load/
+		// inspect errors quote no resolved secrets.
 		return err
 	}
 	for _, warning := range res.Warnings {
@@ -126,19 +129,17 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 		return err
 	}
 
-	// WP E6S4 size limits (§7.1 "128 KB/4 KB", clean-room decision):
-	// the blob transport caps every single value and the encrypted
-	// envelope (serverless env vars carry the blob). The file artifact
-	// is not size-capped (the filesystem is the transport there).
+	// WP E6S4 size limits (§7.1 "128 KB/4 KB"): the blob transport caps
+	// every single value and the encrypted envelope; the file artifact
+	// is not size-capped.
 	if blobTransport {
 		if err := checkBlobLimits(res.Doc); err != nil {
 			return err
 		}
 	}
 
-	// Encrypt when a key is present (--allow-plaintext then has no
-	// effect: a valid key always wins over the plaintext route);
-	// otherwise the plaintext route warns (secrets in clear text).
+	// Encrypt when a key is present (a valid key always wins over the
+	// plaintext route); otherwise the plaintext route warns.
 	out := payload
 	encrypted := haveKey
 	if haveKey {
@@ -156,8 +157,8 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 	}
 
 	if outPath == stdoutTarget {
-		// Blob transport: the envelope goes to stdout (one line +
-		// newline, pipe-safe); the summary goes to stderr.
+		// Blob transport: the envelope goes to stdout (one line,
+		// pipe-safe); the summary goes to stderr.
 		if _, err := stdout.Write(append(out, '\n')); err != nil {
 			return fmt.Errorf("freeze: write blob to stdout: %w", err)
 		}
@@ -169,12 +170,11 @@ func runFreeze(fa *FreezeArgs, stdout, stderr io.Writer, env freezeEnv) error {
 	return nil
 }
 
-// stdoutTarget is the sentinel out path of the blob transport
-// (`--out -`).
+// stdoutTarget is the sentinel out path of the blob transport.
 const stdoutTarget = "-"
 
 // checkBlobLimits enforces the §7.1 single-value size cap of the blob
-// transport (WP E6S4). The envelope cap is checked after encryption
+// transport (WP E6S4); the envelope cap is checked after encryption
 // (the transport size is what matters). Error messages name keys and
 // sizes, never values.
 func checkBlobLimits(doc *freeze.Document) error {
@@ -192,8 +192,8 @@ func checkBlobLimits(doc *freeze.Document) error {
 	return nil
 }
 
-// sortedDocKeys lists the document config keys in sorted order
-// (deterministic limit errors).
+// sortedDocKeys lists the document config keys in sorted order for
+// deterministic limit errors.
 func sortedDocKeys(doc *freeze.Document) []string {
 	keys := make([]string, 0, len(doc.Config))
 	for key := range doc.Config {
@@ -204,8 +204,7 @@ func sortedDocKeys(doc *freeze.Document) []string {
 }
 
 // freezeOutPath resolves the output path: "-" selects the blob
-// transport (stdoutTarget sentinel); an empty --out defaults to
-// <source-dir>/.golock-frozen-env.
+// transport; an empty --out defaults to <source-dir>/.golock-frozen-env.
 func freezeOutPath(fa *FreezeArgs, path string) (string, error) {
 	if fa.Out != "" {
 		return fa.Out, nil
@@ -217,7 +216,6 @@ func freezeOutPath(fa *FreezeArgs, path string) (string, error) {
 	return filepath.Join(dir, freeze.DefaultFileName), nil
 }
 
-// freezeSummary renders the one-line stderr summary of a freeze.
 func freezeSummary(doc *freeze.Document, outPath string, encrypted bool) string {
 	mode := "plaintext"
 	if encrypted {

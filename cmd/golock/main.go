@@ -42,5 +42,11 @@ func main() {
 	// WP E8S1: the flatten command (structural @import-graph flatten
 	// into one directory; no value resolution, no plugin execution).
 	registry.Register(commands.NewFlattenCommand(os.Stdout, os.Stderr))
+	// WP E9S3: the cache command (status/clear/browser over the disk
+	// cache of the current cache key).
+	registry.Register(commands.NewCacheCommand(os.Stdout, os.Stderr))
+	// WP E11S1: the proxy command group (credential-broker MITM proxy;
+	// only the `run` subcommand exists in this story).
+	registry.Register(commands.NewProxyCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }

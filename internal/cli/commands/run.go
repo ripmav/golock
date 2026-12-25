@@ -18,77 +18,66 @@ import (
 	"github.com/ripmav/golock/internal/streamredact"
 )
 
-// RunEnvMarker is the environment variable set in the child process to
-// signal that golock injected the environment (WP E3S3 scope item 5,
-// epic test criterion).
+// RunEnvMarker signals to the child process that golock injected the
+// environment (WP E3S3 scope item 5, epic test criterion).
 const RunEnvMarker = "__GOLOCK_RUN"
 
-// RunRedactEnvVar is the environment variable that overrides the
-// per-stream redaction auto decision for the child's stdout (WP
-// E4S3, §6.2 `_VARLOCK_REDACT_STDOUT` inspiration; the code uses the
-// GOLOCK name per naming decision D9). Valid values are `true`/`false`
-// (also `1`/`0`, case-insensitive); anything else warns and falls back
-// to the auto decision. CLI flags (--redact) override the env var.
+// RunRedactEnvVar overrides the per-stream redaction auto decision for
+// the child's stdout (WP E4S3; §6.2 `_VARLOCK_REDACT_STDOUT`
+// inspiration, GOLOCK name per D9). Valid values: `true`/`false` (also
+// `1`/`0`, case-insensitive); anything else warns and falls back to the
+// auto decision. Flags (--redact) override the env var.
 const RunRedactEnvVar = "_GOLOCK_REDACT_STDOUT"
 
 // RunArgs are the flags of the run command (WP E3S3, E4S3).
 type RunArgs struct {
-	// Path is the data-source path (--path): a directory (base
-	// auto-load) or a single file. Empty selects the working
-	// directory. Unlike load, run uses a flag (not a positional)
-	// because its positional slot belongs to the child command.
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
+	// Path is the data-source path (--path): a directory or a single
+	// file; empty selects the working directory. Unlike load, run uses
+	// a flag because its positional slot belongs to the child command.
 	Path string `name:"path" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
 	// Env is the --env fallback for @currentEnv selection (E2S3).
 	Env string `name:"env" placeholder:"ENV" help:"Current environment (fallback for @currentEnv)."`
-	// Redact selects the child-output stream redaction mode (WP
-	// E4S3): auto (TTY passes through raw, pipe/redirect scrubbed,
-	// _GOLOCK_REDACT_STDOUT may override stdout), force (always
-	// scrub) or off (never scrub). Flags override the env var.
+	// Redact selects the child-output redaction mode (WP E4S3): auto
+	// (TTY raw, pipe/redirect scrubbed, _GOLOCK_REDACT_STDOUT may
+	// override stdout), force or off; flags override the env var.
 	Redact string `name:"redact" placeholder:"MODE" default:"auto" enum:"auto,force,off" help:"Child-output redaction: auto (TTY raw, pipes scrubbed), force, or off."`
-	// Frozen activates frozen loading (WP E6S3, §7.1): the E6S2
-	// frozen env artifact is applied instead of loading and resolving
-	// a data source at runtime (no schema/.env reading, no resolver
-	// credentials); the child environment carries the frozen values
-	// (frozen wins over the ambient environment). The path value is
-	// optional (--frozen=PATH or --frozen PATH); the bare flag uses
-	// .golock-frozen-env. Also activatable via the
-	// _GOLOCK_USE_FROZEN_ENV env var (see resolveFrozen). With frozen
-	// loading --path and --env are rejected; because the space form of
-	// --frozen consumes the following plain token, place the flag as
+	// Frozen activates frozen loading (WP E6S3, §7.1): the frozen env
+	// artifact is applied instead of load+resolve (frozen wins over the
+	// ambient environment). The path is optional (--frozen=PATH or
+	// --frozen PATH; the bare flag uses .golock-frozen-env), also
+	// activatable via _GOLOCK_USE_FROZEN_ENV (see resolveFrozen). With
+	// frozen loading --path and --env are rejected; place the flag as
 	// --frozen=PATH (or before the -- separator) when naming the child
-	// command directly after it.
+	// command directly after it — the space form consumes the following
+	// plain token.
 	Frozen frozenFlag `name:"frozen" placeholder:"PATH" help:"Apply the frozen env artifact instead of a data source (optional path, default .golock-frozen-env; use --frozen=PATH before a bare child command)."`
-	// Cmd is the child command with its arguments: everything after
-	// the command name (kong passthrough; a leading -- separator is
-	// stripped in runRun). Required.
+	// Cmd is the child command with its arguments (kong passthrough; a
+	// leading -- separator is stripped in runRun). Required.
 	Cmd []string `arg:"" passthrough:"" required:"" placeholder:"CMD" help:"Command to run with resolved variables injected."`
 }
 
-// NewRunCommand returns the run command (WP E3S3): it loads the
-// env-spec config via load.Load, resolves values via
-// resolve.Resolve and starts a child process whose environment is the
-// ambient environment plus the resolved values (run values win), with
-// __GOLOCK_RUN=1 set. Since E5S4 the golock() resolver is wired in:
-// golock("local:…") values are decrypted, golock(<prompt>)
-// placeholders prompt (stderr) and write back (E5S3 resolver). Since
-// E6S3 the command also supports frozen loading (--frozen /
-// _GOLOCK_USE_FROZEN_ENV): the E6S2 frozen env artifact is applied
-// instead of runtime resolution (no resolver is wired in frozen mode)
-// and the frozen values win over the ambient environment. The
-// child's stdout/stderr pass through
-// streamredaction pipes (WP E4S3, §6.2): per-stream auto policy (TTY
-// raw, pipe/redirect scrubbed, --redact and _GOLOCK_REDACT_STDOUT
-// overrides), 100ms chunk holdback with secret-prefix retention, split
-// warning and post-exit drain; the secrets come from the E4S1
-// sensitivity model and are replaced by the §6.2 ▒-mask (E4S2 output
-// route). The child exit code is propagated via cli.ExitError (signal
-// kills use the 128+N convention).
+// NewRunCommand returns the run command (WP E3S3): it loads and
+// resolves the env-spec config and starts a child process whose
+// environment is the ambient environment plus the resolved values (run
+// values win), with __GOLOCK_RUN=1 set. Since E5S4 the golock() resolver
+// is wired in (decrypt, prompt on stderr, write-back — E5S3); since E6S3
+// frozen loading replaces runtime resolution (--frozen /
+// _GOLOCK_USE_FROZEN_ENV, no resolver wired in frozen mode). The child's
+// stdout/stderr pass through streamredaction pipes (WP E4S3, §6.2:
+// per-stream auto policy, 100ms chunk holdback with secret-prefix
+// retention, split warning, post-exit drain; the secrets come from the
+// E4S1 sensitivity model and are replaced by the §6.2 ▒-mask, E4S2
+// output route). The child exit code is propagated via cli.ExitError
+// (signal kills use the 128+N convention).
 func NewRunCommand(stdout, stderr io.Writer) *cli.Command {
 	return newRunCommand(stdout, stderr, defaultIsTTY, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
 }
 
-// newRunCommand builds the run command with the given dependencies
-// (see frozenEnv; tests inject their own environment).
+// newRunCommand builds the run command with injectable dependencies
+// (tests inject their own environment).
 func newRunCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) *cli.Command {
 	if env.getenv == nil {
 		env.getenv = os.Getenv
@@ -106,17 +95,15 @@ func newRunCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, env fro
 	}
 }
 
-// runRun is the run command implementation. isTTY reports whether a
-// stream is a terminal device (injectable for tests; defaultIsTTY in
-// production). In frozen mode (WP E6S3) the frozen artifact replaces
-// the load+resolve pipeline: freeze.Read + freeze.Apply produce the
-// result directly (boot-key overrides included) and a synthetic config
-// feeds the redaction routes; any frozen error is hard (no runtime
-// fallback). In injected-env mode (WP E6S4, __GOLOCK_ENV blob) the
-// encrypted blob replaces the pipeline like the frozen file, but a
-// drifted data source (freeze.CheckDrift) re-resolves through the
-// normal load+resolve route; structural blob errors stay hard.
+// runRun is the run command implementation; isTTY reports whether a
+// stream is a terminal device (injectable for tests). Frozen mode
+// (WP E6S3) replaces the load+resolve pipeline with freeze.Read +
+// freeze.Apply (boot-key overrides included, synthetic config feeds the
+// redaction routes); any frozen error is hard (no runtime fallback).
 func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, env frozenEnv) error {
+	if err := applyCacheFlags(&ra.CacheFlags, stderr, env.getenv); err != nil {
+		return err
+	}
 	cmdArgs := childArgs(ra.Cmd)
 	if len(cmdArgs) == 0 {
 		return fmt.Errorf("no command given (usage: golock run [flags] -- <cmd> [args...])")
@@ -125,8 +112,8 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 	// WP E6S4: the __GOLOCK_ENV blob transport sits BETWEEN the frozen
 	// file route and runtime resolution: --frozen wins (explicit flag);
 	// otherwise an active injected env either REUSES the blob (drift
-	// check passed — no re-resolution) or falls through to the normal
-	// load+resolve pipeline (drift). Structural blob errors are hard.
+	// check passed — no re-resolution) or falls through to load+resolve
+	// (drift). Structural blob errors are hard.
 	var (
 		cfg      *load.Config
 		res      resolve.Result
@@ -166,8 +153,8 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 				return err
 			}
 			if driftReason != "" {
-				// Provenance drifted (WP E6S4): re-resolve through the
-				// normal pipeline (the blob is stale, not corrupt).
+				// Provenance drifted (WP E6S4): the blob is stale, not
+				// corrupt — re-resolve through the normal pipeline.
 				_, _ = fmt.Fprintf(stderr, "warning: injected env drifted (%s): re-resolving the data source\n", driftReason)
 			} else {
 				for _, warning := range warnings {
@@ -190,10 +177,10 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 		for _, warning := range cfg.Warnings {
 			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 		}
-		res, err = resolve.NewEngine(newLockOption(stderr)).Resolve(cfg)
+		res, err = resolve.NewEngine(newLockOption(stderr), newCacheOption(&ra.CacheFlags)).Resolve(cfg)
 		if err != nil {
-			// WP E4S2: resolve errors can quote raw values (§6.2 error
-			// scrubbing); secrets are removed with the *** placeholder.
+			// §6.2: resolve errors can quote raw values — scrub secrets
+			// with the *** placeholder.
 			return scrubbedError(cfg, nil, err)
 		}
 	}
@@ -215,8 +202,8 @@ func runRun(ra *RunArgs, stdout, stderr io.Writer, isTTY func(io.Writer) bool, e
 	// shortcut: child stdin is not wired (deterministic core behavior;
 	// stdin forwarding is a follow-up, not in the E3S3 scope).
 	if err := child.Run(); err != nil {
-		// The child has exited and exec waited for the copy
-		// goroutines: drain the redaction buffers before reporting.
+		// The child has exited and exec waited for the copy goroutines:
+		// drain the redaction buffers before reporting.
 		_, isExit := errors.AsType[*exec.ExitError](err)
 		if drainErr := drainStreams(drainStdout, drainStderr); drainErr != nil && !isExit {
 			return drainErr
@@ -257,12 +244,11 @@ func drainStreams(drainStdout, drainStderr func() error) error {
 }
 
 // newStreamWriter builds the redaction writer for one stream and
-// returns its Drain func. The per-stream policy (WP E4S3, §6.2):
-// --redact force/off wins; otherwise _GOLOCK_REDACT_STDOUT (stdout
-// only, per its name) overrides the auto decision; otherwise auto —
-// TTY passes through raw, pipe/redirect scrubs. When redaction is on,
-// the secrets are the E4S1-model redactable values replaced by the
-// §6.2 ▒-mask (collectMaskedSecrets, E4S2 output route); when off, a
+// returns its Drain func. Per-stream policy (WP E4S3, §6.2): --redact
+// force/off wins; otherwise _GOLOCK_REDACT_STDOUT (stdout only, per its
+// name) overrides auto; otherwise auto — TTY raw, pipe/redirect scrubbed.
+// When redaction is on, the E4S1-model redactable values are replaced by
+// the §6.2 ▒-mask (collectMaskedSecrets, E4S2 output route); when off, a
 // pass-through writer is returned.
 func newStreamWriter(cfg *load.Config, res resolve.Result, mode string, w io.Writer, envValue string, warn func(string, ...any), isTTY func(io.Writer) bool) (io.Writer, func() error) {
 	redact, warning := decideRedaction(mode, envValue, w, isTTY)
@@ -306,12 +292,11 @@ func decideRedaction(mode, envValue string, w io.Writer, isTTY func(io.Writer) b
 
 // defaultIsTTY reports whether w is a terminal-like character device
 // (WP E4S3 TTY detection). Any *os.File whose mode carries
-// ModeCharDevice counts (TTY, /dev/null, ...); non-file writers
-// (buffers, pipes via os.Pipe are files but pipes lack the char-device
-// bit) are not TTYs. The approximation is fail-safe in the direction
-// that matters: pipes, files and unknown writers are scrubbed; the
-// only false "raw" classification is a discarded char device
-// (e.g. `run ... > /dev/null`), where raw output is harmless.
+// ModeCharDevice counts (TTY, /dev/null, ...); pipes and unknown writers
+// are not TTYs. The approximation is fail-safe where it matters: pipes,
+// files and unknown writers are scrubbed; the only false "raw"
+// classification is a discarded char device (e.g. `run ... > /dev/null`),
+// where raw output is harmless.
 func defaultIsTTY(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
@@ -324,9 +309,9 @@ func defaultIsTTY(w io.Writer) bool {
 	return st.Mode()&os.ModeCharDevice != 0
 }
 
-// childArgs extracts the child command from the parsed passthrough
-// args: kong may keep the leading -- separator token in the passthrough
-// slice; strip exactly one leading "--" if present.
+// childArgs extracts the child command from the parsed passthrough args:
+// kong may keep the leading -- separator token; strip exactly one
+// leading "--" if present.
 func childArgs(cmd []string) []string {
 	if len(cmd) > 0 && cmd[0] == "--" {
 		return cmd[1:]
@@ -334,10 +319,10 @@ func childArgs(cmd []string) []string {
 	return cmd
 }
 
-// childEnv builds the child environment (WP E3S3 scope item 2, all
-// mode): the ambient environment plus every resolved value (run values
-// override ambient keys), plus __GOLOCK_RUN=1. Keys are sorted for
-// deterministic output.
+// childEnv builds the child environment (WP E3S3 scope item 2): the
+// ambient environment plus every resolved value (run values override
+// ambient keys), plus __GOLOCK_RUN=1. Keys are sorted for deterministic
+// output.
 func childEnv(res resolve.Result) []string {
 	env := make(map[string]string, len(os.Environ())+len(res)+1)
 	for _, entry := range os.Environ() {
@@ -359,10 +344,10 @@ func childEnv(res resolve.Result) []string {
 	return out
 }
 
-// streamReplacements converts the E4S2 masked secrets (E4S1
-// sensitivity model: Redacts() items, ▒-mask via sensitivity.Mask)
-// into streamredact replacements (WP E4S3), replacing the E3S3
-// stopgap (decoratedSecrets + errs.Scrubber/***).
+// streamReplacements converts the E4S2 masked secrets (E4S1 model:
+// Redacts() items, ▒-mask via sensitivity.Mask) into streamredact
+// replacements (WP E4S3), replacing the E3S3 stopgap (decoratedSecrets +
+// errs.Scrubber/***).
 func streamReplacements(cfg *load.Config, res resolve.Result) []streamredact.Replacement {
 	pairs := collectMaskedSecrets(cfg, res)
 	repls := make([]streamredact.Replacement, 0, len(pairs))

@@ -27,18 +27,21 @@ import (
 
 // EncryptArgs are the flags of the encrypt command.
 type EncryptArgs struct {
-	// KeyID selects the key pair to encrypt for (--key); empty
-	// selects the default key id (encryption.DefaultKeyID, D9).
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
+	// KeyID selects the key pair to encrypt for; empty selects the
+	// default key id (encryption.DefaultKeyID, D9).
 	KeyID string `name:"key" placeholder:"KEY-ID" help:"Key id to encrypt for. Defaults to golock-default. Conflicts with --file."`
 	// File batch-encrypts the plaintext item values of one env-spec
-	// file in place (sensitive values only, see runEncryptFile).
-	// Conflicts with --key (the batch always uses the default key).
+	// file in place (sensitive values only, see runEncryptFile);
+	// conflicts with --key (the batch always uses the default key).
 	File string `name:"file" placeholder:"PATH" help:"Batch-encrypt the plaintext values of this file in place (default key; conflicts with --key)."`
 }
 
 // encryptEnv carries the injectable dependencies of the encrypt
 // command (tests inject a pipe stdin, a fake TTY flag, a store factory
-// and a canned prompter). Zero values select the production defaults.
+// and a canned prompter); zero values select the production defaults.
 type encryptEnv struct {
 	stdin  io.Reader
 	isTTY  func(io.Reader) bool
@@ -55,8 +58,6 @@ func NewEncryptCommand(stdout, stderr io.Writer) *cli.Command {
 	return newEncryptCommand(stdout, stderr, encryptEnv{})
 }
 
-// newEncryptCommand builds the encrypt command with the given
-// dependencies (see encryptEnv).
 func newEncryptCommand(stdout, stderr io.Writer, env encryptEnv) *cli.Command {
 	if env.stdin == nil {
 		env.stdin = os.Stdin
@@ -80,8 +81,10 @@ func newEncryptCommand(stdout, stderr io.Writer, env encryptEnv) *cli.Command {
 	}
 }
 
-// runEncrypt is the encrypt command implementation.
 func runEncrypt(ea *EncryptArgs, stdout, stderr io.Writer, env encryptEnv) error {
+	if err := applyCacheFlags(&ea.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	if ea.KeyID != "" && ea.File != "" {
 		return errors.New("encrypt: --key and --file cannot be combined (the file batch always uses the default key)")
 	}
@@ -110,21 +113,19 @@ func runEncrypt(ea *EncryptArgs, stdout, stderr io.Writer, env encryptEnv) error
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
-	// stdout carries ONLY the ciphertext (base64 envelope + newline);
-	// the status line goes to stderr.
+	// stdout carries ONLY the ciphertext; the status line goes to stderr.
 	_, _ = fmt.Fprintln(stdout, base64.StdEncoding.EncodeToString(envelope))
 	_, _ = fmt.Fprintf(stderr, "encrypted %d byte(s) for key %q\n", len(plaintext), keyID)
 	return nil
 }
 
 // encryptInput reads the plaintext to encrypt: piped stdin when it
-// carries data, otherwise an interactive prompt on a terminal. A
-// single trailing newline (LF or CRLF) is stripped from piped input
+// carries data, otherwise an interactive prompt on a terminal. A single
+// trailing newline (LF or CRLF) is stripped from piped input
 // (echo-style pipes); everything else is taken verbatim. Empty input
 // on a non-terminal fails instead of hanging or encrypting nothing.
 func encryptInput(env encryptEnv) ([]byte, error) {
 	if env.isTTY(env.stdin) {
-		// Interactive: prompt for one line (prompt text on stderr).
 		value, err := env.prompt("Value to encrypt")
 		if err != nil {
 			if errors.Is(err, resolve.ErrPromptCancelled) {
@@ -148,12 +149,11 @@ func encryptInput(env encryptEnv) ([]byte, error) {
 // runEncryptFile is the --file batch (WP E5S4): encrypt the SENSITIVE
 // plaintext item values of one env-spec file in place, replacing each
 // with golock("local:<base64>") (structure preserved, atomic write via
-// resolve.ApplyValueEdits). Sensitivity follows the E4S1 model: items
-// explicitly marked non-sensitive (@public / @sensitive=false) are
-// skipped — encrypting them would contradict the model (and reveal
-// refuses encrypted non-sensitive values). Already-encrypted values,
-// expression values (refs/calls), multi-line and empty values are
-// skipped with a warning; the batch is idempotent.
+// resolve.ApplyValueEdits). Items explicitly marked non-sensitive
+// (@public / @sensitive=false) are skipped — encrypting them would
+// contradict the E4S1 model (and reveal refuses encrypted non-sensitive
+// values). Already-encrypted values, expression values, multi-line and
+// empty values are skipped with a warning; the batch is idempotent.
 func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 	target := ea.File
 	info, err := os.Stat(target)
@@ -248,8 +248,8 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 }
 
 // isEncryptedGolockValue reports whether ex is a golock("local:…")
-// call (the shape check of golockLocalEnvelope without the payload
-// decoding — the batch skips such values without validating them).
+// call — the shape check of golockLocalEnvelope without payload
+// decoding (the batch skips such values without validating them).
 func isEncryptedGolockValue(ex envspec.Expr) bool {
 	if ex.Kind != envspec.ExprCall || ex.Name != resolve.GolockResolverName || len(ex.Args) != 1 {
 		return false
@@ -264,8 +264,7 @@ func isEncryptedGolockValue(ex envspec.Expr) bool {
 // golockLocalEnvelope extracts the binary E5S1 envelope of a
 // golock("local:<base64>") raw value (WP E5S4; shared by reveal and
 // the encrypt batch). ok is false when raw is not an encrypted golock()
-// value (a plaintext value, a prompt placeholder or any other
-// expression); err reports a malformed local value (invalid base64).
+// value; err reports a malformed local value (invalid base64).
 func golockLocalEnvelope(raw string) (envelope []byte, ok bool, err error) {
 	ex, perr := envspec.ParseValueExpr(raw)
 	if perr != nil {
@@ -294,8 +293,7 @@ func golockLocalEnvelope(raw string) (envelope []byte, ok bool, err error) {
 // stripOuterQuotes strips one layer of surrounding matching quotes
 // (double quote or backtick) from a call-argument literal — the same
 // normalization the golock() resolver applies to its arguments
-// (resolve.unquoteOuter; Expand keeps double quotes/backticks verbatim
-// inside call arguments).
+// (resolve.unquoteOuter).
 func stripOuterQuotes(text string) string {
 	if len(text) >= 2 {
 		if q := text[0]; (q == '"' || q == '`') && text[len(text)-1] == q {
@@ -307,7 +305,7 @@ func stripOuterQuotes(text string) string {
 
 // isTTYReader reports whether r is a terminal-like character device —
 // the same ModeCharDevice approximation as the run command's TTY
-// detection (E4S3): pipes, files and unknown readers are not TTYs.
+// detection (E4S3).
 func isTTYReader(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {

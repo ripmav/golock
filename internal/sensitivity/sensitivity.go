@@ -5,26 +5,18 @@
 // Determination order — first matching rule wins:
 //
 //  1. explicit `@sensitive` / `@public` decorators on the item
-//     (including the options object
-//     `@sensitive={enabled=…, preventLeaks=…, redact=…, allowShortValue=…}`)
-//  2. data-type default — an extension point that is a deliberate NO-OP
-//     in golock (see Model.DataTypeDefault)
-//  3. root `@defaultSensitive=<bool>` / prefix inference via root
-//     `@inferFromPrefix(<prefix>, …)` (a key matching a listed prefix
-//     is not sensitive)
+//  2. data-type default — a deliberate NO-OP hook (Model.DataTypeDefault)
+//  3. root `@defaultSensitive=<bool>` / `@inferFromPrefix(<prefix>, …)`
 //  4. default: sensitive
 //
-// Additionally, `@internal` marks items for exclusion (env blob, typed
-// codegen, ambient env injection — the consumers apply the exclusion;
-// this package only decides and reports), and the plausibility rules
-// (§6.1) compare the decided sensitivity against the value shape:
-// violations are Errors when sensitivity was decided explicitly
-// (rule 1) and Warnings otherwise.
+// `@internal` marks items for exclusion; the consumers apply the
+// exclusion, this package only decides and reports. Plausibility
+// violations (§6.1) are Errors when sensitivity was decided by rule 1,
+// Warnings otherwise.
 //
-// Deliberately NOT implemented (out of E4S1 scope): `varlock()` /
-// `keychain()` imply-sensitive (naming decision D9 is open, see
-// docs/decisions-open.md) and `@proxy`-managed forced sensitivity (M3
-// feature).
+// Deliberately NOT implemented: `varlock()` / `keychain()` imply-sensitive
+// (decision D9 open, docs/decisions-open.md) and `@proxy`-forced
+// sensitivity (M3).
 package sensitivity
 
 import (
@@ -42,54 +34,33 @@ import (
 // Decorator names recognised by the model. The sensitive name is shared
 // with internal/errs so scrubbing and determination stay consistent.
 const (
-	// PublicDecoratorName is the `@public` decorator (explicit
-	// non-sensitive).
-	PublicDecoratorName = "public"
-	// InternalDecoratorName is the `@internal` decorator.
-	InternalDecoratorName = "internal"
-	// DefaultSensitiveDecoratorName is the root decorator
-	// `@defaultSensitive=<bool>` (rule 3 baseline).
+	PublicDecoratorName           = "public"
+	InternalDecoratorName         = "internal"
 	DefaultSensitiveDecoratorName = "defaultSensitive"
-	// InferFromPrefixDecoratorName is the root decorator
-	// `@inferFromPrefix(<prefix>, …)` (rule 3 prefix inference).
-	InferFromPrefixDecoratorName = "inferFromPrefix"
-	// TypeDecoratorName is the `@type` decorator; its name is read for
-	// the data-type default extension point.
-	TypeDecoratorName = "type"
+	InferFromPrefixDecoratorName  = "inferFromPrefix"
+	TypeDecoratorName             = "type"
 )
 
 // Rule names used in Diagnostic.Rule.
 const (
-	// RuleShortValue flags sensitive values below ShortValueLen.
-	RuleShortValue = "short-value"
-	// RuleBooleanValue flags sensitive values that are booleans.
-	RuleBooleanValue = "boolean-value"
-	// RuleNumberValue flags sensitive values that are numbers.
-	RuleNumberValue = "number-value"
-	// RuleCompositeValue flags sensitive composite (non-string) values.
-	RuleCompositeValue = "composite-value"
-	// RuleCurrentEnv flags sensitive currentEnv flag items.
-	RuleCurrentEnv = "current-env"
-	// RuleSecretInPublic flags public values that look like secrets.
-	RuleSecretInPublic = "secret-in-public-value"
-	// RuleInvalidOptions flags a malformed `@sensitive` options object.
-	RuleInvalidOptions = "invalid-sensitive-options"
-	// RuleInvalidDefault flags a malformed root `@defaultSensitive`.
-	RuleInvalidDefault = "invalid-default-sensitive"
-	// RuleInvalidInternal flags a malformed `@internal` value.
+	RuleShortValue      = "short-value"
+	RuleBooleanValue    = "boolean-value"
+	RuleNumberValue     = "number-value"
+	RuleCompositeValue  = "composite-value"
+	RuleCurrentEnv      = "current-env"
+	RuleSecretInPublic  = "secret-in-public-value"
+	RuleInvalidOptions  = "invalid-sensitive-options"
+	RuleInvalidDefault  = "invalid-default-sensitive"
 	RuleInvalidInternal = "invalid-internal"
 )
 
-// Thresholds for the plausibility rules; documented constants, tunable
-// here alone (WP E4S1).
+// Plausibility thresholds for the §6.1 rules, tunable here alone (WP E4S1).
 const (
-	// ShortValueLen is the minimum length (in runes) a sensitive value
-	// needs to be plausible as a secret; shorter values raise the
-	// short-value rule unless `@sensitive(allowShortValue=true)`.
+	// ShortValueLen: sensitive values shorter than this (in runes) raise
+	// the short-value rule unless allowShortValue=true.
 	ShortValueLen = 8
-	// SecretLikeMinLen is the minimum length (in runes) at which a
-	// non-sensitive value is screened by the secret-in-public-value
-	// heuristic.
+	// SecretLikeMinLen: minimum rune length screened by the
+	// secret-in-public-value heuristic.
 	SecretLikeMinLen = 20
 )
 
@@ -97,13 +68,12 @@ const (
 type Severity uint8
 
 const (
-	// SeverityWarning marks non-fatal findings (inferred sensitivity).
+	// SeverityWarning: non-fatal finding on inferred sensitivity.
 	SeverityWarning Severity = iota
-	// SeverityError marks findings on explicitly annotated items.
+	// SeverityError: finding on an explicitly annotated item.
 	SeverityError
 )
 
-// String renders the severity as "warning" or "error".
 func (s Severity) String() string {
 	if s == SeverityError {
 		return "error"
@@ -113,17 +83,12 @@ func (s Severity) String() string {
 
 // Diagnostic is one determination or plausibility finding.
 type Diagnostic struct {
-	// Severity is the finding level.
 	Severity Severity
-	// Key is the item key; empty for root-level (file) findings.
-	Key string
-	// Rule is one of the Rule* constants.
-	Rule string
-	// Message describes the finding (human-readable, one line).
-	Message string
+	Key      string // empty for root-level (file) findings
+	Rule     string // one of the Rule* constants
+	Message  string
 }
 
-// String renders the diagnostic as "severity: key: rule: message".
 func (d Diagnostic) String() string {
 	if d.Key == "" {
 		return fmt.Sprintf("%s: %s: %s", d.Severity, d.Rule, d.Message)
@@ -135,19 +100,13 @@ func (d Diagnostic) String() string {
 type Source uint8
 
 const (
-	// SourceExplicit means rule 1 matched (`@sensitive`/`@public`).
-	SourceExplicit Source = iota
-	// SourceTypeDefault means rule 2 matched (data-type default).
-	SourceTypeDefault
-	// SourcePrefix means rule 3 matched via prefix inference.
-	SourcePrefix
-	// SourceRootDefault means rule 3 matched via `@defaultSensitive`.
-	SourceRootDefault
-	// SourceDefault means rule 4 applied (sensitive by default).
-	SourceDefault
+	SourceExplicit    Source = iota // rule 1: @sensitive/@public
+	SourceTypeDefault               // rule 2: data-type default
+	SourcePrefix                    // rule 3: @inferFromPrefix
+	SourceRootDefault               // rule 3: @defaultSensitive
+	SourceDefault                   // rule 4: sensitive by default
 )
 
-// String renders the source as its rule name.
 func (s Source) String() string {
 	switch s {
 	case SourceExplicit:
@@ -164,80 +123,59 @@ func (s Source) String() string {
 	return "unknown"
 }
 
-// Options is the effective `@sensitive` options object (§6.1). The zero
-// value is not meaningful; use DefaultOptions.
+// Options is the effective `@sensitive` options object (§6.1); the zero
+// value is not meaningful, use DefaultOptions.
 type Options struct {
-	// Enabled decides sensitivity (rule 1).
 	Enabled bool
-	// PreventLeaks asks downstream consumers to scrub the item's value
-	// from process output (E4S3); parsed and carried here only.
-	PreventLeaks bool
-	// Redact asks downstream consumers to redact the item's value in
-	// output (E4S2); parsed and carried here only.
-	Redact bool
-	// AllowShortValue suppresses the short-value plausibility rule.
+	// PreventLeaks and Redact ask downstream consumers to scrub (E4S3)
+	// resp. redact (E4S2) the value; parsed and carried here only.
+	PreventLeaks    bool
+	Redact          bool
 	AllowShortValue bool
 }
 
-// DefaultOptions returns the documented option defaults for a bare or
-// value-form `@sensitive`: enabled, leak prevention and redaction on,
-// short values not allowed.
+// DefaultOptions returns the documented defaults for a bare or
+// value-form `@sensitive`.
 func DefaultOptions() Options {
 	return Options{Enabled: true, PreventLeaks: true, Redact: true}
 }
 
 // Result is the determination outcome for one item.
 type Result struct {
-	// Sensitive is the decided sensitivity.
 	Sensitive bool
-	// Source records which rule decided.
-	Source Source
-	// Options holds the effective `@sensitive` options (DefaultOptions
-	// when the decorator is absent).
-	Options Options
-	// Internal is set by the `@internal` decorator.
-	Internal bool
-	// Public marks an explicitly declared non-sensitive item
-	// (`@public` or `@sensitive=false`).
-	Public bool
+	Source    Source
+	Options   Options // DefaultOptions when the decorator is absent
+	Internal  bool
+	Public    bool // `@public` or `@sensitive=false`
 	// Explicit records whether rule 1 matched; it drives the
 	// Errors-vs-Warnings severity of plausibility findings.
 	Explicit bool
-	// TypeName is the item's `@type` name ("" when absent); read for
-	// the data-type default extension point.
-	TypeName string
+	TypeName string // the item's `@type` name; "" when absent
 }
 
-// Model configures determination. The zero value is the documented
+// Model configures determination; the zero value is the documented
 // golock default (rule 2 disabled).
 type Model struct {
-	// DataTypeDefault is the rule-2 extension point: it maps a data
-	// type name to its default sensitivity (ok=false declines the
-	// type). A nil hook disables the rule entirely — the deliberate
-	// golock default: varlock's per-type defaults are NOT replicated
-	// here (clean-room; do not guess varlock semantics). FOLLOW-UP
-	// (E4S1): decide whether and which golock types imply sensitivity
-	// and install the hook here.
+	// DataTypeDefault maps a data type name to its default sensitivity
+	// (ok=false declines the type). A nil hook disables rule 2 — the
+	// deliberate golock default: varlock's per-type defaults are NOT
+	// replicated here (clean-room; do not guess varlock semantics).
+	// FOLLOW-UP (E4S1): decide which golock types imply sensitivity.
 	DataTypeDefault func(typeName string) (sensitive bool, ok bool)
 }
 
 // Report is the result of Analyze over a whole Config.
 type Report struct {
-	// Results maps item keys to their determination, one entry per
-	// config item.
-	Results map[string]Result
-	// Warnings collects non-fatal findings, in item-key order.
-	Warnings []Diagnostic
-	// Errors collects fatal findings, in item-key order.
-	Errors []Diagnostic
+	Results  map[string]Result // one entry per config item
+	Warnings []Diagnostic      // non-fatal findings, in item-key order
+	Errors   []Diagnostic      // fatal findings, in item-key order
 }
 
-// HasErrors reports whether any Error-severity finding was collected.
 func (r Report) HasErrors() bool { return len(r.Errors) > 0 }
 
 // Analyze determines sensitivity for every item of cfg and applies the
 // plausibility rules, splitting findings into Warnings and Errors.
-// Item iteration is sorted by key, so the report is deterministic.
+// Key-sorted iteration keeps the report deterministic.
 func Analyze(cfg *load.Config, m Model) Report {
 	rep := Report{Results: map[string]Result{}}
 	if cfg == nil {
@@ -260,8 +198,8 @@ func Analyze(cfg *load.Config, m Model) Report {
 }
 
 // Determine applies the §6.1 determination order to one item and
-// returns the result plus any annotation findings (malformed
-// decorators). It never mutates cfg or item.
+// returns the result plus any malformed-decorator findings. It never
+// mutates cfg or item.
 func Determine(cfg *load.Config, item *load.Item, m Model) (Result, []Diagnostic) {
 	res := Result{Sensitive: true, Source: SourceDefault, Options: DefaultOptions()}
 	var diags []Diagnostic
@@ -270,9 +208,8 @@ func Determine(cfg *load.Config, item *load.Item, m Model) (Result, []Diagnostic
 	}
 	res.TypeName = itemTypeName(item)
 
-	// Rule 1: explicit decorators. The last matching decorator in
-	// source order wins (repeated @sensitive/@public lines are
-	// allowed); @internal is orthogonal and always applies.
+	// Rule 1: explicit decorators; the last matching one in source order
+	// wins (repeats allowed), @internal is orthogonal and always applies.
 	explicit := false
 	for _, dec := range item.Decorators {
 		if dec == nil {
@@ -320,8 +257,7 @@ func Determine(cfg *load.Config, item *load.Item, m Model) (Result, []Diagnostic
 		return res, diags
 	}
 
-	// Rule 2: data-type default (extension point; NO-OP unless a hook
-	// is installed — see Model.DataTypeDefault).
+	// Rule 2: data-type default (no-op without a hook).
 	if res.TypeName != "" && m.DataTypeDefault != nil {
 		if sensitive, ok := m.DataTypeDefault(res.TypeName); ok {
 			res.Sensitive = sensitive
@@ -331,7 +267,7 @@ func Determine(cfg *load.Config, item *load.Item, m Model) (Result, []Diagnostic
 	}
 
 	// Rule 3: root decorators — prefix inference first, then
-	// @defaultSensitive; rule 4 (sensitive) applies when neither is set.
+	// @defaultSensitive; rule 4 applies when neither is set.
 	defaultSensitive, prefixes, rootDiags := rootSensitivitySettings(cfg)
 	diags = append(diags, rootDiags...)
 	if slices.ContainsFunc(prefixes, func(p string) bool {
@@ -347,9 +283,9 @@ func Determine(cfg *load.Config, item *load.Item, m Model) (Result, []Diagnostic
 }
 
 // CheckPlausibility applies the §6.1 plausibility rules to one item and
-// its determination result. Violations are Errors when the sensitivity
-// was decided explicitly (rule 1) and Warnings otherwise; each item
-// yields at most one value-shape finding (first specific rule wins).
+// its determination. Violations are Errors when sensitivity was decided
+// explicitly (rule 1), Warnings otherwise; at most one value-shape
+// finding per item (first specific rule wins).
 func CheckPlausibility(cfg *load.Config, item *load.Item, res Result) []Diagnostic {
 	if item == nil {
 		return nil
@@ -387,9 +323,8 @@ func CheckPlausibility(cfg *load.Config, item *load.Item, res Result) []Diagnost
 }
 
 // checkSensitiveValue screens one sensitive value against the
-// value-shape rules (boolean, number, composite, short). Dynamic
-// (unresolved reference) and empty raw values are skipped: their shape
-// is not known yet. ok reports whether a finding was raised.
+// value-shape rules; empty and dynamic (unresolved) values are skipped —
+// their shape is not known yet. ok reports whether a finding was raised.
 func checkSensitiveValue(item *load.Item, res Result) (Diagnostic, bool) {
 	raw := item.RawValue
 	if raw == "" || isDynamicValue(raw) {
@@ -413,19 +348,18 @@ func checkSensitiveValue(item *load.Item, res Result) (Diagnostic, bool) {
 	return Diagnostic{}, false
 }
 
-// rootSensitivitySettings collects the root-level sensitivity settings
-// from all loaded files: @defaultSensitive (later files in cfg.Files
-// order win) and the union of all @inferFromPrefix prefixes (in
-// encounter order, deduplicated). Malformed values become root-level
-// warnings (Key "").
+// rootSensitivitySettings collects the root-level settings from all
+// loaded files: @defaultSensitive (later files in cfg.Files order win)
+// and the deduplicated union of all @inferFromPrefix prefixes. Malformed
+// values become root-level warnings (Key "").
 func rootSensitivitySettings(cfg *load.Config) (defaultSensitive *bool, prefixes []string, diags []Diagnostic) {
 	if cfg == nil {
 		return nil, nil, nil
 	}
 	paths := cfg.Files
 	if len(paths) == 0 {
-		// No merge order recorded (e.g. hand-built configs): fall back
-		// to sorted file paths for determinism.
+		// No merge order recorded (hand-built configs): sorted paths for
+		// determinism.
 		paths = make([]string, 0, len(cfg.RootDecorators))
 		for path := range cfg.RootDecorators {
 			paths = append(paths, path)
@@ -457,8 +391,6 @@ func rootSensitivitySettings(cfg *load.Config) (defaultSensitive *bool, prefixes
 	return defaultSensitive, prefixes, diags
 }
 
-// appendUniquePrefixes appends the comma-separated prefixes of raw to
-// prefixes, skipping empties and duplicates (order preserved).
 func appendUniquePrefixes(prefixes []string, raw string) []string {
 	for p := range strings.SplitSeq(raw, ",") {
 		p = strings.TrimSpace(p)
@@ -469,11 +401,8 @@ func appendUniquePrefixes(prefixes []string, raw string) []string {
 	return prefixes
 }
 
-// parseSensitiveDecorator parses the three `@sensitive` forms: bare
-// (`@sensitive`), value (`@sensitive=true|false` or the options object
-// `@sensitive={enabled=…, preventLeaks=…, redact=…, allowShortValue=…}`)
-// and call (the options object behind `@sensitive(…)`). Unknown option
-// keys and non-boolean values are errors.
+// parseSensitiveDecorator parses the bare, value and call forms of
+// `@sensitive`; unknown option keys and non-boolean values are errors.
 func parseSensitiveDecorator(dec *envspec.Decorator) (Options, error) {
 	switch dec.Kind {
 	case envspec.DecoratorBare:
@@ -499,10 +428,8 @@ func parseSensitiveDecorator(dec *envspec.Decorator) (Options, error) {
 	return Options{}, fmt.Errorf("unexpected decorator kind")
 }
 
-// parseOptionsObject parses an options object body of the form
-// `{key=value, …}`; keys are the four documented booleans, values must
-// be `true`/`false` (case-insensitive). Unbraced bodies are accepted
-// (the `@sensitive(…)` call form already strips the outer context).
+// parseOptionsObject parses a `{key=value, …}` body; unbraced bodies
+// are accepted (the `@sensitive(…)` call form strips the outer context).
 func parseOptionsObject(raw string) (Options, error) {
 	body := strings.TrimSpace(raw)
 	body = strings.TrimPrefix(body, "{")
@@ -538,8 +465,6 @@ func parseOptionsObject(raw string) (Options, error) {
 	return opts, nil
 }
 
-// parseBoolDecorator reads a boolean from a bare (`=true`), value or
-// call decorator; anything else is an error.
 func parseBoolDecorator(dec *envspec.Decorator) (bool, error) {
 	if dec.Kind == envspec.DecoratorBare {
 		return true, nil
@@ -551,7 +476,7 @@ func parseBoolDecorator(dec *envspec.Decorator) (bool, error) {
 	return b, nil
 }
 
-// parseBoolText parses `true`/`false` (case-insensitive); ok=false
+// parseBoolText parses `true`/`false` case-insensitively; ok=false
 // means "not a boolean at all".
 func parseBoolText(s string) (b bool, ok bool) {
 	switch strings.ToLower(s) {
@@ -563,10 +488,9 @@ func parseBoolText(s string) (b bool, ok bool) {
 	return false, false
 }
 
-// itemTypeName extracts the type name from the item's `@type`
-// decorator (value or call form); "" when absent or unparseable. The
-// name is the text before the first `(` — full option parsing belongs
-// to typeconv, not here.
+// itemTypeName extracts the `@type` name — the text before the first
+// `(`; "" when absent or unparseable. Full option parsing belongs to
+// typeconv, not here.
 func itemTypeName(item *load.Item) string {
 	for _, dec := range item.Decorators {
 		if dec == nil || dec.Name != TypeDecoratorName {
@@ -587,34 +511,28 @@ func isCurrentEnvItem(cfg *load.Config, key string) bool {
 }
 
 // isDynamicValue reports whether raw is (or may be) an unresolved
-// reference (`$VAR`, `${VAR}`, `$(cmd)`); such values are skipped by
-// the value-shape rules until resolution (E2S4).
+// reference (`$VAR`, `${VAR}`, `$(cmd)`); the value-shape rules skip
+// such values until resolution (E2S4).
 func isDynamicValue(raw string) bool {
 	return strings.Contains(raw, "$")
 }
 
-// isBoolLiteral reports whether raw is the auto-coercion token
-// `true`/`false` (case-insensitive).
 func isBoolLiteral(raw string) bool {
 	return strings.EqualFold(raw, "true") || strings.EqualFold(raw, "false")
 }
 
-// isNumberLiteral reports whether raw parses as a number. The check is
-// a plausibility heuristic, not the E2S5 number coercion (which has
-// stricter round-trip rules).
+// isNumberLiteral is a plausibility heuristic, not the stricter E2S5
+// number coercion.
 func isNumberLiteral(raw string) bool {
 	_, err := strconv.ParseFloat(raw, 64)
 	return err == nil
 }
 
 // compositeTypeNames are the builtin composite (non-string) types;
-// array/record are documented E2S5 follow-ups but the sensitivity rule
-// is forward-compatible.
+// array/record are documented E2S5 follow-ups, the rule is
+// forward-compatible.
 var compositeTypeNames = []string{"array", "record"}
 
-// isCompositeValue reports whether the item is composite: either its
-// declared type is a composite type or its raw value has object/array
-// literal shape.
 func isCompositeValue(typeName, raw string) bool {
 	if slices.Contains(compositeTypeNames, typeName) {
 		return true
@@ -623,11 +541,10 @@ func isCompositeValue(typeName, raw string) bool {
 		(strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]"))
 }
 
-// looksLikeSecret is the documented secret-in-public heuristic: a value
-// of at least SecretLikeMinLen runes drawn from the base64/hex alphabet
-// that contains both letters and digits. It is intentionally
-// conservative (false negatives over false positives); a real entropy
-// detector is a follow-up.
+// looksLikeSecret is the secret-in-public heuristic: at least
+// SecretLikeMinLen runes from the base64/hex alphabet containing both
+// letters and digits. Intentionally conservative (false negatives over
+// false positives); a real entropy detector is a follow-up.
 func looksLikeSecret(raw string) bool {
 	if runeLen(raw) < SecretLikeMinLen || isDynamicValue(raw) {
 		return false
@@ -648,14 +565,12 @@ func looksLikeSecret(raw string) bool {
 	return letters && digits
 }
 
-// runeLen counts runes (not bytes) so multi-byte values are measured
+// runeLen counts runes, not bytes, so multi-byte values are measured
 // fairly.
 func runeLen(s string) int {
 	return len([]rune(s))
 }
 
-// sortedKeys lists the item keys of items in sorted order, keeping
-// iteration (and thus reports) deterministic.
 func sortedKeys(items map[string]*load.Item) []string {
 	keys := make([]string, 0, len(items))
 	for key := range items {

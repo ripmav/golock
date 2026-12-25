@@ -53,17 +53,16 @@ func (c Class) String() string {
 //
 //   - The name must be exactly `.env` or start with `.env.`; anything
 //     else (`.envrc`, `.environment`, `foo.env`) does not match.
-//   - Dot segments after the `.env` prefix are inspected: if the LAST
-//     segment is a known suffix keyword it determines the class and the
-//     preceding segments form the env qualifier; otherwise the class is
-//     ClassValues and the whole remainder is the env qualifier.
+//   - If the LAST dot segment after the prefix is a known suffix
+//     keyword it determines the class and the preceding segments form
+//     the env qualifier; otherwise the class is ClassValues and the
+//     whole remainder is the env qualifier.
 //   - Known suffixes: `schema` → ClassSchema, `sample`|`example` →
 //     ClassExample, `default`|`defaults` → ClassDefaults,
 //     `local`|`override` → ClassOverrides.
 //   - Empty segments (e.g. `.env.`, `.env..local`) do not match.
 //
-// ClassifyFile reports the class and env qualifier, and whether the name
-// matched the pattern at all (second result).
+// The second result reports whether the name matched the pattern at all.
 func ClassifyFile(name string) (class Class, env string, ok bool) {
 	const prefix = ".env"
 	if name == prefix {
