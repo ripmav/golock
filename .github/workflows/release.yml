@@ -96,7 +96,7 @@ jobs:
           set -euo pipefail
           sha256sum golock-* > SHA256SUMS
           cat SHA256SUMS
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -104,9 +104,22 @@ jobs:
           set -euo pipefail
           # A2: all six artifacts + SHA256SUMS attached to the tag's release.
           # Minimal notes by design (no changelog automation, E12S1 scope).
-          gh release create "$TAG" dist/golock-* dist/SHA256SUMS \
-            --title "$TAG" \
-            --notes "golock ${TAG}: static release binaries (linux/darwin/windows x amd64/arm64; CGO_ENABLED=0, -trimpath). Verify downloads with: sha256sum -c SHA256SUMS"
+          # Idempotent (bug round 1, finding 1): the releases API rejects a
+          # second release for the same tag (422 already_exists, gh has no
+          # idempotency/force flag), so a re-run after an interrupted job
+          # (release exists, asset uploads partial) must not call
+          # `gh release create` unconditionally. Branch on existence: edit
+          # title/notes + re-upload assets with --clobber when the release
+          # already exists, create it otherwise.
+          notes="golock ${TAG}: static release binaries (linux/darwin/windows x amd64/arm64; CGO_ENABLED=0, -trimpath). Verify downloads with: sha256sum -c SHA256SUMS"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes "$notes"
+            gh release upload "$TAG" dist/golock-* dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/golock-* dist/SHA256SUMS \
+              --title "$TAG" \
+              --notes "$notes"
+          fi
 
   dry-run:
     name: upload artifacts (no release)
