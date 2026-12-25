@@ -16,12 +16,16 @@ on:
         required: true
         type: string
 
-# contents: write — `gh release create` on the tag-push path (this workflow
-# only; test.yml stays `contents: read`). actions: write — upload/download of
-# the build artifacts between the matrix and the publishing jobs.
+# Least privilege (bug round 1, finding 2): artifact upload/download
+# authenticate against the artifact service with the runner-issued
+# ACTIONS_RUNTIME_TOKEN (OIDC), not the workflow GITHUB_TOKEN governed by
+# `permissions:` — so no `actions:` scope is required (workflows with
+# `contents: read` upload/download artifacts fine). The only writer is the
+# `release` job (`gh release create/edit/upload`), which grants itself
+# `contents: write` at job level; `build` and `dry-run` only check out code.
+# (test.yml stays `contents: read`.)
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   build:
@@ -84,6 +88,8 @@ jobs:
     needs: build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # gh release create/edit/upload — tag-push path only
     steps:
       - uses: actions/download-artifact@v4
         with:
