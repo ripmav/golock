@@ -4,21 +4,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ripmav/golock/internal/platform"
 )
 
 // WP E2S3 tests: @currentEnv detection + early resolve, .env.<env>
 // loading, --env fallback/override, process.env override, two-pass
 // propagation through imports, error when the flag is nowhere defined,
-// and the GOLOCK_ENV auto-detect core (platform recognition).
+// and the GOLOCK_ENV auto-detect end-to-end. (E12S3: the detection
+// unit tests — platform matrix + env chain — moved with the code to
+// internal/platform; the currentEnv flag path below is the E2S3
+// regression suite and stays unchanged.)
 
-// clearPlatformMarkers clears every marker variable used by the
-// platform detection so tests are independent of the host environment.
+// clearPlatformMarkers clears every environment variable the platform
+// detection consults (internal/platform.DetectionEnvs, E12S3: the full
+// matrix + metadata + mapping surface) so tests are independent of the
+// host environment.
 func clearPlatformMarkers(t *testing.T) {
 	t.Helper()
-	for _, group := range [][]struct{ env, platform string }{ciPlatformMarkers, devSandboxMarkers} {
-		for _, m := range group {
-			t.Setenv(m.env, "")
-		}
+	for _, name := range platform.DetectionEnvs() {
+		t.Setenv(name, "")
 	}
 }
 
@@ -366,65 +371,6 @@ func TestEnvNameValidation(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "invalid current env") {
 				t.Errorf("Load error = %v, want 'invalid current env'", err)
-			}
-		})
-	}
-}
-
-func TestDetectPlatform(t *testing.T) {
-	tests := []struct {
-		name         string
-		setEnv       string
-		wantPlatform string
-		wantIsCI     bool
-	}{
-		{name: "local", setEnv: "", wantPlatform: "", wantIsCI: false},
-		{name: "github actions", setEnv: "GITHUB_ACTIONS=true", wantPlatform: "github-actions", wantIsCI: true},
-		{name: "gitlab ci", setEnv: "GITLAB_CI=true", wantPlatform: "gitlab-ci", wantIsCI: true},
-		{name: "circleci", setEnv: "CIRCLECI=true", wantPlatform: "circleci", wantIsCI: true},
-		{name: "vercel", setEnv: "VERCEL=1", wantPlatform: "vercel", wantIsCI: true},
-		{name: "codespaces sandbox", setEnv: "CODESPACES=true", wantPlatform: "codespaces", wantIsCI: false},
-		{name: "replit sandbox", setEnv: "REPL_ID=x", wantPlatform: "replit", wantIsCI: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			clearPlatformMarkers(t)
-			if tt.setEnv != "" {
-				k, v, _ := strings.Cut(tt.setEnv, "=")
-				t.Setenv(k, v)
-			}
-			info := detectPlatform()
-			if info.platform != tt.wantPlatform || info.isCI != tt.wantIsCI {
-				t.Errorf("detectPlatform() = %+v, want {platform:%q isCI:%v}",
-					info, tt.wantPlatform, tt.wantIsCI)
-			}
-		})
-	}
-}
-
-func TestDetectGolockEnv(t *testing.T) {
-	tests := []struct {
-		name    string
-		setEnv  string
-		wantEnv string
-	}{
-		{name: "local is development", setEnv: "", wantEnv: "development"},
-		{name: "CI is preview", setEnv: "TRAVIS=true", wantEnv: "preview"},
-		{name: "sandbox is development", setEnv: "GITPOD_WORKSPACE_ID=x", wantEnv: "development"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			clearPlatformMarkers(t)
-			if tt.setEnv != "" {
-				k, v, _ := strings.Cut(tt.setEnv, "=")
-				t.Setenv(k, v)
-			}
-			env, info := detectGolockEnv()
-			if env != tt.wantEnv {
-				t.Errorf("detectGolockEnv() env = %q, want %q", env, tt.wantEnv)
-			}
-			if info.isCI != (tt.wantEnv == "preview") {
-				t.Errorf("detectGolockEnv() info = %+v, inconsistent with env %q", info, tt.wantEnv)
 			}
 		})
 	}

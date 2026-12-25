@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ripmav/golock/internal/envspec"
+	"github.com/ripmav/golock/internal/platform"
 )
 
 // WP E2S3: currentEnv handling — `@currentEnv=$FLAG` detection (root
@@ -14,11 +15,12 @@ import (
 // step 2), `.env.<env>` + `.env.<env>.local` loading when an env is
 // selected (§5.2 step 3), the `--env` fallback (LoadOptions.Env),
 // two-pass propagation through imports (§5.2 step 5) and the
-// `GOLOCK_ENV` auto-detect core (§4.9/§5.4).
+// `GOLOCK_ENV` auto-detect hook (§4.9/§5.4 — E12S3: the detection core
+// lives in internal/platform, the full §4.9 matrix + priority chain).
 //
 // Clean-room per docs/adr/0002-clean-room-formate.md; the
 // functional analysis (§5.2/§5.4/§4.9) is inspiration, docs/tasks/E2S3.md
-// is binding.
+// and docs/tasks/E12S3.md are binding.
 
 const (
 	// currentEnvDecorator is the (case-insensitive) decorator name that
@@ -173,7 +175,11 @@ func (st *currentEnvResolver) resolveFlagValue() (string, bool) {
 		}
 	}
 	if st.flagKey == golockEnvBuiltIn {
-		if env, _ := detectGolockEnv(); env != "" {
+		// E12S3: the auto-detect core moved to internal/platform (the
+		// full §4.9 chain: platform env → branch inference in CI → CI
+		// fallback preview → local development; the explicit
+		// process.env/item layers above stay the top precedence).
+		if env := platform.Detect(os.LookupEnv).Env; env != "" {
 			return env, true
 		}
 	}
@@ -209,84 +215,4 @@ func validateEnvName(env string) error {
 		return fmt.Errorf("load: invalid current env %q", env)
 	}
 	return nil
-}
-
-// platformInfo is the result of the CI platform detection (WP E2S3
-// scope item 6, simple core).
-type platformInfo struct {
-	platform string // canonical platform name ("" when local/unknown)
-	// isCI reports whether the detected platform is a CI system; dev
-	// sandboxes are reported as platforms but are NOT CI (§4.9).
-	isCI bool
-}
-
-// ciPlatformMarkers maps environment variables that mark a CI platform
-// to the canonical platform name.
-//
-// shortcut: simple core — one representative marker variable per
-// platform from the §4.9 list; the full platform matrix (additional
-// markers, platform-specific env values, Cloud Run/Deno Deploy
-// variants) is a follow-up thread.
-var ciPlatformMarkers = []struct{ env, platform string }{
-	{"GITHUB_ACTIONS", "github-actions"},
-	{"GITLAB_CI", "gitlab-ci"},
-	{"CIRCLECI", "circleci"},
-	{"TRAVIS", "travis"},
-	{"JENKINS_URL", "jenkins"},
-	{"JENKINS_HOME", "jenkins"},
-	{"BUILDKITE", "buildkite"},
-	{"BITBUCKET_BUILD_NUMBER", "bitbucket"},
-	{"TF_BUILD", "azure-pipelines"},
-	{"CODEBUILD_BUILD_ID", "aws-codebuild"},
-	{"RAILWAY_ENVIRONMENT", "railway"},
-	{"RENDER", "render"},
-	{"K_SERVICE", "google-cloud-run"},
-	{"DENO_DEPLOYMENT_ID", "deno-deploy"},
-	{"FLY_APP_NAME", "fly"},
-	{"VERCEL", "vercel"},
-	{"NETLIFY", "netlify"},
-	{"CF_PAGES", "cloudflare-pages"},
-}
-
-// devSandboxMarkers maps environment variables that mark a dev sandbox
-// (reported as platform, but GOLOCK_IS_CI=false, §4.9). Same
-// shortcut: representative markers only.
-var devSandboxMarkers = []struct{ env, platform string }{
-	{"CODESPACES", "codespaces"},
-	{"GITPOD_WORKSPACE_ID", "gitpod"},
-	{"REPL_ID", "replit"},
-	{"CODESANDBOX_SSE", "codesandbox"},
-}
-
-// detectPlatform detects the CI/deploy platform from the process
-// environment (simple core, WP E2S3 scope item 6). The first matching
-// marker wins; CI markers are checked before dev sandboxes.
-func detectPlatform() platformInfo {
-	for _, m := range ciPlatformMarkers {
-		if os.Getenv(m.env) != "" {
-			return platformInfo{platform: m.platform, isCI: true}
-		}
-	}
-	for _, m := range devSandboxMarkers {
-		if os.Getenv(m.env) != "" {
-			return platformInfo{platform: m.platform, isCI: false}
-		}
-	}
-	return platformInfo{}
-}
-
-// detectGolockEnv returns the auto-detected GOLOCK_ENV value
-// (§4.9/§5.4, simple core): a CI platform → "preview", otherwise
-// "development".
-//
-// shortcut: the full §4.9 priority chain (test tier first, branch
-// inference in CI, CI fallback nuances) is a follow-up thread; an
-// explicit GOLOCK_ENV (process.env or schema item) is checked BEFORE
-// this auto-detect by resolveFlagValue.
-func detectGolockEnv() (string, platformInfo) {
-	info := detectPlatform()
-	if info.isCI {
-		return "preview", info
-	}
-	return "development", info
 }

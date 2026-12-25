@@ -99,6 +99,10 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 			return nil, err
 		}
 	}
+	// WP E12S3 scope 4: reserved-namespace warning for _GOLOCK_* items
+	// (§4.9) — after every merge path so imported and env-file items
+	// are covered too.
+	warnReservedNamespace(cfg)
 	return cfg, nil
 }
 
