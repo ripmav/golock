@@ -45,9 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
 ```
 
 The script is POSIX sh and prints a PATH hint when the bindir is not on
-your PATH. **Windows:** download `golock-windows-<arch>.exe` from the
-[releases page](https://github.com/ripmav/golock/releases) and put it on
-your PATH (the install script is POSIX-only by design).
+your PATH. **Windows:** download the `golock_<version>_windows_<arch>.zip`
+archive from the [releases page](https://github.com/ripmav/golock/releases),
+take `golock.exe` out of it and put it on your PATH (the install script is
+POSIX-only by design).
 
 From source (requires Go ≥ 1.27.5):
 

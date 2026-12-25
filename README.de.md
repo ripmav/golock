@@ -45,9 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
 ```
 
 Das Skript ist POSIX-sh und gibt einen PATH-Hinweis aus, wenn das
-Zielverzeichnis nicht im PATH liegt. **Windows:** `golock-windows-<arch>.exe`
-von der [Releases-Seite](https://github.com/ripmav/golock/releases) laden
-und in den PATH legen (das Installationsskript ist bewusst nur für
+Zielverzeichnis nicht im PATH liegt. **Windows:** das Archiv
+`golock_<version>_windows_<arch>.zip` von der
+[Releases-Seite](https://github.com/ripmav/golock/releases) laden, `golock.exe`
+daraus in den PATH legen (das Installationsskript ist bewusst nur für
 POSIX-Systeme).
 
 Aus dem Quellcode (benötigt Go ≥ 1.27.5):
