@@ -119,6 +119,71 @@ func TestRun(t *testing.T) {
 			noStdout:   true,
 		},
 		{
+			name: "RunGrammar command receives the kong grammar model",
+			args: []string{"gcmd"},
+			register: func(r *Registry) {
+				r.Register(&Command{
+					Name: "gcmd",
+					Help: "Grammar-aware command.",
+					RunGrammar: func(_ any, k *kong.Kong) error {
+						if k == nil || k.Model == nil {
+							t.Errorf("RunGrammar received nil kong or nil model")
+							return nil
+						}
+						found := false
+						for _, child := range k.Model.Children {
+							if child.Name == "gcmd" {
+								found = true
+							}
+						}
+						if !found {
+							t.Errorf("grammar model has no gcmd node (children: %d)", len(k.Model.Children))
+						}
+						return nil
+					},
+				})
+			},
+			wantCode: 0,
+			noStdout: true,
+			noStderr: true,
+		},
+		{
+			name: "RunGrammar wins over Run and RunPath (mutual exclusion)",
+			args: []string{"excl"},
+			register: func(r *Registry) {
+				r.Register(&Command{
+					Name: "excl",
+					Help: "Sets all three run hooks.",
+					Run: func(any) error {
+						t.Errorf("Run must not be called when RunGrammar is set")
+						return nil
+					},
+					RunPath: func(_ any, _ []string) error {
+						t.Errorf("RunPath must not be called when RunGrammar is set")
+						return nil
+					},
+					RunGrammar: func(_ any, _ *kong.Kong) error { return nil },
+				})
+			},
+			wantCode: 0,
+			noStdout: true,
+			noStderr: true,
+		},
+		{
+			name: "RunGrammar error maps to exit 1 on stderr",
+			args: []string{"gfail"},
+			register: func(r *Registry) {
+				r.Register(&Command{
+					Name:       "gfail",
+					Help:       "Fails from RunGrammar.",
+					RunGrammar: func(any, *kong.Kong) error { return errFake },
+				})
+			},
+			wantCode:   1,
+			wantStderr: "boom",
+			noStdout:   true,
+		},
+		{
 			name: "command without Run is reported",
 			args: []string{"todo"},
 			register: func(r *Registry) {
