@@ -1,9 +1,10 @@
 #!/bin/sh
-# golock installer (WP E12S2).
+# golock installer (WP E12S2; E12S4: goreleaser archive artifacts).
 #
-# Downloads the latest GitHub Release artifact for this OS/architecture,
-# verifies it against the release SHA256SUMS and installs it atomically
-# into a bindir. Idempotent: re-running replaces the binary cleanly.
+# Downloads the latest GitHub Release archive for this OS/architecture
+# (goreleaser artifacts: golock_<version>_<os>_<arch>.tar.gz), verifies it
+# against the release checksums.txt, extracts the binary and installs it
+# atomically into a bindir. Idempotent: re-running replaces the binary cleanly.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
@@ -16,14 +17,15 @@
 #                             https://github.com/ripmav/golock) — the test
 #                             seam for a stub server
 #
-# External tools (kept deliberately tiny): sh (POSIX), uname, mktemp,
+# External tools (kept deliberately tiny): sh (POSIX), uname, mktemp, tar
+# (GNU tar spawns gzip for .tar.gz; macOS bsdtar has it built in),
 # curl or wget (one of them), sha256sum or shasum, mv, chmod, rm.
 # The latest release tag is resolved via GitHub's releases/latest redirect
 # (no API token, no jq).
 #
-# Windows is not supported by this script: download golock-windows-<arch>.exe
-# manually from https://github.com/ripmav/golock/releases and put it on your
-# PATH.
+# Windows is not supported by this script: download the archive
+# golock_<version>_windows_<arch>.zip (it contains golock.exe) manually from
+# https://github.com/ripmav/golock/releases and put golock.exe on your PATH.
 
 set -eu
 
@@ -44,7 +46,7 @@ main() {
             os=darwin
             ;;
         MINGW* | MSYS* | CYGWIN*)
-            fail "Windows is not supported by this script: download golock-windows-<arch>.exe manually from https://github.com/ripmav/golock/releases and put it on your PATH"
+            fail "Windows is not supported by this script: download the archive golock_<version>_windows_<arch>.zip (contains golock.exe) manually from https://github.com/ripmav/golock/releases and put golock.exe on your PATH"
             ;;
         *)
             fail "unsupported OS: $os_name (supported: linux, darwin)"
@@ -62,7 +64,6 @@ main() {
             fail "unsupported architecture: $machine (supported: amd64, arm64)"
             ;;
     esac
-    artifact="golock-$os-$arch"
 
     # --- fetcher + checksum tool selection ---
     if command -v curl >/dev/null 2>&1; then
@@ -122,6 +123,13 @@ main() {
             ;;
     esac
 
+    # goreleaser archive naming (pinned in .goreleaser.yaml): the archive is
+    # golock_<version>_<os>_<arch>.tar.gz, where <version> is the tag without
+    # its leading "v" (v0.1.0 -> 0.1.0 — goreleaser's {{ .Version }}
+    # convention; our tags are always lowercase-v from the release workflow).
+    version=${tag#v}
+    archive="golock_${version}_${os}_${arch}.tar.gz"
+
     # --- bindir selection ---
     if [ -n "${INSTALL_DIR:-}" ]; then
         bindir=$INSTALL_DIR
@@ -134,25 +142,21 @@ main() {
     fi
     mkdir -p "$bindir" || fail "cannot create install directory $bindir"
 
-    # --- download + verify + atomic install ---
-    # The binary lands in a temp file INSIDE the bindir, so the final mv is
-    # a same-filesystem rename (atomic); a failure leaves nothing behind
-    # (the trap removes the temp file).
-    tmpbin=$(mktemp "$bindir/.golock.XXXXXX") || fail "cannot create a temp file in $bindir"
+    # --- download + verify + extract + atomic install ---
     release_base="$base/releases/download/$tag"
     if [ "$fetcher" = "curl" ]; then
-        curl -fsSL --progress-bar -o "$tmpbin" "$release_base/$artifact" ||
-            fail "download failed: $release_base/$artifact"
-        curl -fsSL -o "$tmpdir/SHA256SUMS" "$release_base/SHA256SUMS" ||
-            fail "download failed: $release_base/SHA256SUMS"
+        curl -fsSL --progress-bar -o "$tmpdir/$archive" "$release_base/$archive" ||
+            fail "download failed: $release_base/$archive"
+        curl -fsSL -o "$tmpdir/checksums.txt" "$release_base/checksums.txt" ||
+            fail "download failed: $release_base/checksums.txt"
     else
-        wget -O "$tmpbin" "$release_base/$artifact" ||
-            fail "download failed: $release_base/$artifact"
-        wget -O "$tmpdir/SHA256SUMS" "$release_base/SHA256SUMS" ||
-            fail "download failed: $release_base/SHA256SUMS"
+        wget -O "$tmpdir/$archive" "$release_base/$archive" ||
+            fail "download failed: $release_base/$archive"
+        wget -O "$tmpdir/checksums.txt" "$release_base/checksums.txt" ||
+            fail "download failed: $release_base/checksums.txt"
     fi
 
-    # Verify against SHA256SUMS (pure-shell parsing — no awk/grep needed).
+    # Verify against checksums.txt (pure-shell parsing — no awk/grep needed).
     # read splits on the default IFS (no IFS= prefix: an empty IFS would
     # disable field splitting and put the whole line into $hash).
     expected=""
@@ -160,26 +164,40 @@ main() {
         [ -n "$hash" ] || continue
         # sha256sum/shasum may mark binary mode with a leading '*'.
         name=${name#'*'}
-        if [ "$name" = "$artifact" ]; then
+        if [ "$name" = "$archive" ]; then
             expected=$hash
         fi
-    done <"$tmpdir/SHA256SUMS"
-    [ -n "$expected" ] || fail "SHA256SUMS has no entry for $artifact"
+    done <"$tmpdir/checksums.txt"
+    [ -n "$expected" ] || fail "checksums.txt has no entry for $archive"
     # Digest the download: sha256sum is SHA-256 out of the box, but plain
     # shasum defaults to SHA-1 (40 hex chars) — stock macOS has no
     # sha256sum, so the shasum fallback must pass -a 256 explicitly, or a
-    # 40-hex digest would face the 64-hex SHA256SUMS entry and every
+    # 40-hex digest would face the 64-hex checksums.txt entry and every
     # install would fail with a misleading "checksum mismatch".
     if [ "$sha_cmd" = "shasum" ]; then
-        actual_line=$(shasum -a 256 "$tmpbin")
+        actual_line=$(shasum -a 256 "$tmpdir/$archive")
     else
-        actual_line=$(sha256sum "$tmpbin")
+        actual_line=$(sha256sum "$tmpdir/$archive")
     fi
     actual=${actual_line%% *}
     if [ "$actual" != "$expected" ]; then
-        fail "checksum mismatch for $artifact (expected $expected, got $actual)"
+        fail "checksum mismatch for $archive (expected $expected, got $actual)"
     fi
 
+    # Extract the binary from the archive. goreleaser archives carry the
+    # binary at the root, alongside their default LICENSE/README* inclusion
+    # — only the binary is of interest here.
+    mkdir -p "$tmpdir/extract" || fail "cannot create the extraction directory"
+    tar -xzf "$tmpdir/$archive" -C "$tmpdir/extract" ||
+        fail "cannot extract $archive"
+    [ -f "$tmpdir/extract/golock" ] ||
+        fail "archive $archive does not contain a golock binary"
+
+    # The binary lands in a temp file INSIDE the bindir, so the final mv is
+    # a same-filesystem rename (atomic); a failure leaves nothing behind
+    # (the trap removes the temp file).
+    tmpbin=$(mktemp "$bindir/.golock.XXXXXX") || fail "cannot create a temp file in $bindir"
+    mv -f "$tmpdir/extract/golock" "$tmpbin" || fail "cannot stage the extracted binary"
     chmod 0755 "$tmpbin" || fail "cannot set permissions on $tmpbin"
     mv -f "$tmpbin" "$bindir/golock" || fail "cannot install to $bindir/golock"
     tmpbin=""
