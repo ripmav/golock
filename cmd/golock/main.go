@@ -57,5 +57,8 @@ func main() {
 	// WP E11S1: the proxy command group (credential-broker MITM proxy;
 	// only the `run` subcommand exists in this story).
 	registry.Register(commands.NewProxyCommand(os.Stdout, os.Stderr))
+	// WP E12S2: the complete command (shell completion scripts from the
+	// kong grammar model, via the RunGrammar hook).
+	registry.Register(commands.NewCompleteCommand(os.Stdout))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
