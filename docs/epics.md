@@ -170,7 +170,7 @@ a usable product (functional analysis §3, §9).
 |---|---|---|---|
 | **E12S1** Release pipeline | a statically compiled binary per platform/architecture (linux/darwin/windows × amd64/arm64), versioning via `--version`, reproducible build; final binary/project name per D8 | release artifacts with SHA256SUMS; `--version` prints a consistent ID; cross-compile in CI green | open |
 | **E12S2** Installation + shell completion | install script (curl-pipe equivalent), `complete <shell>` for zsh/bash/fish/powershell (subcommands + static flags); completion via the kong built-in ([ADR 0004](./adr/0004-cli-framework-kong.md)) | completion scripts for all four shells generated and smoke-tested in CI; install script idempotent | open |
-| **E12S3** Finish platform detection | `GOLOCK_*` builtins (ENV, IS_CI, BRANCH, PR_NUMBER, COMMIT_SHA, PLATFORM, BUILD_URL, REPO, OS) for all recognized CI platforms + test runtime detection | tests per platform fixture (env vars); branch inference rules per functional analysis §4.9; local fallback `development` | open |
+| **E12S3** Finish platform detection | `GOLOCK_*` builtins (ENV, IS_CI, BRANCH, PR_NUMBER, COMMIT_SHA, PLATFORM, BUILD_URL, REPO, OS) for all recognized CI platforms + test runtime detection | tests per platform fixture (env vars); branch inference rules per functional analysis §4.9; local fallback `development` | in progress (branch `feat/e12s3-platform-detection`) |
 
 ---
 

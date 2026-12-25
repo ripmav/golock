@@ -24,7 +24,8 @@ schema format, its own envelopes, its own namespace (`GOLOCK_*`).
   (▒ mask) in `--agent`, `explain` and `run`.
 - **Secrets at rest** — `golock("…")` prompts interactively, encrypts (ECIES
   P-256) and writes the value atomically back into the schema file.
-- **Multi-environment** — `@currentEnv` + merging of multiple env sources.
+- **Multi-environment** — `@currentEnv` + merging of multiple env sources;
+  `GOLOCK_*` builtins from CI platform detection (`GOLOCK_ENV`, `GOLOCK_BRANCH`, …).
 - **Frozen env** — build-time resolution as an encrypted `.golock-frozen-env`
   artifact; runtime without CLI, `.env` or resolver credentials.
 - **Blob transport** — `__GOLOCK_ENV` blob (AES-256-GCM) for serverless and
