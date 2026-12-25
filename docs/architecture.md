@@ -15,7 +15,8 @@ are documented in [`adr/`](./adr/).
 |---|---|---|
 | Parser | [`internal/envspec`](https://github.com/ripmav/golock/tree/main/internal/envspec) | `.env.schema` → AST (items, comments, decorator lines, dividers). |
 | Load | [`internal/load`](https://github.com/ripmav/golock/tree/main/internal/load) | File detection, precedence, imports, `@currentEnv` merging. |
-| Resolve | [`internal/resolve`](https://github.com/ripmav/golock/tree/main/internal/resolve) | Expansion (`$VAR`, `${VAR:-default}`, `$(cmd)`), references, calls; `golock()` resolver. |
+| Resolve | [`internal/resolve`](https://github.com/ripmav/golock/tree/main/internal/resolve) | Expansion (`$VAR`, `${VAR:-default}`, `$(cmd)`), references, calls; `golock()` resolver; `GOLOCK_*` builtin references (E12S3). |
+| Platform | [`internal/platform`](https://github.com/ripmav/golock/tree/main/internal/platform) | CI/deploy platform detection (the §4.9 matrix, E2S3 canonical names), the `GOLOCK_ENV` priority chain and the `GOLOCK_*` builtin values — the single detection home for load (`@currentEnv=$GOLOCK_ENV`) and resolve (E12S3). |
 | Validation | [`internal/typeconv`](https://github.com/ripmav/golock/tree/main/internal/typeconv) | Type conversion + validation; errors as SchemaErrors. |
 | Filter | [`internal/filter`](https://github.com/ripmav/golock/tree/main/internal/filter) | Key selectors (globs, negation, decorators) for `--filter`. |
 | Errors | [`internal/errs`](https://github.com/ripmav/golock/tree/main/internal/errs) | SchemaErrors + secret scrubbing (`***`) in error routes. |

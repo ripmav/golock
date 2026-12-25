@@ -53,8 +53,11 @@ const (
 // inspiration, D9): matching items are excluded from the frozen
 // document (with a warning), so a schema can never shadow a control
 // variable through the blob. Bare `GOLOCK_*` keys are NOT reserved:
-// golock has no computed builtins and `GOLOCK_ENV` is the user-facing
-// env selector (clean-room decision, E6S4).
+// `GOLOCK_ENV` is the user-facing env selector (clean-room decision,
+// E6S4). E12S3 note: GOLOCK_* are opt-in builtin REFERENCES now (WP
+// E12S3) — a schema item named GOLOCK_* still shadows the builtin and
+// stays unreserved; the reserved-namespace warning for `_GOLOCK_*`
+// schema items lives in internal/load (E12S3).
 var ReservedKeyPrefixes = []string{"__GOLOCK_", "_GOLOCK_"}
 
 func IsReservedKey(key string) bool {

@@ -6,13 +6,18 @@
 // values as the highest precedence layer; a recursion depth cap guards
 // against endless nested expansion.
 //
-// Import direction: resolve → load → envspec (no cycles); the golock()
-// value resolver (E5S3, lock.go) additionally imports
-// internal/encryption (no cycle). The engine ships the base resolvers;
-// call expressions dispatch by function name through the same open
-// registry — E5S3 plugs the golock() resolver in via WithLock, E9S2
+// Import direction: resolve → load → envspec, resolve → platform
+// (no cycles); the golock() value resolver (E5S3, lock.go) additionally
+// imports internal/encryption (no cycle). The engine ships the base
+// resolvers; call expressions dispatch by function name through the same
+// open registry — E5S3 plugs the golock() resolver in via WithLock, E9S2
 // plugs the cache() resolver in via WithCache, follow-up utilities
 // register additively under new names without engine changes.
+//
+// GOLOCK_* builtin references (E12S3): a referenced key that is a
+// GOLOCK_* builtin name and is defined neither by process.env nor by
+// the config resolves through internal/platform (detected once per
+// Resolve run); unreferenced builtins do not exist (opt-in, §4.9).
 package resolve
 
 import (
@@ -26,6 +31,7 @@ import (
 
 	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
+	"github.com/ripmav/golock/internal/platform"
 )
 
 // DefaultMaxDepth is the default recursion depth cap for nested
@@ -129,6 +135,11 @@ type Scope struct {
 	// resolved successfully — a cancelled prompt aborts the batch
 	// without any partial write-back.
 	pending map[string][]pendingEdit
+	// info caches the per-run platform detection (E12S3): the env
+	// snapshot is fixed during a run, so detection happens once,
+	// lazily, on the first GOLOCK_* builtin reference (keeps
+	// $-heavy schemas cheap).
+	info *platform.Info
 }
 
 func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
@@ -156,8 +167,14 @@ func (s *Scope) eval(ex envspec.Expr, depth int) (string, error) {
 }
 
 // lookup resolves a referenced key: process.env first (highest layer),
-// then the resolved config value; unknown keys yield *UnknownRefError
-// (fallback resolvers react to it, plain refs propagate it).
+// then the resolved config value, then the GOLOCK_* builtins (E12S3:
+// computed by internal/platform, detected once per run); unknown keys
+// yield *UnknownRefError (fallback resolvers react to it, plain refs
+// propagate it).
+//
+// Precedence note (E12S3, recorded deviation): a schema item named
+// `GOLOCK_*` shadows the builtin via the values layer — strict §4.9
+// "reserved" semantics are a follow-up candidate, not this story.
 func (s *Scope) lookup(key string) (string, error) {
 	if v, ok := s.eng.envLookup(key); ok {
 		return v, nil
@@ -165,7 +182,26 @@ func (s *Scope) lookup(key string) (string, error) {
 	if v, ok := s.values[key]; ok {
 		return v, nil
 	}
+	if v, ok := s.builtin(key); ok {
+		return v, nil
+	}
 	return "", &UnknownRefError{Key: key}
+}
+
+// builtin resolves one GOLOCK_* builtin reference (E12S3): the platform
+// detection runs once per Resolve run (the env snapshot is fixed) and
+// is cached in the Scope. An existing builtin with an empty computed
+// value resolves to "" (not an error) — builtins exist once referenced
+// (§4.9 opt-in semantics), so `${GOLOCK_BRANCH:-dev}` falls back.
+func (s *Scope) builtin(key string) (string, bool) {
+	if !platform.IsBuiltinName(key) {
+		return "", false
+	}
+	if s.info == nil {
+		i := platform.Detect(s.eng.envLookup)
+		s.info = &i
+	}
+	return s.info.Builtin(key)
 }
 
 // kindResolverName maps Expr kinds to base resolver names. ExprCall/

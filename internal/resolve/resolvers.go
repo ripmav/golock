@@ -18,8 +18,9 @@ func literalResolver(_ *Scope, ex envspec.Expr, _ int) (string, error) {
 }
 
 // refResolver resolves `$VAR`/`${VAR}`: process.env first (highest
-// layer), then the resolved config value; unknown keys yield
-// *UnknownRefError (WP E2S4 base resolver `ref`).
+// layer), then the resolved config value, then the GOLOCK_* builtins
+// (E12S3, internal/platform); unknown keys yield *UnknownRefError
+// (WP E2S4 base resolver `ref`).
 func refResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 	return s.lookup(ex.Text)
 }

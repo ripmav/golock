@@ -9,6 +9,7 @@ import (
 	"github.com/ripmav/golock/internal/cli"
 	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
+	"github.com/ripmav/golock/internal/platform"
 	"github.com/ripmav/golock/internal/resolve"
 )
 
@@ -86,8 +87,8 @@ func runExplain(ea *ExplainArgs, stdout, stderr io.Writer) error {
 	fmt.Fprintf(&out, "source: %s\n", sourceLabel(item))
 	fmt.Fprintf(&out, "raw value: %s\n", item.RawValue)
 	// Resolution steps: walk the parsed AST for refs and report each
-	// ref's origin (process.env > config item > unknown), recursing
-	// into config-defined refs.
+	// ref's origin (process.env > config item > GOLOCK_* builtin >
+	// unknown), recursing into config-defined refs.
 	ex, err := envspec.ParseValueExpr(item.RawValue)
 	if err != nil {
 		return err
@@ -134,6 +135,17 @@ func walkExplainRefs(out *strings.Builder, cfg *load.Config, refs []string, dept
 		}
 		target := cfg.Get(ref)
 		if target == nil {
+			// E12S3 bug round 1: GOLOCK_* builtin refs resolve through
+			// the platform-detection layer (Scope.lookup: process.env >
+			// config values > builtins > UnknownRefError) — trace them as
+			// builtin-sourced, never "unknown" (which would contradict
+			// the resolved line). Checked after cfg.Get so a config item
+			// named GOLOCK_* keeps shadowing the builtin (values-layer
+			// precedence, recorded in Scope.lookup).
+			if platform.IsBuiltinName(ref) {
+				fmt.Fprintf(out, "%s- $%s → builtin (platform detection)\n", indent, ref)
+				continue
+			}
 			fmt.Fprintf(out, "%s- $%s → unknown (not in config, not in process.env)\n", indent, ref)
 			continue
 		}
