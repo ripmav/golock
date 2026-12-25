@@ -43,8 +43,11 @@ func main() {
 	// into one directory; no value resolution, no plugin execution).
 	registry.Register(commands.NewFlattenCommand(os.Stdout, os.Stderr))
 	// WP E8S2: the codegen command (codegen decorators + built-in
-	// emitters; @generateGoEnv).
+	// emitters; @generateGoEnv). WP E8S3: the full documented emitter
+	// set + the deprecated typegen alias command.
 	registry.Register(commands.NewCodegenCommand(os.Stdout, os.Stderr))
+	// WP E8S3: the deprecated typegen alias of the codegen command.
+	registry.Register(commands.NewTypegenCommand(os.Stdout, os.Stderr))
 	// WP E9S3: the cache command (status/clear/browser over the disk
 	// cache of the current cache key).
 	registry.Register(commands.NewCacheCommand(os.Stdout, os.Stderr))
