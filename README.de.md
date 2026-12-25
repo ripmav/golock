@@ -24,7 +24,8 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
   (▒-Maske) in `--agent`, `explain` und `run`.
 - **Secrets at rest** — `golock("…")` fragt interaktiv ab, verschlüsselt (ECIES
   P-256) und schreibt den Wert atomar zurück in die Schema-Datei.
-- **Multi-Environment** — `@currentEnv` + mergen mehrerer Env-Quellen.
+- **Multi-Environment** — `@currentEnv` + mergen mehrerer Env-Quellen;
+  `GOLOCK_*`-Builtins aus CI-Plattform-Erkennung (`GOLOCK_ENV`, `GOLOCK_BRANCH`, …).
 - **Frozen Env** — Build-Zeit-Auflösung als verschlüsseltes `.golock-frozen-env`
   Artefakt; Runtime ohne CLI, `.env` oder Resolver-Credentials.
 - **Blob-Transport** — `__GOLOCK_ENV`-Blob (AES-256-GCM) für Serverless und
