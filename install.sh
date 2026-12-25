@@ -165,7 +165,16 @@ main() {
         fi
     done <"$tmpdir/SHA256SUMS"
     [ -n "$expected" ] || fail "SHA256SUMS has no entry for $artifact"
-    actual_line=$("$sha_cmd" "$tmpbin")
+    # Digest the download: sha256sum is SHA-256 out of the box, but plain
+    # shasum defaults to SHA-1 (40 hex chars) — stock macOS has no
+    # sha256sum, so the shasum fallback must pass -a 256 explicitly, or a
+    # 40-hex digest would face the 64-hex SHA256SUMS entry and every
+    # install would fail with a misleading "checksum mismatch".
+    if [ "$sha_cmd" = "shasum" ]; then
+        actual_line=$(shasum -a 256 "$tmpbin")
+    else
+        actual_line=$(sha256sum "$tmpbin")
+    fi
     actual=${actual_line%% *}
     if [ "$actual" != "$expected" ]; then
         fail "checksum mismatch for $artifact (expected $expected, got $actual)"

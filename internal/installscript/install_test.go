@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -89,15 +90,32 @@ func (s *stubServer) handler(artifact string) http.Handler {
 	})
 }
 
-// runScript runs install.sh against the stub with the given bindir,
-// returning exit code, stdout and stderr.
-func runScript(t *testing.T, srvURL, bindir string) (code int, stdout, stderr string) {
+// runScript runs install.sh against the stub with the given bindir and
+// extra environment entries, returning exit code, stdout and stderr.
+// A PATH entry in extraEnv replaces the inherited PATH (bug round 1's
+// shasum-fallback test drives a crafted PATH farm through it).
+func runScript(t *testing.T, srvURL, bindir string, extraEnv ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := exec.Command("sh", scriptPath)
-	cmd.Env = append(os.Environ(),
+	env := make([]string, 0, len(os.Environ())+2+len(extraEnv))
+	overridePath := false
+	for _, kv := range extraEnv {
+		if strings.HasPrefix(kv, "PATH=") {
+			overridePath = true
+		}
+	}
+	for _, kv := range os.Environ() {
+		if overridePath && strings.HasPrefix(kv, "PATH=") {
+			continue // extraEnv carries the PATH
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
 		"GOLOCK_RELEASES_BASE_URL="+srvURL+stubPrefix,
 		"INSTALL_DIR="+bindir,
 	)
+	env = append(env, extraEnv...)
+	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -263,6 +281,86 @@ func TestInstallShMissingArtifact(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(bindir, "golock")); err == nil {
 		t.Errorf("failed install left a binary behind")
+	}
+}
+
+// TestInstallShShasumFallback covers the checksum-tool fallback for
+// hosts without sha256sum — the stock macOS condition (bug round 1,
+// finding 1): install.sh must invoke shasum with -a 256, because plain
+// shasum defaults to SHA-1 (40 hex chars) and a 40-hex digest facing the
+// 64-hex SHA256SUMS entry fails every install with a misleading
+// "checksum mismatch". The script runs against the stub server with a
+// PATH farm (the tools it needs, sha256sum deliberately excluded) plus a
+// stub shasum emulating the stock macOS default: a bare invocation
+// prints a 40-hex SHA-1-style digest and exits 0; "-a 256" delegates to
+// the real sha256sum (absolute path baked in at setup). Pre-fix the
+// install fails with a checksum mismatch; post-fix it succeeds and the
+// stub's invocation log proves the -a 256 form was used.
+func TestInstallShShasumFallback(t *testing.T) {
+	t.Parallel()
+	artifact := artifactName(t)
+
+	realSha256sum, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Skipf("sha256sum not available for the stub delegation: %v", err)
+	}
+	farm := t.TempDir()
+	// The tools install.sh needs — sha256sum deliberately NOT among them
+	// (that is the macOS condition under test).
+	for _, tool := range []string{"uname", "mktemp", "mkdir", "curl", "mv", "chmod", "rm"} {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("tool %q not available for the PATH farm: %v", tool, err)
+		}
+		if err := os.Symlink(p, filepath.Join(farm, tool)); err != nil {
+			t.Fatalf("symlinking %s into the PATH farm: %v", tool, err)
+		}
+	}
+
+	// The stub shasum: logs every invocation (the proof that -a 256 was
+	// passed), delegates -a 256 to the real sha256sum, and emulates the
+	// stock default otherwise (SHA-1-style 40-hex digest, exit 0).
+	logPath := filepath.Join(t.TempDir(), "shasum-invocations.log")
+	stubScript := fmt.Sprintf(`#!/bin/sh
+# Stub shasum (install.sh checksum-fallback test, bug round 1).
+printf '%%s\n' "$*" >> %q
+case "$1" in
+    -a)
+        if [ "$2" = "256" ]; then
+            shift 2
+            exec %q "$@"
+        fi
+        printf 'shasum: unsupported algorithm: %%s\n' "$2" >&2
+        exit 1
+        ;;
+esac
+# Bare invocation: stock macOS default = SHA-1 (40 hex) — the wrong
+# algorithm for the 64-hex SHA256SUMS comparison.
+printf 'da39a3ee5e6b4b0d3255bfef95601890afd80709  %%s\n' "$1"
+`, logPath, realSha256sum)
+	if err := os.WriteFile(filepath.Join(farm, "shasum"), []byte(stubScript), 0o755); err != nil {
+		t.Fatalf("writing the stub shasum: %v", err)
+	}
+
+	srv := &stubServer{}
+	srv.setArtifact([]byte("#!/bin/sh\n# stub golock artifact for the shasum-fallback test\n"))
+	server := httptest.NewServer(srv.handler(artifact))
+	t.Cleanup(server.Close)
+
+	bindir := filepath.Join(t.TempDir(), "bin")
+	code, stdout, stderr := runScript(t, server.URL, bindir, "PATH="+farm)
+	if code != 0 {
+		t.Fatalf("install.sh with the shasum fallback: exit code = %d, want 0 (stderr: %q)", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(bindir, "golock")); err != nil {
+		t.Errorf("shasum-fallback install did not install: %v (stdout: %q)", err, stdout)
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("reading the shasum stub log: %v", err)
+	}
+	if !strings.Contains(string(logData), "-a 256") {
+		t.Errorf("shasum was invoked without -a 256 (stub log: %q) — plain shasum defaults to SHA-1", string(logData))
 	}
 }
 
