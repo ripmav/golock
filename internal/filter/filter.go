@@ -6,9 +6,8 @@
 //
 //	KEY          exact key name (e.g. STRIPE_KEY)
 //	GLOB         key glob with `*` (any run) and `?` (one char)
-//	@name        decorator selector (@sensitive, @required, @dynamic,
-//	             or any other decorator name) — matches items that
-//	             carry a decorator of that name
+//	@name        decorator selector — matches items carrying a
+//	             decorator of that name
 //	#tag         tag selector — matches items whose @tag(...)
 //	             decorator lists tag
 //
@@ -18,10 +17,9 @@
 // matches at least one positive selector AND matches no negative
 // selector. Formally: matched = (∪ positive) \ (∪ negative).
 //
-// Package placement: the selector language lives in its own package so
-// it can be reused by future commands (--filter on run/printenv/
-// explain) and by E2S2 pick/omit integration; load only needs to Apply
-// it to a *load.Config.
+// The language lives in its own package so future commands (--filter on
+// run/printenv/explain) and E2S2 pick/omit integration can reuse it;
+// load only needs to Apply it to a *load.Config.
 package filter
 
 import (
@@ -51,13 +49,11 @@ const (
 
 // Selector is one parsed selector.
 type Selector struct {
-	// Kind is the selector form.
 	Kind SelectorKind
-	// Text is the key name, glob pattern, decorator name (without
-	// `@`) or tag name (without `#`), verbatim.
-	Text string
-	// Negate marks a `!`-prefixed selector.
-	Negate bool
+	// Text is the key name, glob pattern, decorator name (without `@`)
+	// or tag name (without `#`), verbatim.
+	Text   string
+	Negate bool // `!`-prefixed selector
 }
 
 // String renders the selector back to its source form.
@@ -86,12 +82,10 @@ type Filter struct {
 }
 
 // ParseList parses one or more filter expressions (e.g. repeated
-// --filter flags) into a Filter. Within one expression, selectors are
-// comma-separated; empty segments are ignored so `A,B,` works. The
-// resulting selector order follows the expression order.
-//
-// Errors are returned for malformed selectors (unknown leading
-// marker, empty text, empty overall expression).
+// --filter flags) into a Filter; within one expression, selectors are
+// comma-separated and empty segments are ignored, so `A,B,` works. The
+// selector order follows the expression order; malformed selectors are
+// errors.
 func ParseList(expressions []string) (*Filter, error) {
 	var f Filter
 	count := 0
@@ -99,7 +93,7 @@ func ParseList(expressions []string) (*Filter, error) {
 		for seg := range strings.SplitSeq(expr, ",") {
 			seg = strings.TrimSpace(seg)
 			if seg == "" {
-				continue // tolerate empty segments (trailing comma)
+				continue
 			}
 			s, err := parseSelector(seg)
 			if err != nil {
@@ -115,7 +109,6 @@ func ParseList(expressions []string) (*Filter, error) {
 	return &f, nil
 }
 
-// parseSelector parses a single (possibly negated) selector.
 func parseSelector(s string) (Selector, error) {
 	negate := false
 	if strings.HasPrefix(s, "!") {
@@ -151,17 +144,16 @@ func parseSelector(s string) (Selector, error) {
 	return Selector{Kind: kind, Text: s, Negate: negate}, nil
 }
 
-// Selectors returns the parsed selectors (read-only view).
+// Selectors returns a copy of the parsed selectors.
 func (f *Filter) Selectors() []Selector {
 	out := make([]Selector, len(f.selectors))
 	copy(out, f.selectors)
 	return out
 }
 
-// Matches reports whether item satisfies the filter under union-minus-
-// negation semantics: it matches at least one positive selector and no
-// negative selector. A filter without positive selectors matches
-// nothing (pure negation only subtracts).
+// Matches reports whether item satisfies the filter under
+// union-minus-negation semantics. A filter without positive selectors
+// matches nothing (pure negation only subtracts).
 func (f *Filter) Matches(item *load.Item) bool {
 	if item == nil {
 		return false
@@ -180,7 +172,6 @@ func (f *Filter) Matches(item *load.Item) bool {
 	return positive
 }
 
-// matchesSelector reports whether the single selector matches item.
 func matchesSelector(s *Selector, item *load.Item) bool {
 	switch s.Kind {
 	case SelectorKey:
@@ -196,7 +187,7 @@ func matchesSelector(s *Selector, item *load.Item) bool {
 }
 
 // hasDecorator reports whether the item carries a decorator with the
-// given name (any syntax form; the decorator value is not inspected).
+// given name (any syntax form; the value is not inspected).
 func hasDecorator(item *load.Item, name string) bool {
 	for _, d := range item.Decorators {
 		if d != nil && d.Name == name {
@@ -207,11 +198,10 @@ func hasDecorator(item *load.Item, name string) bool {
 }
 
 // hasTag reports whether the item carries an @tag(...) decorator whose
-// arguments list the given tag (comma-separated, trimmed). envspec keeps
-// quoted arguments verbatim in Decorator.Raw (spec §4.2/§4.3 allow
-// quoted tag arguments), so a surrounding quote pair (`"…"`, `'…'`,
-// backtick) is stripped per segment before comparing — only when both
-// ends carry the SAME quote character (asymmetric quotes stay verbatim).
+// arguments list the given tag (comma-separated, trimmed). Quoted tag
+// arguments are stripped of a surrounding SAME-quote pair per segment
+// (envspec keeps quoted arguments verbatim in Decorator.Raw; asymmetric
+// quotes stay verbatim).
 func hasTag(item *load.Item, tag string) bool {
 	for _, d := range item.Decorators {
 		if d == nil || d.Name != "tag" {
@@ -226,10 +216,9 @@ func hasTag(item *load.Item, tag string) bool {
 	return false
 }
 
-// unquoteTag strips one surrounding quote pair (`"…"`, `'…'`, backtick
-// `…`) from s and trims the result. s is returned unchanged unless both
-// ends carry the same quote character and the content is at least one
-// byte long.
+// unquoteTag strips one surrounding quote pair from s and trims the
+// result; s is returned unchanged unless both ends carry the same quote
+// character and the content is at least one byte long.
 func unquoteTag(s string) string {
 	if len(s) >= 2 {
 		q := s[0]
@@ -243,14 +232,13 @@ func unquoteTag(s string) string {
 // Apply returns a copy of cfg whose Items contain only the items that
 // match the filter (WP E3S5 scope item 3: the filter limits which keys
 // are resolved/validated, so it must be applied to load.Config.Items
-// BEFORE resolve.Resolve). Metadata (Files, RootDecorators,
-// CurrentEnv*) is carried over unchanged; Warnings starts empty (load
-// warnings are reported by the caller before filtering). The input cfg
-// is not modified.
+// BEFORE resolve.Resolve). Metadata is carried over unchanged; Warnings
+// starts empty (load warnings are reported by the caller before
+// filtering); the input cfg is not modified.
 //
-// Transitive reference dependencies of filtered items are NOT pulled
-// in (documented simplification; §3.3 inspiration mentions them, the
-// WP core does not require them) — a filtered item that references a
+// Transitive reference dependencies of filtered items are NOT pulled in
+// (documented simplification; §3.3 inspiration mentions them, the WP
+// core does not require them) — a filtered item that references a
 // filtered-out key fails with resolve's unknown-reference error.
 func (f *Filter) Apply(cfg *load.Config) *load.Config {
 	if cfg == nil {
@@ -271,10 +259,9 @@ func (f *Filter) Apply(cfg *load.Config) *load.Config {
 	return out
 }
 
-// globMatch matches a key against a pattern with `*` (any run of
-// characters, including none) and `?` (exactly one character). Other
-// characters match literally. Implemented with the classic
-// two-pointer backtracking algorithm (stdlib only).
+// globMatch matches a key against a pattern with `*` (any run, including
+// none) and `?` (exactly one character); other characters match
+// literally. Classic two-pointer backtracking, stdlib only.
 func globMatch(pattern, s string) bool {
 	var (
 		p, sp       int
@@ -308,8 +295,6 @@ func globMatch(pattern, s string) bool {
 	return p == len(pattern)
 }
 
-// sortedItemKeys returns the item keys in sorted order (deterministic
-// iteration for Apply).
 func sortedItemKeys(items map[string]*load.Item) []string {
 	keys := make([]string, 0, len(items))
 	for k := range items {

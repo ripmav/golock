@@ -2,29 +2,26 @@ package freeze
 
 // Provenance/drift checking of the __GOLOCK_ENV blob transport
 // (WP E6S4, §7.1 "Reuse-Logik mit Drift-Check via contentHash"): a
-// nested golock run/load that carries an injected env blob REUSES the
-// recorded values when the on-disk data source still matches the
-// document's provenance, and RE-RESOLVES (falls back to the normal
-// load+resolve pipeline) when it drifted.
+// nested run/load with an injected env blob REUSES the recorded values
+// when the on-disk data source still matches the document's
+// provenance, and RE-RESOLVES (falls back to the normal load+resolve
+// pipeline) when it drifted.
 //
 // The check is a pure source-file comparison — it never parses or
-// resolves anything:
+// resolves anything. Drift rules:
 //
 //   - the data-source base directory must be the frozen base path
 //     (a moved/other project is drift),
-//   - every recorded source file must still exist with the recorded
-//     sha256 content hash (changed/removed/missing hashes are drift;
-//     an empty recorded hash degraded the freeze and always drifts),
-//   - every absent source candidate must still be absent (a newly
-//     appeared file is drift),
-//   - for directory sources, no env-spec file may appear that was not
-//     recorded at freeze time (new files are drift — conservative:
-//     the check cannot know which env layer a load would pick without
-//     parsing the schema, so any unexpected `.env*` file re-resolves;
-//     `.env.sample`/`.env.example` are never loaded and ignored),
-//   - an explicit --env fallback that differs from the recorded
-//     current env is drift (the frozen graph was resolved for another
-//     env).
+//   - every recorded source must still exist with its recorded sha256
+//     hash (an empty recorded hash degraded the freeze and always
+//     drifts),
+//   - every absent source candidate must still be absent,
+//   - for directory sources, no unrecorded `.env*` file may appear
+//     (conservative: without parsing the schema the check cannot know
+//     which env layer a load would pick; `.env.sample`/`.env.example`
+//     are never loaded and ignored),
+//   - an explicit --env fallback differing from the recorded current
+//     env is drift.
 //
 // Drift is never an error by itself: the caller re-resolves. Errors
 // inside the check surface through the normal load+resolve pipeline,
@@ -42,11 +39,10 @@ import (
 )
 
 // CheckDrift compares the on-disk data source at srcPath ("" selects
-// the working directory, like load/run) against the provenance
-// recorded in doc. envFallback is the explicit --env value ("" when
-// none). It returns whether the source drifted from the frozen graph
-// and a human-readable reason (for the re-resolution warning; the
-// reason never quotes file CONTENTS, only paths).
+// the working directory, like load/run) against the provenance recorded
+// in doc; envFallback is the explicit --env value ("" when none). It
+// returns whether the source drifted and a human-readable reason (the
+// reason never quotes file contents, only paths).
 func CheckDrift(doc *Document, srcPath, envFallback string) (drifted bool, reason string) {
 	if doc == nil {
 		return true, "no frozen document"
@@ -94,10 +90,9 @@ func CheckDrift(doc *Document, srcPath, envFallback string) (drifted bool, reaso
 	return checkDirDrift(doc, recorded, absBase)
 }
 
-// checkFileDrift checks a single-file data source: the frozen document
-// must record exactly this file (a directory-frozen graph and a
-// file-frozen graph have different merge semantics, so anything else
-// is drift).
+// checkFileDrift checks a single-file data source: the document must
+// record exactly this file — directory- and file-frozen graphs have
+// different merge semantics, so anything else is drift.
 func checkFileDrift(doc *Document, recorded map[string]string, absBase, srcPath string) (bool, string) {
 	rel := relativeSlash(absBase, srcPath)
 	if len(doc.Sources) != 1 || doc.Sources[0].Path != rel {
@@ -112,9 +107,6 @@ func checkFileDrift(doc *Document, recorded map[string]string, absBase, srcPath 
 	return false, ""
 }
 
-// checkDirDrift checks a directory data source against the recorded
-// source set (existence + content hashes + absence candidates + no
-// unexpected new env-spec files).
 func checkDirDrift(doc *Document, recorded map[string]string, absBase string) (bool, string) {
 	for _, name := range doc.AbsentSourcePaths {
 		p := filepath.Join(absBase, filepath.FromSlash(name))
@@ -151,7 +143,7 @@ func checkDirDrift(doc *Document, recorded map[string]string, absBase string) (b
 }
 
 // hashMatches compares the recorded content hash against the current
-// content of path. The reason never quotes file contents.
+// content of path.
 func hashMatches(recordedHash, path string) (drifted bool, reason string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -164,7 +156,6 @@ func hashMatches(recordedHash, path string) (drifted bool, reason string) {
 	return false, ""
 }
 
-// relativeSlash renders path relative to base (slash-separated).
 func relativeSlash(base, path string) string {
 	rel, err := filepath.Rel(base, path)
 	if err != nil {
@@ -173,7 +164,6 @@ func relativeSlash(base, path string) string {
 	return toSlash(rel)
 }
 
-// orNone renders an empty string as "(none)" for error messages.
 func orNone(s string) string {
 	if s == "" {
 		return "(none)"

@@ -1,33 +1,30 @@
 package commands
 
-// The __GOLOCK_ENV blob transport (WP E6S4, §7.1
-// "Alternativ-Transport", serverless-friendly): `freeze --out -`
-// emits the encrypted frozen document; the launcher hands it to the
-// runtime as the `__GOLOCK_ENV` env var together with
-// `_GOLOCK_USE_INJECTED_ENV=1` and the decrypt key `_GOLOCK_ENV_KEY`.
-// A nested golock run that sees the activation reads the blob and
-// REUSES the recorded values — no schema/.env reading beyond the
-// drift check, no resolution, no resolver credentials — unless the
-// on-disk data source drifted from the recorded provenance
-// (freeze.CheckDrift), in which case it re-resolves through the normal
-// load+resolve pipeline.
+// The __GOLOCK_ENV blob transport (WP E6S4, §7.1 "Alternativ-Transport",
+// serverless-friendly): `freeze --out -` emits the encrypted frozen
+// document; the launcher hands it to the runtime as the `__GOLOCK_ENV`
+// env var together with `_GOLOCK_USE_INJECTED_ENV=1` and the decrypt
+// key `_GOLOCK_ENV_KEY`. A nested golock run that sees the activation
+// reads the blob and REUSES the recorded values — no schema/.env
+// reading beyond the drift check, no resolution, no resolver
+// credentials — unless the on-disk data source drifted from the
+// recorded provenance (freeze.CheckDrift), in which case it re-resolves
+// through the normal load+resolve pipeline.
 //
 // Clean-room decisions (E6S4, ADR 0002; flagged in the scope note):
 //
 //   - `@encryptInjectedEnv` (varlock: opt-in blob encryption) is
-//     superseded: golock's injected blob is ALWAYS encrypted — the
-//     key is mandatory (freeze `--out -` fails without
-//     `_GOLOCK_ENV_KEY`; a plaintext blob is rejected on read). The
-//     env var travels through serverless config where an unencrypted
-//     secrets blob would be a leak.
+//     superseded: golock's injected blob is ALWAYS encrypted — the key
+//     is mandatory (freeze `--out -` fails without `_GOLOCK_ENV_KEY`;
+//     a plaintext blob is rejected on read). The env var travels
+//     through serverless config where an unencrypted secrets blob would
+//     be a leak.
 //   - `@injectUndefinedAsEmpty` is covered by the frozen semantics:
-//     recorded empty values are injected as "" (the E6S3 "cleared
-//     keys" route), keys that are not in the graph are not injected at
-//     all; there is no separate injection mechanism.
-//   - Plaintext blobs are rejected (no --allow-plaintext analogue on
-//     the transport): unlike the file route, the blob rides through
-//     the process environment, which is observable to children and
-//     platform tooling.
+//     recorded empty values are injected as "" (the E6S3 "cleared keys"
+//     route), keys not in the graph are not injected at all.
+//   - Plaintext blobs are rejected (no --allow-plaintext analogue): the
+//     blob rides through the process environment, which is observable
+//     to children and platform tooling.
 
 import (
 	"fmt"
@@ -53,9 +50,9 @@ const (
 )
 
 // injectedBlob reads the activation state and the blob (WP E6S4):
-// active when _GOLOCK_USE_INJECTED_ENV is "1"/"true"
-// (case-insensitive); the blob is the __GOLOCK_ENV value (may be
-// empty — the caller reports the hard error).
+// active when _GOLOCK_USE_INJECTED_ENV is "1"/"true" (case-
+// insensitive); the blob is the __GOLOCK_ENV value (may be empty — the
+// caller reports the hard error).
 func injectedBlob(env frozenEnv) (blob string, active bool) {
 	switch strings.ToLower(env.getenv(UseInjectedEnvVar)) {
 	case "1", "true":
@@ -66,13 +63,11 @@ func injectedBlob(env frozenEnv) (blob string, active bool) {
 }
 
 // loadInjectedBlob decrypts and validates the injected blob and checks
-// the data source for drift (WP E6S4). On success (no drift) the
-// frozen routes produce the result exactly like the frozen file route
-// (boot overrides, synthetic redaction config). Structural problems
-// (missing/unencrypted/wrong-key/corrupt blob) are HARD errors — the
-// blob is the frozen file's transport, the E6S3 fail-closed policy
-// applies. Content drift is NOT an error here: driftReason is then
-// non-empty and the caller re-resolves through load+resolve.
+// the data source for drift (WP E6S4). On success (no drift) the frozen
+// routes produce the result exactly like the frozen file route. Structural
+// problems (missing/unencrypted/wrong-key/corrupt blob) are HARD errors
+// — the E6S3 fail-closed policy applies. Content drift is NOT an error
+// here: driftReason is then non-empty and the caller re-resolves.
 func loadInjectedBlob(env frozenEnv, srcPath, envFallback string) (cfg *load.Config, res resolve.Result, warnings []string, driftReason string, err error) {
 	blob, _ := injectedBlob(env) // active is checked by the caller
 	if !blobcrypto.IsEnvelope([]byte(blob)) {

@@ -5,11 +5,9 @@
 // E2S1 covers the base files: `.env.schema` → `.env` → `.env.local`
 // with precedence `.env.schema` < `.env` < `.env.local` (§5.3
 // inspiration). currentEnv files (E2S3) remain a marked extension
-// point; imports (WP E2S2) are implemented in import.go and wired in
-// below. Values stay unresolved (E2S4).
-//
-// The parser is reused unmodified from internal/envspec (import
-// direction: load → envspec).
+// point; imports (WP E2S2) are implemented in import.go. Values stay
+// unresolved (E2S4). The parser is reused unmodified from
+// internal/envspec (import direction: load → envspec).
 package load
 
 import (
@@ -29,25 +27,23 @@ var baseFileOrder = []string{".env.schema", ".env", ".env.local"}
 type LoadOptions struct {
 	// Env is the `--env` fallback (WP E2S3 scope item 5): the current
 	// environment used for `.env.<env>` + `.env.<env>.local` loading
-	// when no `@currentEnv=$FLAG` decorator resolves. A `@currentEnv`
-	// decorator OVERRIDES Env (§5.4). Zero value: no fallback.
+	// when no `@currentEnv=$FLAG` decorator resolves; a `@currentEnv`
+	// decorator OVERRIDES Env (§5.4).
 	Env string
 }
 
 // Load resolves path to a data source and loads it into a merged Config
 // (WP E2S1 scope items 1–5).
 //
-//   - File data source: the single file is parsed and merged. Explicit
-//     files are loaded regardless of their classification (explicit
-//     roots are never env-specific; example files load on explicit
-//     request).
+//   - File data source: the single file is parsed and merged; explicit
+//     files load regardless of their classification. Its @import
+//     decorators resolve against its own directory (WP E2S2).
 //   - Directory data source: the base files are auto-loaded in
-//     baseFileOrder (`.env.schema` → `.env` → `.env.local`), skipping
-//     missing ones, then merged with increasing precedence.
+//     baseFileOrder, skipping missing ones, then merged with increasing
+//     precedence.
 //
 // Parse errors of any loaded file are wrapped and returned (the error
-// model itself is E2S6); items keep their raw values (resolution is
-// E2S4).
+// model is E2S6); items keep their raw values (resolution is E2S4).
 func Load(path string, opts LoadOptions) (*Config, error) {
 	src, err := NewSource(path)
 	if err != nil {
@@ -60,9 +56,8 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 		if err := loadFile(cfg, src.Path); err != nil {
 			return nil, err
 		}
-		// Imports of an explicit file are processed too (WP E2S2):
-		// the file's @import decorators resolve against its own
-		// directory.
+		// Imports of an explicit file are processed too (WP E2S2): they
+		// resolve against the file's own directory.
 		if err := processImports(cfg); err != nil {
 			return nil, err
 		}
@@ -84,24 +79,22 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 				return nil, err
 			}
 		}
-		// HOOK (E2S3 — currentEnv, WP E2S3; §5.2 steps 2–3): the
-		// current env is early-resolved from `@currentEnv=$FLAG`
-		// (fallback: --env) and `.env.<env>` + `.env.<env>.local`
-		// merged here, BEFORE imports (implementation: currentenv.go).
+		// HOOK (E2S3 — currentEnv, WP E2S3; §5.2 steps 2–3): the current
+		// env is early-resolved from `@currentEnv=$FLAG` (fallback: --env)
+		// and the env files merged here, BEFORE imports (currentenv.go).
 		cur := newCurrentEnvResolver(src.Path, cfg, opts)
 		if err := cur.applyCurrentEnvStep(); err != nil {
 			return nil, err
 		}
 		// HOOK (E2S2 — imports, WP E2S2): after the env files, all
 		// collected imports are processed oldest file first; the
-		// importing file keeps higher precedence than imported files
-		// (see import.go).
+		// importing file keeps higher precedence (import.go).
 		if err := processImports(cfg); err != nil {
 			return nil, err
 		}
 		// HOOK (E2S3 — currentEnv, WP E2S3; §5.2 step 5): after imports
-		// the flag is re-checked (an import may deliver it); the env
-		// files are loaded again only when the env changed.
+		// the flag is re-checked; the env files load again only when the
+		// env changed.
 		if err := cur.recheckAfterImports(); err != nil {
 			return nil, err
 		}
@@ -110,8 +103,7 @@ func Load(path string, opts LoadOptions) (*Config, error) {
 }
 
 // processImports resolves the @import root decorators of all loaded
-// files (WP E2S2; implementation in import.go): oldest file first,
-// imported content merged under the importing files' items.
+// files (WP E2S2; implementation in import.go).
 func processImports(cfg *Config) error {
 	return resolveAllImports(cfg)
 }
@@ -144,7 +136,6 @@ func loadFile(cfg *Config, path string) error {
 	return nil
 }
 
-// fileExists reports whether path names an existing regular file.
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()

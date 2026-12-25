@@ -35,22 +35,16 @@ const (
 // currentEnvResolver carries the state of the two-pass currentEnv step
 // of one directory load.
 type currentEnvResolver struct {
-	// dir is the directory data source the env files are loaded from.
-	dir string
-	// cfg is the config being loaded.
-	cfg *Config
-	// envOpt is the trimmed --env fallback from LoadOptions.
-	envOpt string
-	// hasDecorator reports whether a @currentEnv decorator was found
-	// in the base files' root decorators (pass 1).
+	dir    string // directory data source
+	cfg    *Config
+	envOpt string // trimmed --env fallback from LoadOptions
+	// hasDecorator reports whether a @currentEnv decorator was found in
+	// the base files' root decorators (pass 1).
 	hasDecorator bool
-	// flagKey is the flag key of `@currentEnv=$FLAG`.
-	flagKey string
-	// loadedEnv is the env whose files were loaded last ("" = none).
-	loadedEnv string
+	flagKey      string // flag key of `@currentEnv=$FLAG`
+	loadedEnv    string // env whose files were loaded last ("" = none)
 }
 
-// newCurrentEnvResolver creates the resolver for a directory load.
 func newCurrentEnvResolver(dir string, cfg *Config, opts LoadOptions) *currentEnvResolver {
 	return &currentEnvResolver{
 		dir:    dir,
@@ -60,13 +54,13 @@ func newCurrentEnvResolver(dir string, cfg *Config, opts LoadOptions) *currentEn
 }
 
 // applyCurrentEnvStep is the currentEnv step, PASS 1 (WP E2S3; §5.2
-// steps 2–3): detect `@currentEnv=$FLAG` in the root decorators of the
-// loaded (base) files, resolve the flag EARLY — before imports — and
-// load `.env.<env>` + `.env.<env>.local` when an env is selected.
-// Without a decorator the `--env` fallback (LoadOptions.Env) is used;
-// with a decorator `@currentEnv` OVERRIDES `--env` (§5.4). A flag that
-// cannot be resolved yet is NOT an error here: imports may deliver the
-// flag item (recheckAfterImports, §5.2 step 5).
+// steps 2–3): detect `@currentEnv=$FLAG` in the base files' root
+// decorators, resolve the flag EARLY — before imports — and load
+// `.env.<env>` + `.env.<env>.local` when an env is selected. Without a
+// decorator the `--env` fallback applies; with a decorator
+// `@currentEnv` OVERRIDES `--env` (§5.4). A flag that cannot be
+// resolved yet is NOT an error here: imports may deliver the flag item
+// (recheckAfterImports, §5.2 step 5).
 func (st *currentEnvResolver) applyCurrentEnvStep() error {
 	key, ok, err := st.findCurrentEnvFlag()
 	if err != nil {
@@ -80,8 +74,7 @@ func (st *currentEnvResolver) applyCurrentEnvStep() error {
 		if env, found := st.resolveFlagValue(); found {
 			return st.loadEnvFiles(env)
 		}
-		// Unresolved: wait for the imports (pass 2). --env does NOT
-		// apply while a @currentEnv decorator exists (§5.4).
+		// Unresolved: wait for the imports (pass 2).
 		return nil
 	}
 	// --env fallback (WP E2S3 scope item 5).
@@ -94,13 +87,13 @@ func (st *currentEnvResolver) applyCurrentEnvStep() error {
 // recheckAfterImports is the currentEnv step, PASS 2 (§5.2 step 5):
 // after imports the flag is checked AGAIN (an import may deliver or set
 // it); the `.env.<env>` files are loaded only when the resolved env
-// CHANGED. A flag that is still unresolved everywhere (schema, base
-// files, imports, process.env) is an error.
+// CHANGED. A flag still unresolved everywhere (schema, base files,
+// imports, process.env) is an error.
 //
 // If the env changed between passes, the new env's files are merged ON
-// TOP of the previously loaded ones; keys that only existed in the
-// old env's files are not removed (shortcut: unloading is a
-// follow-up; varlock's precedence keeps the later merge dominant).
+// TOP of the previously loaded ones; keys that only existed in the old
+// env's files are not removed (shortcut: unloading is a follow-up;
+// varlock's precedence keeps the later merge dominant).
 func (st *currentEnvResolver) recheckAfterImports() error {
 	if !st.hasDecorator {
 		return nil
@@ -115,9 +108,9 @@ func (st *currentEnvResolver) recheckAfterImports() error {
 	return st.loadEnvFiles(env)
 }
 
-// findCurrentEnvFlag scans the root decorators of the loaded files in
-// merge order (deterministic) for `@currentEnv=$FLAG`; the LAST
-// decorator wins (later files have higher precedence).
+// findCurrentEnvFlag scans the loaded files' root decorators in merge
+// order (deterministic) for `@currentEnv=$FLAG`; the LAST decorator
+// wins (later files have higher precedence).
 //
 // shortcut: detection accepts the decorator in ANY base file; the
 // "nur in .env.schema" restriction (§4.7 decorator table) is not
@@ -144,8 +137,8 @@ func (st *currentEnvResolver) findCurrentEnvFlag() (string, bool, error) {
 
 // parseCurrentEnvFlag parses the simple `@currentEnv=$FLAG` form: the
 // value must be a simple item reference (`$FLAG`; a bare `FLAG` is
-// accepted too, consistent with the enabled= simple form). Call and
-// bare forms are rejected.
+// accepted too, consistent with the enabled= simple form); call and
+// bare decorator forms are rejected.
 func parseCurrentEnvFlag(d *envspec.Decorator) (string, error) {
 	if d.Kind != envspec.DecoratorValue {
 		return "", fmt.Errorf("@currentEnv: requires the value form @currentEnv=$FLAG")
@@ -164,7 +157,7 @@ func parseCurrentEnvFlag(d *envspec.Decorator) (string, error) {
 //
 //  1. process.env[FLAG] — process.env overrides are always highest;
 //  2. the merged flag item (schema/base file or imported; §5.4 flag
-//     propagation via imports — imported items are visible in cfg.Items);
+//     propagation via imports);
 //  3. the GOLOCK_ENV built-in auto-detect, but ONLY when the flag
 //     references the built-in (§4.9/§5.4).
 //
@@ -188,10 +181,8 @@ func (st *currentEnvResolver) resolveFlagValue() (string, bool) {
 }
 
 // loadEnvFiles loads `.env.<env>` + `.env.<env>.local` from the
-// directory (when present) and records the selection in the config.
-// The env names follow the E2S1 classification pattern
-// (`.env[.<env>][.<suffix>]`, §5.2); the files are merged in that
-// order (env file < env local file, §5.3).
+// directory (when present) and records the selection in the config;
+// the files are merged in that order (env file < env local file, §5.3).
 func (st *currentEnvResolver) loadEnvFiles(env string) error {
 	if err := validateEnvName(env); err != nil {
 		return err
@@ -223,9 +214,8 @@ func validateEnvName(env string) error {
 // platformInfo is the result of the CI platform detection (WP E2S3
 // scope item 6, simple core).
 type platformInfo struct {
-	// platform is the canonical platform name ("" when local/unknown).
-	platform string
-	// isCI reports whether the detected platform is a CI system. Dev
+	platform string // canonical platform name ("" when local/unknown)
+	// isCI reports whether the detected platform is a CI system; dev
 	// sandboxes are reported as platforms but are NOT CI (§4.9).
 	isCI bool
 }
