@@ -16,10 +16,11 @@ package envspec
 //
 // Object literals reuse the §4.3 value grammar (`key=value` entries,
 // `=` not JSON `:`, arrays with `[…]`). `approval` and `transform`
-// options are parsed and validated here, but their behaviour is
-// deferred: approvals/grants are E11S2, transforms E11S3 (documented
-// in docs/tasks/E11S1.log.md). `reload` in @proxyConfig is likewise
-// parsed and validated only; hot reload is E11S2.
+// options are parsed and validated here; their behaviour lives in
+// internal/proxy (approvals/grants: E11S2, transforms: E11S3 —
+// documented in docs/tasks/E11S1.log.md). `reload` in @proxyConfig is
+// likewise parsed and validated here; the hot-reload behaviour is
+// E11S2 (internal/proxy).
 
 import (
 	"fmt"
@@ -77,8 +78,10 @@ type ProxyApprovalSpec struct {
 }
 
 // ProxyTransformSpec is the parsed `transform` option of a proxy rule.
-// Parsing and validation happen in E11S1; transform schemes
-// (hmac-sha256/hmac-sha512/http-basic, plugin schemes) are E11S3.
+// Parsing and validation happen in E11S1; the transform BEHAVIOUR
+// (scheme registry, boundary signing with the consumed credential:
+// hmac-sha256/hmac-sha512/http-basic + plugin schemes) is implemented
+// in internal/proxy (E11S3).
 type ProxyTransformSpec struct {
 	// Scheme is the (non-empty) transform scheme name.
 	Scheme string
@@ -144,8 +147,8 @@ type ProxyRuleSpec struct {
 	// Approval is the parsed approval option (behaviour deferred to
 	// E11S2).
 	Approval *ProxyApprovalSpec
-	// Transform is the parsed transform option (behaviour deferred to
-	// E11S3).
+	// Transform is the parsed transform option (behaviour: the
+	// internal/proxy network boundary, E11S3).
 	Transform *ProxyTransformSpec
 	// Position points at the decorator the spec was parsed from.
 	Position Position
@@ -471,8 +474,10 @@ func parseProxyApproval(value Expr) (*ProxyApprovalSpec, error) {
 }
 
 // parseProxyTransform parses `transform={scheme=…}`. The scheme is
-// validated to be a non-empty token; the known built-in schemes
-// (hmac-sha256/hmac-sha512/http-basic) and plugin schemes are E11S3.
+// validated to be a non-empty token; the built-in schemes
+// (hmac-sha256/hmac-sha512/http-basic) and plugin schemes register in
+// internal/proxy (E11S3 — RegisterProxyTransformScheme); an
+// unregistered scheme is refused at policy compile time.
 func parseProxyTransform(value Expr) (*ProxyTransformSpec, error) {
 	if value.Kind != ExprObject {
 		return nil, fmt.Errorf("envspec: @proxy: transform expects {scheme=…}")

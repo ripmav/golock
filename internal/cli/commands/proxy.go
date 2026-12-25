@@ -31,17 +31,20 @@ const ProxyCAEnvVar = "GOLOCK_PROXY_CA_PEM"
 // ProxyArgs are the flags of the proxy command group. E11S1 added
 // `run`; E11S2 adds the session/daemon surface: `start`, `stop`,
 // `status`, `audit`, `reload`, `grant` and the internal `daemon`
-// (the foreground process `proxy start` spawns). `token` and the
-// data-plane tunnel are E11S4; transforms are E11S3.
+// (the foreground process `proxy start` spawns). E11S3 adds `schemes`
+// (the transform scheme registry listing); transforms are
+// schema-driven (`transform={scheme=…}` on a rule — no run flags).
+// `token` and the data-plane tunnel are E11S4.
 type ProxyArgs struct {
-	Run    *ProxyRunArgs    `cmd:"" help:"Run a command with credential-broker proxying (placeholders instead of secrets); attaches to a running daemon when one exists for the directory."`
-	Start  *ProxyStartArgs  `cmd:"" help:"Start the background proxy daemon for a directory."`
-	Stop   *ProxyStopArgs   `cmd:"" help:"Stop the proxy daemon for a directory."`
-	Status *ProxyStatusArgs `cmd:"" help:"Show the proxy session and daemon status for a directory."`
-	Audit  *ProxyAuditArgs  `cmd:"" help:"Show the session audit log (coordinates and decisions, never values)."`
-	Reload *ProxyReloadArgs `cmd:"" help:"Hot reload the running daemon (human terminal only; agent reloads are refused and logged)."`
-	Grant  *ProxyGrantArgs  `cmd:"" help:"Manage standing approval grants (persistent approvals)."`
-	Daemon *ProxyDaemonArgs `cmd:"" help:"Internal: run the proxy daemon in the foreground (spawned by proxy start)."`
+	Run     *ProxyRunArgs     `cmd:"" help:"Run a command with credential-broker proxying (placeholders instead of secrets); attaches to a running daemon when one exists for the directory."`
+	Start   *ProxyStartArgs   `cmd:"" help:"Start the background proxy daemon for a directory."`
+	Stop    *ProxyStopArgs    `cmd:"" help:"Stop the proxy daemon for a directory."`
+	Status  *ProxyStatusArgs  `cmd:"" help:"Show the proxy session and daemon status for a directory."`
+	Audit   *ProxyAuditArgs   `cmd:"" help:"Show the session audit log (coordinates and decisions, never values)."`
+	Reload  *ProxyReloadArgs  `cmd:"" help:"Hot reload the running daemon (human terminal only; agent reloads are refused and logged)."`
+	Grant   *ProxyGrantArgs   `cmd:"" help:"Manage standing approval grants (persistent approvals)."`
+	Schemes *ProxySchemesArgs `cmd:"" help:"List the registered transform schemes (transform={scheme=…})."`
+	Daemon  *ProxyDaemonArgs  `cmd:"" help:"Internal: run the proxy daemon in the foreground (spawned by proxy start)."`
 }
 
 // proxyPathArgs are the flags shared by the directory-scoped proxy
@@ -151,7 +154,11 @@ type ProxyDaemonArgs struct {
 	proxyPathArgs
 }
 
-// NewProxyCommand returns the proxy command (WP E11S1/E11S2).
+// ProxySchemesArgs are the flags of `proxy schemes` (no flags: the
+// listing reads the in-process scheme registry).
+type ProxySchemesArgs struct{}
+
+// NewProxyCommand returns the proxy command (WP E11S1/E11S2/E11S3).
 func NewProxyCommand(stdout, stderr io.Writer) *cli.Command {
 	return newProxyCommand(stdout, stderr, defaultIsTTY, humanTerminal, sendSIGHUP)
 }
@@ -168,7 +175,7 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, human
 		RunPath: func(args any, selected []string) error {
 			pa, ok := args.(*ProxyArgs)
 			if !ok || len(selected) == 0 {
-				return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant>")
+				return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes>")
 			}
 			if len(selected) == 1 {
 				switch selected[0] {
@@ -186,6 +193,8 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, human
 					return runProxyReload(pa.Reload, stdout, stderr, humanTTY, sighup)
 				case "grant":
 					return fmt.Errorf("usage: golock proxy grant <add|list|revoke>")
+				case "schemes":
+					return runProxySchemes(pa.Schemes, stdout)
 				case "daemon":
 					return runProxyDaemon(pa.Daemon, stderr)
 				}
@@ -200,7 +209,7 @@ func newProxyCommand(stdout, stderr io.Writer, isTTY func(io.Writer) bool, human
 					return runProxyGrantRevoke(pa.Grant.Revoke, stdout)
 				}
 			}
-			return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant>")
+			return fmt.Errorf("usage: golock proxy <run|start|stop|status|audit|reload|grant|schemes>")
 		},
 	}
 }
@@ -815,6 +824,24 @@ func runProxyGrantRevoke(args *ProxyGrantRevokeArgs, stdout io.Writer) error {
 		return fmt.Errorf("proxy: no grant with key %q", args.Key)
 	}
 	_, _ = fmt.Fprintf(stdout, "grant revoked: %s\n", args.Key)
+	return nil
+}
+
+// runProxySchemes lists the registered transform schemes (E11S3): the
+// built-ins plus anything a plugin registered through
+// RegisterProxyTransformScheme at startup. Transform selection itself
+// is schema-driven (`transform={scheme=…}` on a @proxy rule) — the
+// CLI only surfaces the registry for discovery.
+func runProxySchemes(_ *ProxySchemesArgs, stdout io.Writer) error {
+	schemes := proxy.ProxyTransformSchemes()
+	if len(schemes) == 0 {
+		_, _ = fmt.Fprintf(stdout, "no transform schemes registered\n")
+		return nil
+	}
+	_, _ = fmt.Fprintf(stdout, "%-16s %s\n", "SCHEME", "DESCRIPTION")
+	for _, s := range schemes {
+		_, _ = fmt.Fprintf(stdout, "%-16s %s\n", s.Name, s.Description)
+	}
 	return nil
 }
 

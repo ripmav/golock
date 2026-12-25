@@ -111,6 +111,7 @@ API_KEY=golock("Enter API key")
 | `proxy audit [--path PATH]` | Show the session audit log (coordinates + decisions, never values; `--tail`, `--json`). |
 | `proxy reload [--path PATH]` | Hot reload the daemon — human terminal only (agent reloads are refused and logged); the schema fingerprint must be unchanged. |
 | `proxy grant add/list/revoke` | Manage standing approval grants (lifetimes `once`/`session`/`duration`, granularity host/endpoint/request, capped by the rule's `maxDuration`). |
+| `proxy schemes` | List the registered transform schemes (`hmac-sha256`, `hmac-sha512`, `http-basic`; plugin schemes via `RegisterProxyTransformScheme`). Transforms are schema-driven: `transform={scheme=…}` on a `@proxy` rule consumes the credential at the network boundary — the signature covers the final outbound request, the child only ever holds the placeholder. |
 
 Every command documents itself: `golock <command> --help`.
 

@@ -26,6 +26,11 @@ package proxy
 //   - approval-denied the request required an approval and none was
 //                    available (fail-closed: missing provider,
 //                    provider error, no matching grant).
+//   - transform-denied the request required a transform and the
+//                    boundary could not apply it (credential
+//                    unavailable, body too large to sign, scheme
+//                    failure) — fail-closed: an unauthenticated
+//                    request is never forwarded.
 //   - session-start / session-end   session lifecycle markers.
 //   - reload         a hot reload was applied.
 //   - reload-refused a reload was refused (agent terminal gate,
@@ -49,15 +54,16 @@ const (
 
 // Audit decisions (the vocabulary above).
 const (
-	AuditAllow          = "allow"
-	AuditBlock          = "block"
-	AuditStrictDeny     = "strict-deny"
-	AuditTunnel         = "tunnel"
-	AuditApprovalDenied = "approval-denied"
-	AuditSessionStart   = "session-start"
-	AuditSessionEnd     = "session-end"
-	AuditReload         = "reload"
-	AuditReloadRefused  = "reload-refused"
+	AuditAllow           = "allow"
+	AuditBlock           = "block"
+	AuditStrictDeny      = "strict-deny"
+	AuditTunnel          = "tunnel"
+	AuditApprovalDenied  = "approval-denied"
+	AuditTransformDenied = "transform-denied"
+	AuditSessionStart    = "session-start"
+	AuditSessionEnd      = "session-end"
+	AuditReload          = "reload"
+	AuditReloadRefused   = "reload-refused"
 )
 
 // AuditEntry is one audit log record: request coordinates and the

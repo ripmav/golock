@@ -47,6 +47,9 @@ func (p *Policy) Fingerprint() string {
 		_, _ = fmt.Fprintf(h, "rule=%s|%s|%s|%s|%t|%s|%s", r.ID, r.ItemKey,
 			strings.Join(r.Domains, ","), r.Path, r.Block,
 			strings.Join(r.Keys, ","), r.approvalKey())
+		if r.Transform != nil {
+			_, _ = fmt.Fprintf(h, "|transform=%s", r.Transform.Scheme)
+		}
 		for _, t := range r.Targets {
 			_, _ = fmt.Fprintf(h, "|%s", t)
 		}

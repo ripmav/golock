@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"slices"
@@ -221,7 +222,83 @@ func NewPolicyWithOptions(cfg *load.Config, warn func(format string, args ...any
 		}
 		seen[ip.Placeholder] = ip.Key
 	}
+
+	// Transform credential validation (E11S3, bug review 1 — REFUSE,
+	// fail closed): the boundary guarantee is "the child never holds
+	// the transform credential". It holds only when the credential
+	// item is a schema item the child receives as a PLACEHOLDER: a
+	// transform on a non-sensitive item (the child env carries the real
+	// value) or a passthrough item (passthrough hands the child the
+	// real value even for a sensitive item) would let the child compute
+	// the boundary signature itself and bypass the broker. A warning
+	// would leave the insecure configuration runnable, so the compile
+	// refuses instead. Internal items are fine (the child env excludes
+	// them entirely) and omit items are fine (dropped from the child
+	// env); both still consume at the boundary.
+	for _, r := range p.rules {
+		if r.Transform == nil {
+			continue
+		}
+		key := transformCredentialKey(r)
+		ip := p.items[key]
+		switch {
+		case key == "" || ip == nil:
+			return nil, fmt.Errorf("proxy: transform on rule %s: the transform credential item %q is not a schema item; the child's hold on its value cannot be guaranteed — refuse (fail closed)", r.ID, key)
+		case ip.Mode == envspec.ProxyModePassthrough:
+			return nil, fmt.Errorf("proxy: transform on rule %s: the credential item %q is @proxy=passthrough (the child would hold the REAL credential and could forge the boundary signature) — make it a normal sensitive item or drop the transform", r.ID, key)
+		case !ip.Sensitive || ip.Placeholder == "":
+			return nil, fmt.Errorf("proxy: transform on rule %s: the credential item %q is not sensitive (the child env would carry the REAL credential and could forge the boundary signature) — mark the item sensitive or drop the transform", r.ID, key)
+		}
+	}
+
+	// Transform co-match warning (E11S3, bug review 7): two transform
+	// rules that can match the same request and share a scheme apply
+	// in compile order and the LAST one wins on the shared signature
+	// header — the earlier rule's credential consumption is silently
+	// discarded (deterministic, but a likely misconfiguration). The
+	// check is deliberately conservative (no glob-overlap analysis):
+	// it fires when the schemes are equal, the methods are compatible
+	// ("" = any) and the paths are compatible ("" = any or equal) and
+	// the domains are equal or one is the match-all "*" — the
+	// realistic duplicate-rule case. Glob overlaps in general are NOT
+	// detected (documented; last-wins semantics are the contract).
+	for i, a := range p.rules {
+		if a.Transform == nil {
+			continue
+		}
+		for _, b := range p.rules[i+1:] {
+			if b.Transform == nil || a.Transform.Scheme != b.Transform.Scheme {
+				continue
+			}
+			if transformRulesMayCoMatch(a, b) {
+				warn("transform rules %s and %s share scheme %q and may match the same request: the LAST matching rule wins on the shared header (the other rule's credential consumption is discarded)", a.ID, b.ID, a.Transform.Scheme)
+			}
+		}
+	}
 	return p, nil
+}
+
+// transformRulesMayCoMatch reports whether two transform rules with
+// the same scheme may match the same request (conservative: methods
+// compatible — "" matches any — paths compatible — "" matches any or
+// equal — and domains equal or one the match-all "*"; general glob
+// overlap is not analysed).
+func transformRulesMayCoMatch(a, b *Rule) bool {
+	if a.Method != "" && b.Method != "" && !strings.EqualFold(a.Method, b.Method) {
+		return false
+	}
+	if a.Path != "" && b.Path != "" && a.Path != b.Path {
+		return false
+	}
+	for _, da := range a.Domains {
+		for _, db := range b.Domains {
+			na, nb := normalizeHost(da), normalizeHost(db)
+			if na == "*" || nb == "*" || na == nb {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Egress returns the policy egress mode.
@@ -260,7 +337,12 @@ func (p *Policy) SecretMapForKeys(keys []string, secrets map[string]string) map[
 
 // ScrubMap builds the secret→placeholder map for response scrubbing
 // (all sensitive items with a placeholder and a resolved value), plus
-// the secrets ordered longest-first for the replacement scan.
+// the secrets ordered longest-first for the replacement scan. The
+// base64-ENCODED credential of http-basic transform rules is added as
+// well (E11S3, bug review 5): the Basic header carries the credential
+// base64-encoded, and an echoing origin could carry the encoded form
+// back in a response body — the plaintext scrub would miss it
+// (defense in depth; response headers stay out of scrub scope).
 func (p *Policy) ScrubMap(secrets map[string]string) (map[string]string, []string) {
 	out := map[string]string{}
 	for key, ip := range p.items {
@@ -269,6 +351,30 @@ func (p *Policy) ScrubMap(secrets map[string]string) (map[string]string, []strin
 		}
 		if v, ok := secrets[key]; ok && v != "" {
 			out[v] = ip.Placeholder
+		}
+	}
+	for _, r := range p.rules {
+		if r.Transform == nil || r.Transform.Scheme != "http-basic" {
+			continue
+		}
+		key := transformCredentialKey(r)
+		ip := p.items[key]
+		if ip == nil || ip.Placeholder == "" || !ip.Sensitive {
+			continue
+		}
+		v, ok := secrets[key]
+		if !ok || v == "" {
+			continue
+		}
+		// Mirror the scheme's wire encoding (httpBasicSchemeApply):
+		// base64(user + ":" + pass), credential split at the first
+		// colon — a colon-less credential is the user with an empty
+		// password, so the wire form is base64(v + ":"), NOT
+		// base64(v) (bug review 1 round 2).
+		user, pass, _ := strings.Cut(v, ":")
+		encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+		if _, exists := out[encoded]; !exists {
+			out[encoded] = ip.Placeholder
 		}
 	}
 	ordered := slices.SortedFunc(maps.Keys(out), func(a, b string) int {
@@ -293,13 +399,24 @@ func egressMode(s string) EgressMode {
 // that can never be substituted (never-substitute headers) are
 // reported through warn: they compile but no-op at substitution time
 // (IsNeverSubstitute wins), so the config author needs to know.
+// Transform options are validated against the scheme registry here:
+// an unregistered scheme is a compile error (clear, fail-fast — the
+// request pipeline never sees it).
 func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format string, args ...any)) ([]*Rule, error) {
 	if spec == nil {
 		return nil, nil
 	}
-	out := []*Rule{ruleFromSpec(spec, itemKey)}
+	own, err := ruleFromSpec(spec, itemKey)
+	if err != nil {
+		return nil, err
+	}
+	out := []*Rule{own}
 	for _, nested := range spec.Rules {
-		out = append(out, ruleFromSpec(nested, itemKey))
+		r, err := ruleFromSpec(nested, itemKey)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	if warn == nil {
 		warn = func(string, ...any) {}
@@ -318,9 +435,9 @@ func rulesFromSpec(spec *envspec.ProxyRuleSpec, itemKey string, warn func(format
 	return out, nil
 }
 
-func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
+func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) (*Rule, error) {
 	r := &Rule{
-		ID:      RuleID(itemKey, spec.Domain, spec.Path, spec.Method, spec.Block, spec.Keys),
+		ID:      RuleID(itemKey, spec.Domain, spec.Path, spec.Method, spec.Block, spec.Keys, transformSchemeOf(spec)),
 		ItemKey: itemKey,
 		Domains: slices.Clone(spec.Domain),
 		Path:    spec.Path,
@@ -339,5 +456,26 @@ func ruleFromSpec(spec *envspec.ProxyRuleSpec, itemKey string) *Rule {
 		}
 		r.Approval = &RuleApproval{Enabled: true, Each: each, MaxDuration: spec.Approval.MaxDuration}
 	}
-	return r
+	if spec.Transform != nil && spec.Transform.Scheme != "" {
+		scheme := spec.Transform.Scheme
+		// The transform credential must be resolvable: the attached
+		// item, or (detached rule) the first listed key.
+		if itemKey == "" && len(spec.Keys) == 0 {
+			return nil, fmt.Errorf("proxy: transform on a detached rule requires an attached item or at least one key (the transform credential)")
+		}
+		if _, ok := LookupProxyTransformScheme(scheme); !ok {
+			return nil, fmt.Errorf("proxy: unknown transform scheme %q (registered schemes: %s)", scheme, strings.Join(ProxyTransformSchemeNames(), ", "))
+		}
+		r.Transform = &RuleTransform{Scheme: scheme}
+	}
+	return r, nil
+}
+
+// transformSchemeOf returns the rule spec's transform scheme ("" when
+// the spec has none).
+func transformSchemeOf(spec *envspec.ProxyRuleSpec) string {
+	if spec.Transform == nil {
+		return ""
+	}
+	return spec.Transform.Scheme
 }

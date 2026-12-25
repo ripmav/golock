@@ -35,10 +35,10 @@ type runtimeState struct {
 
 // Server is the credential-broker proxy. It terminates child
 // connections (CONNECT + plain HTTP), mints per-host certificates from
-// the ephemeral CA for the MITM leg, applies the rules engine and the
-// substitution at the network boundary, gates approvals, writes the
-// per-session audit log and scrubs small response bodies (defense in
-// depth). Secrets are held in memory only.
+// the ephemeral CA for the MITM leg, applies the rules engine, the
+// substitution and the transforms at the network boundary, gates
+// approvals, writes the per-session audit log and scrubs small
+// response bodies (defense in depth). Secrets are held in memory only.
 type Server struct {
 	rt        atomic.Pointer[runtimeState]
 	ca        *CA
@@ -402,8 +402,8 @@ func (s *Server) serveMITMConn(tlsConn net.Conn, hostPort string) {
 	_ = srv.Serve(ln)
 }
 
-// serveMITMRequest evaluates, substitutes and forwards one request on
-// a MITM leg.
+// serveMITMRequest evaluates, substitutes, transforms (E11S3) and
+// forwards one request on a MITM leg.
 func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPort string) {
 	reqPath := CanonicalizePath(r.URL.Path)
 	// On a MITM leg the request URL is origin-form (no host); the
@@ -454,6 +454,21 @@ func (s *Server) serveMITMRequest(w http.ResponseWriter, r *http.Request, hostPo
 			s.warn("substitution failed for %s: %v", hostPort, err)
 			http.Error(w, "proxy: substitution failed", http.StatusBadGateway)
 		}
+		return
+	}
+	// Transform gate (E11S3): every matched rule's transform consumes
+	// its credential AT THE BOUNDARY and authenticates the FINAL
+	// outbound request (after substitution). Fail-closed: a request
+	// the boundary cannot authenticate is refused — an unsigned /
+	// unauthenticated request never leaves for a transform rule. The
+	// audit reason is value-free by construction (see applyTransforms).
+	// The runtime-state snapshot captured at the top of this request is
+	// passed through: one request uses exactly ONE policy/secrets
+	// generation (a hot reload in between must not mix them).
+	if auditReason, err := s.applyTransforms(r, dec, hostPort, st); err != nil {
+		s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleIDs(dec), Decision: AuditTransformDenied, Reason: auditReason})
+		s.warn("transform failed for %s: %v", hostPort, err)
+		http.Error(w, "proxy: transform failed", http.StatusBadGateway)
 		return
 	}
 	s.auditRecord(AuditEntry{Host: host, Method: r.Method, Path: reqPath, BodyHash: bodyHash, Rule: ruleIDs(dec), Decision: AuditAllow, Keys: slices.Clone(dec.Keys)})
@@ -749,11 +764,13 @@ func (z *scrubReader) maskTail(tail []byte) []byte {
 }
 
 // handlePlain forwards plain-HTTP (absolute-form) proxy requests
-// WITHOUT substitution: secrets are never sent in the clear (§7.2
-// injection is for verified public TLS hosts only). Block and strict
-// egress gates still apply — with the same request-level method/path
-// scoping as the MITM leg, so a strict rule with a path glob cannot
-// be bypassed over plain HTTP.
+// WITHOUT substitution and WITHOUT transforms: secrets are never sent
+// in the clear (§7.2 injection is for verified public TLS hosts only;
+// a transform would put a credential-derived header — e.g. HTTP Basic
+// — on a clear-text wire, so transform rules do not apply here).
+// Block and strict egress gates still apply — with the same
+// request-level method/path scoping as the MITM leg, so a strict rule
+// with a path glob cannot be bypassed over plain HTTP.
 func (s *Server) handlePlain(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Hostname()
 	// Request-level policy evaluation (same engine as the MITM leg).

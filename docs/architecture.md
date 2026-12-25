@@ -66,8 +66,23 @@ through an **ApprovalRequest** bound to the exact request (method + verified hos
 granularity host/endpoint/request, persisted, `maxDuration`-capped). **Hot reload** (`proxy reload`,
 SIGHUP) requires an unchanged **schema fingerprint** + `reload="manual"/"auto"` and a **human
 terminal** — agent reloads are refused and logged; the runtime swap is atomic (run-suffix reuse keeps
-child placeholders stable). Decisions: [`docs/tasks/E11S2.log.md`](./tasks/E11S2.log.md). Transforms
-(E11S3) and sandboxing/tunnel (E11S4) are deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
+child placeholders stable). Decisions: [`docs/tasks/E11S2.log.md`](./tasks/E11S2.log.md). Sandboxing/
+tunnel (E11S4) is deferred; see [`docs/tasks/E11S1.log.md`](./tasks/E11S1.log.md).
+
+**E11S3 (transforms):** rules can carry `transform={scheme=…}` — the transform credential is
+**consumed at the network boundary**: the child only ever holds the placeholder, and the MITM
+boundary (after approval and substitution, before forwarding) authenticates the **final outbound
+request** with the item's secret (or, for a detached rule, its first key) — the child can never
+reproduce a valid signed request. Built-in schemes: `hmac-sha256`/`hmac-sha512` (HMAC over the
+canonical request `METHOD\nURI\nHOST\nBODY_SHA256` into `X-Golock-Signature: <algo>=<hex>`) and
+`http-basic` (boundary-owned `Authorization: Basic` from a `user:password` credential); custom
+schemes plug in via `RegisterProxyTransformScheme` (registry keyed by scheme name; an unregistered
+scheme is a policy-compile error). aws-sigv4 is a plugin-shaped BACKLOG item (a SigV4-shaped test
+scheme proves the registry + consumption path; aws-sigv4 itself is not shipped). Fail-closed: an
+unset credential, an oversized body (the signature covers the WHOLE body) or a scheme failure
+refuses the request (502 + a value-free `transform-denied` audit entry). The plain-HTTP leg never
+transforms (credential-derived headers never travel in the clear); `proxy schemes` lists the
+registry. Decisions: [`docs/tasks/E11S3.log.md`](./tasks/E11S3.log.md).
 
 ## Cross-cutting
 

@@ -90,6 +90,14 @@ type RuleApproval struct {
 	MaxDuration time.Duration
 }
 
+// RuleTransform is the compiled transform option of a rule (E11S3).
+type RuleTransform struct {
+	// Scheme is the registered transform scheme name
+	// (`transform={scheme=<name>}`; validated against the registry at
+	// compile time — see RegisterProxyTransformScheme).
+	Scheme string
+}
+
 // Rule is one compiled proxy rule (attached or detached).
 type Rule struct {
 	// ID is the stable rule identifier (16 hex characters, a SHA-256
@@ -115,6 +123,20 @@ type Rule struct {
 	Targets []Target
 	// Approval is the rule's approval option (nil = no approval).
 	Approval *RuleApproval
+	// Transform is the rule's transform option (nil = no transform).
+	// A rule with a transform CONSUMES its credential at the network
+	// boundary: the attached item's secret (or, for a detached rule,
+	// the first listed key) authenticates the final outbound request;
+	// the child only ever holds the placeholder (E11S3). The credential
+	// item must therefore be child-invisible: a sensitive schema item
+	// with a placeholder that is NOT passthrough (the policy compile
+	// refuses otherwise — a child holding the credential could forge
+	// the boundary signature). When several transform rules match one
+	// request, they apply in compile order and the LAST rule wins on a
+	// header its scheme shares with an earlier rule (last-wins; the
+	// compile emits a co-match warning for the realistic
+	// duplicate-rule misconfiguration).
+	Transform *RuleTransform
 }
 
 // Matches reports whether the rule applies to a request. host must be
@@ -362,11 +384,18 @@ func (p *Policy) Evaluate(method, host, reqPath string) Decision {
 
 // RuleID derives the stable rule identifier from a rule spec's
 // structural fields: a 16-hex-character SHA-256 prefix. Identical
-// specs (item key, domains, path, method, block, keys) yield the same
-// ID across runs and reloads, so standing grants keyed by rule ID
-// survive schema reloads.
-func RuleID(itemKey string, domains []string, reqPath, method string, block bool, keys []string) string {
+// specs (item key, domains, path, method, block, keys, transform
+// scheme) yield the same ID across runs and reloads, so standing
+// grants keyed by rule ID survive schema reloads. The transform scheme
+// participates only when set (a transform rule behaves differently —
+// it consumes its credential at the boundary), so rules WITHOUT a
+// transform keep their historical IDs across the E11S3 upgrade
+// (persisted standing grants are not orphaned).
+func RuleID(itemKey string, domains []string, reqPath, method string, block bool, keys []string, transform string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%t|%s", itemKey, strings.Join(domains, ","), reqPath, method, block, strings.Join(keys, ","))
+	if transform != "" {
+		_, _ = fmt.Fprintf(h, "|transform=%s", transform)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
