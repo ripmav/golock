@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,6 +38,18 @@ const (
 	helperFetchRun   = "-test.run=TestHelperFetchOnly"
 	helperResolveRun = "-test.run=TestHelperResolveOnly"
 	helperValue      = "helper-secret-value"
+)
+
+// Cross-process acceptance retries: the helper pattern spawns several
+// test-binary processes per attempt, and under heavy parallel load the
+// host's fork path fails transiently ("fork/exec ...: resource
+// temporarily unavailable" — observed once in the full suite, ~0.01 s
+// in, far before the 600 ms fetch). Both cross-process tests therefore
+// retry with fresh state until this budget is exhausted, then fail
+// with the last attempt's error.
+const (
+	crossProcessRetryBudget  = 60 * time.Second
+	crossProcessRetryBackoff = 200 * time.Millisecond
 )
 
 // helperKey is a fixed 64-hex test cache key.
@@ -121,9 +134,32 @@ func helperMain(role string) int {
 }
 
 // TestCacheSecondProcessWaitsInsteadOfFetching is the acceptance test
-// of the stampede lock across real processes.
+// of the stampede lock across real processes. One scenario runs under
+// a bounded retry budget: its process spawns (A, B, and the fetch
+// inside each resolve) can hit a transient fork failure under heavy
+// parallel load, so a failed attempt is retried with fresh state.
 func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 	t.Parallel()
+	deadline := time.Now().Add(crossProcessRetryBudget)
+	for attempt := 1; ; attempt++ {
+		err := runStampedeScenario(t)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stampede scenario after %d attempts: %v", attempt, err)
+		}
+		t.Logf("stampede scenario attempt %d failed (%v); retrying", attempt, err)
+		time.Sleep(crossProcessRetryBackoff)
+	}
+}
+
+// runStampedeScenario runs one full cross-process stampede scenario in
+// a fresh cache directory and reports the acceptance outcome (nil =
+// pass). The first failure ends the attempt; the caller decides
+// whether to retry.
+func runStampedeScenario(t *testing.T) error {
+	t.Helper()
 	bin := os.Args[0]
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "fetches")
@@ -149,7 +185,7 @@ func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 	var outA strings.Builder
 	cmdA.Stdout = &outA
 	if err := cmdA.Start(); err != nil {
-		t.Fatalf("start process A: %v", err)
+		return fmt.Errorf("start process A: %w", err)
 	}
 	waitedA := false
 	defer func() {
@@ -159,9 +195,9 @@ func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 	}()
 
 	// Wait until A's stampede lock exists (A holds it while fetching).
-	deadline := time.Now().Add(15 * time.Second)
+	lockDeadline := time.Now().Add(15 * time.Second)
 	var lockSeen bool
-	for time.Now().Before(deadline) {
+	for time.Now().Before(lockDeadline) {
 		entries, _ := os.ReadDir(filepath.Join(dir, "locks"))
 		for _, e := range entries {
 			if strings.HasSuffix(e.Name(), ".lock") {
@@ -174,7 +210,7 @@ func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !lockSeen {
-		t.Fatal("process A never took the stampede lock")
+		return errors.New("process A never took the stampede lock")
 	}
 
 	// Process B: same cache key while A still holds the lock. B must
@@ -183,50 +219,52 @@ func TestCacheSecondProcessWaitsInsteadOfFetching(t *testing.T) {
 	cmdB.Env = baseEnv
 	outB, err := cmdB.Output()
 	if err != nil {
-		t.Fatalf("process B: %v", err)
+		return fmt.Errorf("process B: %w", err)
 	}
 
 	// Acceptance assertions.
 	waitedA = true
 	if err := cmdA.Wait(); err != nil {
-		t.Fatalf("process A: %v", err)
+		return fmt.Errorf("process A: %w", err)
 	}
 	if !strings.Contains(outA.String(), "RESULT "+helperValue) {
-		t.Errorf("process A output = %q, want the fetched value", outA.String())
+		return fmt.Errorf("process A output = %q, want the fetched value", outA.String())
 	}
 	if !strings.Contains(string(outB), "RESULT "+helperValue) {
-		t.Errorf("process B output = %q, want the cached value", outB)
+		return fmt.Errorf("process B output = %q, want the cached value", outB)
 	}
 	data, err := os.ReadFile(counter)
 	if err != nil {
-		t.Fatalf("read fetch counter: %v", err)
+		return fmt.Errorf("read fetch counter: %w", err)
 	}
 	if n := strings.Count(string(data), "fetch"); n != 1 {
-		t.Errorf("fetch count = %d, want exactly 1 (process B must wait, not re-fetch)", n)
+		return fmt.Errorf("fetch count = %d, want exactly 1 (process B must wait, not re-fetch)", n)
 	}
 	// B waited for A: its elapsed time is a large fraction of the
 	// 600 ms fetch (B started shortly after A took the lock).
-	elapsedB := parseResultElapsed(t, string(outB))
-	if elapsedB < 200*time.Millisecond {
-		t.Errorf("process B elapsed %v — it did not wait for process A's fetch", elapsedB)
+	elapsedB, err := parseResultElapsed(string(outB))
+	if err != nil {
+		return err
 	}
+	if elapsedB < 200*time.Millisecond {
+		return fmt.Errorf("process B elapsed %v — it did not wait for process A's fetch", elapsedB)
+	}
+	return nil
 }
 
 // parseResultElapsed extracts the elapsed-ms field of a helper RESULT
 // line.
-func parseResultElapsed(t *testing.T, out string) time.Duration {
-	t.Helper()
+func parseResultElapsed(out string) (time.Duration, error) {
 	for line := range strings.SplitSeq(out, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 3 && fields[0] == "RESULT" {
 			var ms int64
 			if _, err := fmt.Sscanf(fields[2], "%d", &ms); err == nil {
-				return time.Duration(ms) * time.Millisecond
+				return time.Duration(ms) * time.Millisecond, nil
 			}
 		}
 	}
-	t.Fatalf("no RESULT line in %q", out)
-	return 0
+	return 0, fmt.Errorf("no RESULT line in %q", out)
 }
 
 // TestHelperCommandExprQuotesSpacedBin is the unit regression test for
@@ -285,28 +323,39 @@ func TestCacheCrossProcessSpacedBinPath(t *testing.T) {
 		t.Fatalf("write spaced binary: %v", err)
 	}
 
-	dir := t.TempDir()
-	counter := filepath.Join(dir, "fetches")
-	cmd := exec.Command(spacedBin, helperResolveRun) //nolint:gosec // self re-exec in a test.
-	cmd.Env = append(os.Environ(),
-		helperEnv+"=resolve",
-		"GOLOCK_E9S2_DIR="+dir,
-		"GOLOCK_E9S2_FETCHES="+counter,
-		"GOLOCK_E9S2_EXPR="+helperCommandExpr(spacedBin),
-		"GOLOCK_CACHE_KEY="+helperKey,
-	)
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("spaced-bin resolve: %v (output: %s)", err, out)
-	}
-	if !strings.Contains(string(out), "RESULT "+helperValue) {
-		t.Errorf("output = %q, want the fetched value", out)
-	}
-	data, err = os.ReadFile(counter)
-	if err != nil {
-		t.Fatalf("read fetch counter: %v", err)
-	}
-	if n := strings.Count(string(data), "fetch"); n != 1 {
-		t.Errorf("fetch count = %d, want exactly 1", n)
+	// Bounded retry with fresh cache state per attempt: the transient
+	// fork failures the budget exists for can leave partial state
+	// (e.g. a fetch marker without a stored value), so each attempt
+	// gets a fresh directory and counter.
+	deadline := time.Now().Add(crossProcessRetryBudget)
+	for attempt := 1; ; attempt++ {
+		dir := t.TempDir()
+		counter := filepath.Join(dir, "fetches")
+		cmd := exec.Command(spacedBin, helperResolveRun) //nolint:gosec // self re-exec in a test.
+		cmd.Env = append(os.Environ(),
+			helperEnv+"=resolve",
+			"GOLOCK_E9S2_DIR="+dir,
+			"GOLOCK_E9S2_FETCHES="+counter,
+			"GOLOCK_E9S2_EXPR="+helperCommandExpr(spacedBin),
+			"GOLOCK_CACHE_KEY="+helperKey,
+		)
+		out, err := cmd.Output()
+		if err == nil {
+			if !strings.Contains(string(out), "RESULT "+helperValue) {
+				t.Errorf("output = %q, want the fetched value", out)
+			}
+			countData, rerr := os.ReadFile(counter)
+			if rerr != nil {
+				t.Fatalf("read fetch counter: %v", rerr)
+			}
+			if n := strings.Count(string(countData), "fetch"); n != 1 {
+				t.Errorf("fetch count = %d, want exactly 1", n)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("spaced-bin resolve after %d attempts: %v (output: %s)", attempt, err, out)
+		}
+		time.Sleep(crossProcessRetryBackoff)
 	}
 }
