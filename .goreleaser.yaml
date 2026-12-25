@@ -1,0 +1,81 @@
+# goreleaser config (WP E12S4) — replaces the hand-rolled E12S1 release
+# pipeline. Schema: goreleaser v2 (`version: 2` at the top). Validated
+# with `goreleaser check` + a local snapshot run (see docs/tasks/E12S4.log.md).
+#
+# Release surface per `v*` tag (see .github/workflows/release.yml):
+#   - six static builds: linux/darwin/windows x amd64/arm64
+#     (CGO_ENABLED=0, -trimpath, stripped -s -w)
+#   - version stamped via the existing ldflags mechanism:
+#     -X github.com/ripmav/golock/internal/cli.Version={{ .Version }}
+#     (goreleaser renders the tag without the leading `v`: v0.1.0 -> 0.1.0)
+#   - archives (tar.gz unix / zip windows) with a deterministic, explicit
+#     name_template — install.sh constructs exactly these filenames
+#   - checksums.txt (sha256) + auto-changelog from Conventional Commits
+#   - GitHub Release on ripmav/golock
+
+version: 2
+
+builds:
+  - id: golock
+    main: ./cmd/golock
+    binary: golock
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/ripmav/golock/internal/cli.Version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: golock
+    ids:
+      - golock
+    # Deterministic naming, pinned explicitly (no goreleaser defaults that
+    # could drift, e.g. GOAMD64 variant suffixes): install.sh resolves the
+    # latest tag, strips the leading `v` and constructs
+    #   golock_<version>_<os>_<arch>.tar.gz  (windows: .zip)
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  # Dispatch dry-runs (workflow_dispatch) build this way; the version is
+  # derived from the repo's latest tag.
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  # Auto-changelog from Conventional Commits (user-approved default):
+  # goreleaser's native changelog parses the repo's conventional commit
+  # prefixes and groups them below.
+  use: github
+  sort: asc
+  groups:
+    - title: Features
+      regexp: "^feat"
+      order: 0
+    - title: Bug Fixes
+      regexp: "^fix"
+      order: 1
+    - title: Other
+      order: 999
+
+release:
+  github:
+    owner: ripmav
+    name: golock
