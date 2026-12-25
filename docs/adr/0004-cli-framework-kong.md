@@ -31,5 +31,10 @@ the wheel.
 - E3S1 builds the CLI structure with kong; the strict behavior (rejecting unknown flags)
   is kong's default and matches the original.
 - E12S2 can use kong's built-in completion generation (bash/zsh/fish/powershell).
+  *(Correction 2026-12-25, [WP E12S2](../tasks/E12S2.md): factually wrong — the pinned
+  kong v1.17.0 (also the latest release) contains no completion code for any shell.
+  The decision above is unaffected; E12S2 hand-rolls the completion generation from
+  kong's public grammar model (`Kong.Model` → `Node.Children`/`Node.Flags`), stdlib-only
+  per T1.)*
 - T1 remains in force for all further dependencies; future dependencies need their own
   justification or ADR.
