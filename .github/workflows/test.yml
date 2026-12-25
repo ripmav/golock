@@ -34,3 +34,155 @@ jobs:
       # auf dem arm64-Dev-Host ist er host-/kernelbedingt defekt (Task-Log E1S1).
       - name: go test (race)
         run: go test -race -count=1 ./...
+
+  completion:
+    name: completion smoke
+    runs-on: ubuntu-latest
+    # WP E12S2 (A3): build golock, generate all four completion scripts
+    # and smoke-test them to the extent the ubuntu-latest runners allow.
+    # Per-shell coverage (recorded in docs/tasks/E12S2.log.md):
+    #   bash        syntax check + COMP_WORDS widget invocations incl.
+    #               nested groups, root flags, short flags, value-skip
+    #   zsh         syntax check + source with/without compinit (the
+    #               cargo-style registration footer) + compadd-stubbed
+    #               widget invocations (the completion engine itself needs
+    #               an interactive pty — the widget logic is the contract)
+    #   fish        apt install (~15 s, uncached — accepted per the WP
+    #               design note; the job runs parallel to the test job),
+    #               source + rule registration + end-to-end `complete -C`
+    #               through the real completion machinery
+    #   powershell  pwsh preinstalled on the runners: dot-source +
+    #               registration + end-to-end TabExpansion2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build golock
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/completion"
+          go build -o "$RUNNER_TEMP/completion/golock" ./cmd/golock
+      - name: Generate completion scripts
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/completion"
+          "$d/golock" complete bash > "$d/golock.bash"
+          "$d/golock" complete zsh > "$d/_golock"
+          "$d/golock" complete fish > "$d/golock.fish"
+          "$d/golock" complete powershell > "$d/golock.ps1"
+      - name: bash smoke (syntax + widget)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/completion"
+          bash -n "$d/golock.bash"
+          cat > "$d/bash-smoke.sh" << 'SMOKE'
+          set -euo pipefail
+          d="$1"
+          source "$d/golock.bash"
+          check() {
+            local desc="$1" want="$2"; shift 2
+            COMP_WORDS=("$@"); COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))
+            _golock_complete
+            local found=0 c
+            for c in "${COMPREPLY[@]}"; do [ "$c" = "$want" ] && found=1; done
+            if [ $found -eq 1 ]; then
+              echo "bash: OK $desc -> $want"
+            else
+              echo "bash: FAIL $desc: want $want, got ${COMPREPLY[*]:-<none>}" >&2
+              exit 1
+            fi
+          }
+          check "root commands" proxy golock pro
+          check "nested group" run golock proxy ru
+          check "nested deep" tunnel golock proxy tu
+          check "root flags" --version golock --
+          check "root short flags" -h golock -
+          check "load flag" --filter golock load --
+          check "3-level group" add golock proxy grant ad
+          COMP_WORDS=(golock load --filter x); COMP_CWORD=3
+          _golock_complete
+          if [ "${#COMPREPLY[@]}" -ne 0 ]; then
+            echo "bash: FAIL value-skip: ${COMPREPLY[*]}" >&2
+            exit 1
+          fi
+          echo "bash: OK value-skip -> <none>"
+          SMOKE
+          bash "$d/bash-smoke.sh" "$d"
+      - name: zsh smoke (syntax + registration + stubbed widget)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/completion"
+          zsh -n "$d/_golock"
+          cat > "$d/zsh-smoke.zsh" << 'SMOKE'
+          d="$1"
+          source "$d/_golock"
+          [[ -n "${functions[_golock]}" ]] || { print "zsh: FAIL widget not defined" >&2; exit 1 }
+          print "zsh: OK sourced without compinit (compdef branch skipped)"
+          autoload -Uz compinit
+          compinit -u -d "$d/zcompdump-ci"
+          source "$d/_golock"
+          print "zsh: OK sourced with compinit (compdef registration ran)"
+          compadd() { print -r -- "STUB:$@" }
+          words=(golock pro); CURRENT=2; _golock
+          words=(golock proxy ru); CURRENT=3; _golock
+          words=(golock --); CURRENT=2; _golock
+          words=(golock load --filter x); CURRENT=4; _golock
+          words=(golock proxy grant ad); CURRENT=4; _golock
+          print "zsh: OK widget runs (candidates above; value-skip silent)"
+          SMOKE
+          zsh -f "$d/zsh-smoke.zsh" "$d"
+      - name: Install fish
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fish
+      - name: fish smoke (source + registration + end-to-end)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/completion"
+          cat > "$d/fish-smoke.fish" << 'SMOKE'
+          set -l d $argv[1]
+          source "$d/golock.fish"
+          set -l rules (complete -c golock)
+          test -n "$rules"; or begin; echo "fish: FAIL no completion rule" >&2; exit 1; end
+          echo "fish: OK rule registered: $rules"
+          set -l root (__golock_candidates "")
+          string match -q -- "*proxy*" -- $root; or begin; echo "fish: FAIL root candidates: $root" >&2; exit 1; end
+          echo "fish: OK root candidates include proxy"
+          set -l vals (__golock_complete golock load --filter)
+          test (count $vals) -eq 0; or begin; echo "fish: FAIL value-skip: $vals" >&2; exit 1; end
+          echo "fish: OK value position completes nothing"
+          set -l e2e (complete -C "golock pro")
+          string match -q -- "proxy" -- $e2e; or begin; echo "fish: FAIL complete -C: $e2e" >&2; exit 1; end
+          echo "fish: OK complete -C golock pro -> $e2e"
+          set -l e2e2 (complete -C "golock proxy ru")
+          string match -q -- "run" -- $e2e2; or begin; echo "fish: FAIL complete -C nested: $e2e2" >&2; exit 1; end
+          echo "fish: OK complete -C golock proxy ru -> $e2e2"
+          SMOKE
+          fish "$d/fish-smoke.fish" "$d"
+      - name: powershell smoke (dot-source + TabExpansion2)
+        env:
+          GOLOCK_CI_DIR: ${{ runner.temp }}/completion
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/completion"
+          cat > "$d/pwsh-smoke.ps1" << 'SMOKE'
+          $ErrorActionPreference = "Stop"
+          . "$env:GOLOCK_CI_DIR/golock.ps1"
+          Write-Output "pwsh: OK dot-sourced + registered"
+          $root = Get-GolockCandidates "" "pro"
+          if (-not ($root -contains "proxy")) { throw "pwsh: FAIL root candidates: $root" }
+          Write-Output "pwsh: OK Get-GolockCandidates -> $root"
+          $r = TabExpansion2 -inputScript "golock pro" -cursorColumn 10
+          $texts = @($r.CompletionMatches.CompletionText)
+          if ($texts -notcontains "proxy") { throw "pwsh: FAIL TabExpansion2: $($texts -join ', ')" }
+          Write-Output "pwsh: OK TabExpansion2 golock pro -> $($texts -join ', ')"
+          $r3 = TabExpansion2 -inputScript "golock --" -cursorColumn 8
+          $texts3 = @($r3.CompletionMatches.CompletionText)
+          if ($texts3 -notcontains "--version") { throw "pwsh: FAIL TabExpansion2 flags: $($texts3 -join ', ')" }
+          Write-Output "pwsh: OK TabExpansion2 golock -- -> $($texts3 -join ', ')"
+          if (@(TabExpansion2 -inputScript "golock load --filter x" -cursorColumn 22).CompletionMatches.Count -ne 0) { throw "pwsh: FAIL value-skip" }
+          Write-Output "pwsh: OK TabExpansion2 value position -> empty"
+          SMOKE
+          pwsh -NoProfile -File "$d/pwsh-smoke.ps1"
