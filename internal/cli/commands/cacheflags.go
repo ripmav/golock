@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,18 +11,24 @@ import (
 )
 
 // CacheFlags are the per-invocation cache flags (WP E9S1, functional
-// analysis §7.3), accepted by every golock command. They are embedded
-// in every command's argument struct, so the flags work after the
-// subcommand (`golock load --skip-cache`).
+// analysis §7.3), accepted by every golock command that resolves or
+// loads (the exception is the `cache` command itself — E9S3: it
+// manages the cache, so --skip-cache and the scoped --clear-cache
+// have no meaning next to `cache status`/`cache clear`). They are
+// embedded in every command's argument struct, so the flags work
+// after the subcommand (`golock load --skip-cache`).
 //
 // The cache() resolver (E9S2) and the `cache` command (E9S3) build on
 // them; E9S1 delivers the store, the TTL parser, the mode selection
 // and this flag surface:
 //
 //   - --clear-cache removes the cache file of the current cache key
-//     (GOLOCK_CACHE_KEY) before the command runs. Without a cache key
-//     set it warns and continues: there is nothing scoped to clear,
-//     and a full, scoped clear is the `cache clear` command of E9S3.
+//     (GOLOCK_CACHE_KEY) before the command runs, under the store
+//     lock (E9S3: the same locked path as `cache clear`, so a
+//     concurrent Set cannot resurrect cleared entries). Without a
+//     cache key set it warns and continues: there is nothing scoped
+//     to clear, and a full, scoped clear is the `cache clear` command
+//     of E9S3.
 //   - --skip-cache is parsed here and wired into resolution through
 //     newCacheOption (E9S2): the cache() resolver then uses the
 //     disabled store — no cache reads or writes for the invocation.
@@ -40,7 +47,7 @@ func applyCacheFlags(f *CacheFlags, stderr io.Writer, getenv func(string) string
 	if f == nil || !f.ClearCache {
 		return nil
 	}
-	removed, err := cache.ClearKey(getenv)
+	removed, err := cache.ClearKey(context.Background(), getenv)
 	if err != nil {
 		return fmt.Errorf("clear-cache: %w", err)
 	}

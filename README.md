@@ -114,10 +114,11 @@ API_KEY=golock("Enter API key")
 | `proxy schemes` | List the registered transform schemes (`hmac-sha256`, `hmac-sha512`, `http-basic`; plugin schemes via `RegisterProxyTransformScheme`). Transforms are schema-driven: `transform={scheme=…}` on a `@proxy` rule consumes the credential at the network boundary — the signature covers the final outbound request, the child only ever holds the placeholder. |
 | `proxy token issue\|show` | Issue (0600, refuses silent rotation) and inspect the data-plane token that authenticates the `--expose` tunnel. The token never appears in `proxy status` and never reaches a child environment. |
 | `proxy tunnel --server URL` | Run the sandbox-side tunnel forwarder: a local listener bridging child connections to an exposed proxy over the authenticated WebSocket tunnel (`--token-stdin` or `GOLOCK_PROXY_TUNNEL_TOKEN` — never a command line). |
+| `cache status \| clear \| browse` | Manage the disk cache: report location/size/entries, clear the current cache key (under the store lock; `--yes` required without a terminal), or browse entries interactively (TTY). |
 
 Every command documents itself: `golock <command> --help`.
 
-Global cache flags (every command): `--skip-cache` skips the cache for
+Global cache flags (every command but `cache`): `--skip-cache` skips the cache for
 this invocation; `--clear-cache` clears the cache file of the current
 cache key (`GOLOCK_CACHE_KEY`) before running. The
 `cache(<expression>, ttl=…, key=…)` resolver caches the value of a
@@ -129,6 +130,14 @@ not invalidate a pinned key) — otherwise editing the expression
 invalidates automatically. `cache(generateOtp(...))` is rejected —
 one-time passwords are never cached. Set `GOLOCK_CACHE_KEY` (256-bit
 hex) for a persistent disk cache; without it the cache is memory-only.
+The `cache` command manages that disk cache: `cache status` reports the
+cache location, the size and entry count of the current cache key and
+the directory totals; `cache clear` removes the current key's cache
+file under the store lock (a concurrent write cannot resurrect
+cleared entries) and sweeps crash litter — `--yes` is required
+without a terminal; a bare `golock cache` opens the interactive
+browser (TTY), which lists the entries (values stay encrypted) and
+deletes single ones.
 
 ## Schema format
 

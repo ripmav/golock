@@ -114,10 +114,11 @@ API_KEY=golock("API-Key eingeben")
 | `proxy schemes` | Die registrierten Transform-Schemes anzeigen (`hmac-sha256`, `hmac-sha512`, `http-basic`; Plugin-Schemes über `RegisterProxyTransformScheme`). Transforms sind schema-gesteuert: `transform={scheme=…}` auf einer `@proxy`-Regel verbraucht das Credential an der Netzwerkgrenze — die Signatur deckt die endgültige ausgehende Anfrage ab, das Kind hält nur den Platzhalter. |
 | `proxy token issue\|show` | Das Data-Plane-Token ausstellen (0600, verweigert stille Rotation) und einsehen, das den `--expose`-Tunnel authentifiziert. Das Token erscheint nie in `proxy status` und erreicht nie eine Kind-Umgebung. |
 | `proxy tunnel --server URL` | Den Tunnel-Forwarder auf der Sandbox-Seite ausführen: ein lokaler Listener, der Kind-Verbindungen über den authentifizierten WebSocket-Tunnel an einen freigestellten Proxy bridged (`--token-stdin` oder `GOLOCK_PROXY_TUNNEL_TOKEN` — nie als Kommandozeile). |
+| `cache status \| clear \| browse` | Disk-Cache verwalten: Speicherort/Größe/Einträge melden, den aktuellen Cache-Schlüssel leeren (unter der Storesperre; ohne Terminal ist `--yes` Pflicht) oder Einträge interaktiv durchsuchen (TTY). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
 
-Globale Cache-Flags (jeder Command): `--skip-cache` überspringt den
+Globale Cache-Flags (jeder Command außer `cache`): `--skip-cache` überspringt den
 Cache für diesen Aufruf; `--clear-cache` leert die Cache-Datei des
 aktuellen Cache-Schlüssels (`GOLOCK_CACHE_KEY`) vor dem Lauf.
 Der Resolver `cache(<Ausdruck>, ttl=…, key=…)` cached den Wert eines
@@ -131,6 +132,15 @@ sonst invalidiert das Ändern des Ausdrucks automatisch.
 `cache(generateOtp(...))` wird abgelehnt — Einmal-Passwörter werden
 niemals gecacht. `GOLOCK_CACHE_KEY` (256-Bit-Hexadezimal) setzt einen
 dauerhaften Disk-Cache; ohne ihn ist der Cache nur im Speicher.
+Der `cache`-Command verwaltet diesen Disk-Cache: `cache status` meldet
+den Cache-Speicherort, Größe und Eintragszahl des aktuellen
+Cache-Schlüssels sowie die Gesamtmenge aller Cache-Dateien;
+`cache clear` entfernt die Cache-Datei des aktuellen Schlüssels unter
+der Storesperre (ein gleichzeitiger Schreibvorgang kann gelöschte
+Einträge nicht wiederherstellen) und räumt Crash-Reste auf — ohne
+Terminal ist `--yes` Pflicht; ein bloßes `golock cache` öffnet den
+interaktiven Browser (TTY), der die Einträge auflistet (die Werte
+bleiben verschlüsselt) und einzelne löscht.
 
 ## Schema-Format
 

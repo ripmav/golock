@@ -319,8 +319,11 @@ func KeyIDFromEnv(getenv func(string) string) (string, error) {
 // (the --clear-cache action, WP E9S1). It reports whether a file was
 // removed; without a cache key set it removes nothing and succeeds
 // (ErrNoKey is not an error here — the message route decides what to
-// tell the user), while a malformed key is a hard error.
-func ClearKey(getenv func(string) string) (bool, error) {
+// tell the user), while a malformed key is a hard error. Since E9S3
+// the removal runs under the store lock (the same locked path as
+// diskStore.Clear and `cache clear`), so a concurrent Set cannot
+// resurrect entries into the removed file (the E9S2 follow-up).
+func ClearKey(ctx context.Context, getenv func(string) string) (bool, error) {
 	id, err := KeyIDFromEnv(getenv)
 	if err != nil {
 		if errors.Is(err, ErrNoKey) {
@@ -332,12 +335,5 @@ func ClearKey(getenv func(string) string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(dir, id+".json")
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("cache: remove cache file %s: %w", path, err)
-	}
-	return true, nil
+	return removeCacheFile(ctx, dir, id, 0)
 }
