@@ -113,3 +113,8 @@ ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 - **Observability:** no telemetry (D7); status/error messages on stderr, data on stdout.
 - **Build/CI:** PR checks in [.github/workflows/test.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/test.yml):
   `go fix -diff`, `gofmt -l`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race -count=1`.
+- **Release:** [.github/workflows/release.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/release.yml)
+  (WP E12S1): a `v*` tag push builds six static cross-compiled binaries (linux/darwin/windows × amd64/arm64;
+  `CGO_ENABLED=0`, `-trimpath`, version injected via `-ldflags -X ...cli.Version=<tag>`) plus `SHA256SUMS` and
+  publishes them as a GitHub Release; `workflow_dispatch` runs the same build as a dry-run (workflow artifacts
+  only, no release) — the pre-first-tag verification path.
