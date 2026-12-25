@@ -12,6 +12,9 @@ import (
 
 // PrintenvArgs are the flags of the printenv command (WP E3S4).
 type PrintenvArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path (--path): a directory (base
 	// auto-load) or a single file. Empty selects the working
 	// directory (same contract as run/load).
@@ -40,6 +43,9 @@ func NewPrintenvCommand(stdout, stderr io.Writer) *cli.Command {
 }
 
 func runPrintenv(pa *PrintenvArgs, stdout, stderr io.Writer) error {
+	if err := applyCacheFlags(&pa.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	path := pa.Path
 	if path == "" {
 		path = "."

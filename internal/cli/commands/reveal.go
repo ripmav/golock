@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/ripmav/golock/internal/cli"
@@ -20,6 +21,9 @@ type revealEnv struct {
 
 // RevealArgs are the flags of the reveal command.
 type RevealArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Path is the data-source path: a directory (base auto-load) or a
 	// single file. Empty selects the working directory.
 	Path string `arg:"" optional:"" placeholder:"PATH" help:"Data source (directory or file). Defaults to the current directory."`
@@ -56,6 +60,9 @@ func newRevealCommand(stdout, stderr io.Writer, env revealEnv) *cli.Command {
 }
 
 func runReveal(ra *RevealArgs, stdout, stderr io.Writer, env revealEnv) error {
+	if err := applyCacheFlags(&ra.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	path := ra.Path
 	if path == "" {
 		path = "."

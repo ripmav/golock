@@ -40,6 +40,9 @@ import (
 
 // ScanArgs are the flags of the scan command (WP E7S1).
 type ScanArgs struct {
+	// CacheFlags are the global cache flags (WP E9S1),
+	// accepted by every command.
+	CacheFlags
 	// Paths replace the git file selection entirely (§7.4: explicit
 	// paths bypass all filters); mutually exclusive with
 	// --staged/--include-ignored.
@@ -103,6 +106,9 @@ const (
 )
 
 func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
+	if err := applyCacheFlags(&sa.CacheFlags, stderr, os.Getenv); err != nil {
+		return err
+	}
 	if sa.Staged && sa.IncludeIgnored {
 		return errors.New("scan: --staged and --include-ignored are mutually exclusive")
 	}
