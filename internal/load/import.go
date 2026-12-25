@@ -14,10 +14,9 @@ import (
 //
 // @import is a ROOT decorator (docs/varlock-functional-analysis.md §4.7
 // "Schema-Komposition" table; see Task-Log E2S2 step 0): it lives in a
-// file's header, i.e. envspec.File.RootDecorators, and is exposed via
-// Config.RootDecorators. Import paths resolve relative to the importing
-// FILE. Item-level `@import` (ConfigItem.Decorators) is not supported and
-// silently ignored.
+// file's header (envspec.File.RootDecorators, exposed via
+// Config.RootDecorators). Import paths resolve relative to the importing
+// FILE. Item-level `@import` is not supported and silently ignored.
 //
 // Scope (docs/tasks/E2S2.md): path resolution (file or directory with
 // trailing `/`, `~` home expansion), allowMissing (+ warning), simple
@@ -33,13 +32,12 @@ import (
 
 // importDecorator is the parsed simple form of one `@import(...)` call.
 type importDecorator struct {
-	// path is the raw (unquoted) import path argument.
-	path string
+	path string // raw (unquoted) import path argument
 	// allowMissing skips the import with a warning when the path is
 	// missing, instead of failing the load.
 	allowMissing bool
-	// pick keeps only these keys of the imported content; omit drops
-	// these keys. They cannot be combined (§5.7 inspiration).
+	// pick keeps only these keys, omit drops these keys; they cannot be
+	// combined (§5.7 inspiration).
 	pick    []string
 	hasPick bool
 	omit    []string
@@ -58,9 +56,8 @@ type enabledSpec struct {
 	set bool
 	// literal is the boolean value when key is empty.
 	literal bool
-	// key, when non-empty, names a config key whose value is checked
-	// for truthiness against the items merged so far. A missing key
-	// counts as falsy (import skipped).
+	// key names a config key checked for truthiness against the items
+	// merged so far; a missing key counts as falsy (import skipped).
 	key string
 }
 
@@ -100,13 +97,12 @@ func resolveAllImports(cfg *Config) error {
 type importResolver struct {
 	cfg *Config
 	// loaded maps a canonical import-target path to its UNFILTERED
-	// parsed content (own items + root decorators; file targets) or to
-	// its existing base-file list (directory targets). It implements
-	// diamond dedup: each source is parsed exactly once (§5.3 dedup
-	// covers the load). Edge pick/omit filters are applied fresh on
-	// every edge and never stored, so sibling edges cannot inherit each
-	// other's filter — filter intersection is only along one import
-	// chain, never between sibling edges of a diamond.
+	// parsed content (file targets) or existing base-file list
+	// (directory targets). Diamond dedup: each source is parsed exactly
+	// once (§5.3). Edge pick/omit filters are applied fresh on every
+	// edge and never stored, so sibling edges cannot inherit each
+	// other's filter — filter intersection happens only along one
+	// import chain.
 	loaded map[string]*loadedSource
 	// stack holds the canonical paths of the files whose imports are
 	// currently being resolved (outermost importing file first); it
@@ -117,34 +113,30 @@ type importResolver struct {
 	seenFiles map[string]bool
 }
 
-// importResult is the resolved content of one import edge: the target's
-// own items (filtered by the edge's filter) plus the (recursively
-// resolved) items of its imports.
+// importResult is the resolved content of one import edge.
 type importResult struct {
 	// items are in merge order; a later item wins per key.
 	items []*Item
 	// files lists all parsed files of the subgraph, unique, in
-	// resolution order (dedup observability).
+	// resolution order.
 	files []string
 }
 
-// loadedSource is the UNFILTERED parsed content of one import target
-// (file or directory), cached per canonical path in importResolver.
-// loaded. The edge pick/omit filter is applied fresh per edge on top of
-// it and never stored in it (diamond dedup with differing picks must
-// not lose keys across sibling edges).
+// loadedSource is the UNFILTERED parsed content of one import target,
+// cached per canonical path; the edge pick/omit filter is applied fresh
+// per edge on top of it and never stored in it (diamond dedup with
+// differing picks must not lose keys across sibling edges).
 type loadedSource struct {
 	// dir is true for directory targets; items/decs are nil then.
 	dir bool
-	// path is the target path as first seen: for a file target it is
-	// the source path of the cached items and of the result's files
-	// list; for a directory target the directory path itself.
+	// path is the target path as first seen (file targets: the source
+	// path of the cached items; directory targets: the directory).
 	path string
 	// files lists the existing base files of a directory target in
 	// baseFileOrder (lowest precedence first); nil for file targets.
 	files []string
 	// items are the file target's own items in source order, WITHOUT
-	// any filter applied; nil for directory targets.
+	// any filter; nil for directory targets.
 	items []*Item
 	// decs are the file target's root decorators (its own imports),
 	// resolved per edge with the inherited filter; nil for directory
@@ -171,11 +163,11 @@ func (r *importResolver) processFileImports(path string, decs []*envspec.Decorat
 	return nil
 }
 
-// resolveImportsOf processes a list of root decorators (of the file
-// identified by the top of the resolver stack) and returns their merged
-// result. `inherited` is the filter imposed by the edge through which
-// this file was imported; each import edge's own filter intersects with
-// it (filter intersection along import chains, WP E2S2 scope item 3).
+// resolveImportsOf processes a list of root decorators (of the file at
+// the top of the resolver stack) and returns their merged result.
+// `inherited` is the filter of the edge through which this file was
+// imported; each edge's own filter intersects with it (WP E2S2 scope
+// item 3).
 func (r *importResolver) resolveImportsOf(decs []*envspec.Decorator, inherited importFilter) (*importResult, error) {
 	scratch := &importResult{}
 	for _, d := range decs {
@@ -231,8 +223,8 @@ func (r *importResolver) resolveImportsOf(decs []*envspec.Decorator, inherited i
 
 // checkImportTarget stats the import target and reports whether it is
 // a directory (a trailing `/` forces the directory expectation) and
-// whether it is missing. A trailing `/` on a non-directory or a target
-// that is neither regular file nor directory is an error.
+// whether it is missing; a trailing `/` on a non-directory and targets
+// that are neither regular file nor directory are errors.
 func checkImportTarget(target string, dirHint bool) (isDir, missing bool, err error) {
 	info, err := os.Stat(target)
 	if err != nil {
@@ -254,12 +246,11 @@ func checkImportTarget(target string, dirHint bool) (isDir, missing bool, err er
 }
 
 // resolveFile resolves one import-target file (dedup + cycle checked)
-// for THIS edge: the edge filter is applied freshly to the file's own
-// items and inherited into the file's own imports (filter intersection
-// along the chain). The parse result itself is cached UNFILTERED per
-// canonical path (parse exactly once = §5.3 dedup), so a sibling edge
-// with a different filter starts from the full content. The file's own
-// items win over its imports.
+// for THIS edge: the edge filter applies freshly to the file's own
+// items and is inherited into the file's own imports. The parse result
+// is cached UNFILTERED per canonical path (§5.3 dedup), so a sibling
+// edge with a different filter starts from the full content. The file's
+// own items win over its imports.
 func (r *importResolver) resolveFile(path string, filter importFilter) (*importResult, error) {
 	canon := canonicalPath(path)
 	if i := stringIndex(r.stack, canon); i >= 0 {
@@ -274,8 +265,6 @@ func (r *importResolver) resolveFile(path string, filter importFilter) (*importR
 		r.loaded[canon] = src
 	}
 
-	// The edge filter applies fresh to the own items; the cached parse
-	// result stays unfiltered for other edges.
 	own := &importResult{files: []string{src.path}}
 	for _, it := range src.items {
 		if filter.allows(it.Key) {
@@ -290,13 +279,11 @@ func (r *importResolver) resolveFile(path string, filter importFilter) (*importR
 	if err != nil {
 		return nil, err
 	}
-	// The importing file wins over its own imports.
 	return mergeImportResults(sub, own), nil
 }
 
-// parseFile reads and parses one import-target file for the first time
-// (per canonical path) and returns its unfiltered content. Later edges
-// reuse the cached result; the edge filter is never baked into it.
+// parseFile reads and parses one import-target file (first time per
+// canonical path); the edge filter is never baked into the cached result.
 func (r *importResolver) parseFile(path string) (*loadedSource, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -326,10 +313,10 @@ func (r *importResolver) parseFile(path string) (*loadedSource, error) {
 }
 
 // resolveDir resolves a directory import target for THIS edge: the
-// base files of the directory (baseFileOrder, lowest precedence first)
-// are loaded like file imports (including their own imports); the edge
-// filter applies freshly to all of them. The directory's base-file list
-// is cached per canonical path (dedup), the filtered result is not.
+// base files (baseFileOrder, lowest precedence first) are loaded like
+// file imports (including their own imports); the edge filter applies
+// freshly to all of them. The base-file list is cached per canonical
+// path (dedup), the filtered result is not.
 func (r *importResolver) resolveDir(path string, filter importFilter) (*importResult, error) {
 	canon := canonicalPath(path)
 	if i := stringIndex(r.stack, canon); i >= 0 {
@@ -400,7 +387,7 @@ func (r *importResolver) importEnabled(spec enabledSpec) bool {
 }
 
 // cycleError builds the import-cycle error with the import chain
-// (WP E2S2 scope item 6), e.g. `load: import cycle: /a -> /b -> /a`.
+// (WP E2S2 scope item 6): `load: import cycle: /a -> /b -> /a`.
 func cycleError(chain []string) error {
 	return fmt.Errorf("load: import cycle: %s", strings.Join(chain, " -> "))
 }
@@ -476,11 +463,10 @@ func containsKey(keys []string, key string) bool {
 	return slices.Contains(keys, key)
 }
 
-// intersectKeys returns the keys of a that are also in b. Both inputs
-// are assumed non-nil (see intersectFilters); an empty result is
-// returned as a non-nil empty slice so callers can distinguish
-// "empty intersection" (filters everything out) from "no pick" (nil =
-// all keys).
+// intersectKeys returns the keys of a that are also in b (both assumed
+// non-nil, see intersectFilters). The result is non-nil even when empty,
+// so callers can distinguish "empty intersection" (filters everything
+// out) from "no pick" (nil = all keys).
 func intersectKeys(a, b []string) []string {
 	out := []string{}
 	for _, k := range a {
@@ -515,10 +501,10 @@ func canonicalPath(path string) string {
 }
 
 // resolveImportPath resolves an @import path argument (WP E2S2 scope
-// item 1): `~`/`~/...` expand to the user's home directory, absolute
-// paths are used as-is, relative paths resolve against the directory
-// of the importing file. The second return value reports whether the
-// argument carried a trailing `/` (directory import hint).
+// item 1): `~` expands to the user's home directory, absolute paths are
+// used as-is, relative paths resolve against the directory of the
+// importing file. The bool return reports a trailing `/` (directory
+// import hint).
 func resolveImportPath(importerFile, raw string) (string, bool, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -573,7 +559,7 @@ func parseImportDecorator(d *envspec.Decorator) (*importDecorator, error) {
 				lastList = nil
 				continue
 			}
-			// Bare key chunk directly behind pick=/omit= continues
+			// A bare key chunk directly behind pick=/omit= continues
 			// that list (simple form: `pick=K1,K2`).
 			if lastList != nil && isKeyToken(name) {
 				*lastList = append(*lastList, name)
@@ -625,8 +611,8 @@ func parseImportDecorator(d *envspec.Decorator) (*importDecorator, error) {
 	return opts, nil
 }
 
-// splitTopLevel splits s at separators that are not inside quotes or
-// nested (), [] or {}.
+// splitTopLevel splits s at separators not inside quotes or nested
+// (), [] or {}.
 func splitTopLevel(s string, sep byte) ([]string, error) {
 	var (
 		chunks []string

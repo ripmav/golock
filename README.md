@@ -104,9 +104,42 @@ API_KEY=golock("Enter API key")
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
 | `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
+| `flatten [<path>]` | Flatten the `@import` graph structurally into one directory (`--out-dir`, `--include-local`; no value resolution). |
 | `codegen [--path PATH]` | Run the codegen decorators (`@generateGoEnv`, …) from the schema headers and write the generated files (schema definitions only; keys only in `.env` are ignored + reported). |
+| `proxy run <cmd> …` | Run a command under the credential-broker proxy: the child gets placeholders instead of secrets; real values are injected only at the network boundary into verified public TLS hosts (ephemeral in-memory CA, per-host certificates; `--redact`). Records a durable session + audit log; attaches to a running daemon for the directory when one exists. `--sandbox=auto\|sandbox-exec\|docker\|podman` runs the child under an OS-level jail (availability is reported, never assumed — a missing backend is a clear error); `--expose[=ADDR]` exposes the proxy for remote sandboxes via the authenticated WebSocket tunnel; `--persist-ca` persists the CA (key + certificate, 0600) for stable trust across runs — the documented security trade-off vs the ephemeral default. |
+| `proxy start [--path PATH]` | Start the background proxy daemon for a directory (durable session, audit log, standing grants; `--persist-ca`, `--expose[=ADDR]` pass through to the daemon). |
+| `proxy stop [--path PATH]` | Stop the daemon (session ended, state cleaned). |
+| `proxy status [--path PATH]` | Show the session/daemon status (egress, reload mode, schema fingerprint). |
+| `proxy audit [--path PATH]` | Show the session audit log (coordinates + decisions, never values; `--tail`, `--json`). |
+| `proxy reload [--path PATH]` | Hot reload the daemon — human terminal only (agent reloads are refused and logged); the schema fingerprint must be unchanged. |
+| `proxy grant add/list/revoke` | Manage standing approval grants (lifetimes `once`/`session`/`duration`, granularity host/endpoint/request, capped by the rule's `maxDuration`). |
+| `proxy schemes` | List the registered transform schemes (`hmac-sha256`, `hmac-sha512`, `http-basic`; plugin schemes via `RegisterProxyTransformScheme`). Transforms are schema-driven: `transform={scheme=…}` on a `@proxy` rule consumes the credential at the network boundary — the signature covers the final outbound request, the child only ever holds the placeholder. |
+| `proxy token issue\|show` | Issue (0600, refuses silent rotation) and inspect the data-plane token that authenticates the `--expose` tunnel. The token never appears in `proxy status` and never reaches a child environment. |
+| `proxy tunnel --server URL` | Run the sandbox-side tunnel forwarder: a local listener bridging child connections to an exposed proxy over the authenticated WebSocket tunnel (`--token-stdin` or `GOLOCK_PROXY_TUNNEL_TOKEN` — never a command line). |
+| `cache status \| clear \| browse` | Manage the disk cache: report location/size/entries, clear the current cache key (under the store lock; `--yes` required without a terminal), or browse entries interactively (TTY). |
 
 Every command documents itself: `golock <command> --help`.
+
+Global cache flags (every command but `cache`): `--skip-cache` skips the cache for
+this invocation; `--clear-cache` clears the cache file of the current
+cache key (`GOLOCK_CACHE_KEY`) before running. The
+`cache(<expression>, ttl=…, key=…)` resolver caches the value of a
+wrapped resolver (e.g. `cache($(cmd))` or `cache(golock(...))`): a hit
+returns the cached value, a miss fetches under a per-value lock
+(concurrent processes wait instead of re-fetching); `ttl=` defaults to
+`forever`; `key=` pins the entry (editing the wrapped expression does
+not invalidate a pinned key) — otherwise editing the expression
+invalidates automatically. `cache(generateOtp(...))` is rejected —
+one-time passwords are never cached. Set `GOLOCK_CACHE_KEY` (256-bit
+hex) for a persistent disk cache; without it the cache is memory-only.
+The `cache` command manages that disk cache: `cache status` reports the
+cache location, the size and entry count of the current cache key and
+the directory totals; `cache clear` removes the current key's cache
+file under the store lock (a concurrent write cannot resurrect
+cleared entries) and sweeps crash litter — `--yes` is required
+without a terminal; a bare `golock cache` opens the interactive
+browser (TTY), which lists the entries (values stay encrypted) and
+deletes single ones.
 
 ## Schema format
 

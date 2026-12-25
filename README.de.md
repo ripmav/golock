@@ -104,9 +104,45 @@ API_KEY=golock("API-Key eingeben")
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
+| `flatten [<path>]` | Den `@import`-Graphen strukturell in ein Verzeichnis flatten (`--out-dir`, `--include-local`; keine Wertauflösung). |
 | `codegen [--path PFAD]` | Führt die Codegen-Dekoratoren (`@generateGoEnv`, …) aus den Schema-Headern aus und schreibt die erzeugten Dateien (nur Schema-Definitionen; Keys nur in `.env` werden ignoriert + gemeldet). |
+| `proxy run <cmd> …` | Command unter dem Credential-Broker-Proxy ausführen: das Kind erhält Platzhalter statt Secrets; echte Werte werden nur an der Netzwerkgrenze in verifizierte öffentliche TLS-Hosts injiziert (flüchtige In-Memory-CA, Zertifikate pro Host; `--redact`). Schreibt eine dauerhafte Session + Audit-Log; bindet an einen laufenden Daemon fürs Verzeichnis, wenn einer existiert. `--sandbox=auto\|sandbox-exec\|docker\|podman` führt das Kind unter einer OS-Jail aus (Verfügbarkeit wird gemeldet, nie angenommen — ein fehlender Backend ist ein klarer Fehler); `--expose[=ADDR]` stellt den Proxy für entfernte Sandboxes über den authentifizierten WebSocket-Tunnel bereit; `--persist-ca` persistiert die CA (Schlüssel + Zertifikat, 0600) für stabiles Vertrauen über Runs hinweg — das dokumentierte Security-Tradingoff gegen den flüchtigen Default. |
+| `proxy start [--path PATH]` | Den Hintergrund-Daemon für ein Verzeichnis starten (dauerhafte Session, Audit-Log, standing grants; `--persist-ca`, `--expose[=ADDR]` gehen an den Daemon durch). |
+| `proxy stop [--path PATH]` | Den Daemon stoppen (Session beendet, State bereinigt). |
+| `proxy status [--path PATH]` | Session-/Daemon-Status anzeigen (Egress, Reload-Modus, Schema-Fingerprint). |
+| `proxy audit [--path PATH]` | Das Session-Audit-Log anzeigen (Koordinaten + Entscheidungen, niemals Werte; `--tail`, `--json`). |
+| `proxy reload [--path PATH]` | Den Daemon hot-reloaden — nur von einem menschlichen Terminal (Agent-Reloads werden abgelehnt und protokolliert); der Schema-Fingerprint muss unverändert sein. |
+| `proxy grant add/list/revoke` | Stehende Freigabe-Grants verwalten (Lebensdauern `once`/`session`/`duration`, Granularität host/endpoint/request, begrenzt durch das `maxDuration` der Regel). |
+| `proxy schemes` | Die registrierten Transform-Schemes anzeigen (`hmac-sha256`, `hmac-sha512`, `http-basic`; Plugin-Schemes über `RegisterProxyTransformScheme`). Transforms sind schema-gesteuert: `transform={scheme=…}` auf einer `@proxy`-Regel verbraucht das Credential an der Netzwerkgrenze — die Signatur deckt die endgültige ausgehende Anfrage ab, das Kind hält nur den Platzhalter. |
+| `proxy token issue\|show` | Das Data-Plane-Token ausstellen (0600, verweigert stille Rotation) und einsehen, das den `--expose`-Tunnel authentifiziert. Das Token erscheint nie in `proxy status` und erreicht nie eine Kind-Umgebung. |
+| `proxy tunnel --server URL` | Den Tunnel-Forwarder auf der Sandbox-Seite ausführen: ein lokaler Listener, der Kind-Verbindungen über den authentifizierten WebSocket-Tunnel an einen freigestellten Proxy bridged (`--token-stdin` oder `GOLOCK_PROXY_TUNNEL_TOKEN` — nie als Kommandozeile). |
+| `cache status \| clear \| browse` | Disk-Cache verwalten: Speicherort/Größe/Einträge melden, den aktuellen Cache-Schlüssel leeren (unter der Storesperre; ohne Terminal ist `--yes` Pflicht) oder Einträge interaktiv durchsuchen (TTY). |
 
 Jeder Command dokumentiert sich selbst: `golock <command> --help`.
+
+Globale Cache-Flags (jeder Command außer `cache`): `--skip-cache` überspringt den
+Cache für diesen Aufruf; `--clear-cache` leert die Cache-Datei des
+aktuellen Cache-Schlüssels (`GOLOCK_CACHE_KEY`) vor dem Lauf.
+Der Resolver `cache(<Ausdruck>, ttl=…, key=…)` cached den Wert eines
+eingebetteten Resolvers (z. B. `cache($(cmd))` oder
+`cache(golock(...))`): Bei einem Treffer wird der zwischengespeicherte
+Wert geliefert, bei einem Miss wird unter einer Sperre pro Wert
+abgerufen (gleichzeitige Prozesse warten, statt erneut abzurufen);
+`ttl=` Standard ist `forever`; `key=` pinnt den Eintrag (das Ändern des
+eingebetteten Ausdrucks invalidiert einen gepinnten Schlüssel nicht) —
+sonst invalidiert das Ändern des Ausdrucks automatisch.
+`cache(generateOtp(...))` wird abgelehnt — Einmal-Passwörter werden
+niemals gecacht. `GOLOCK_CACHE_KEY` (256-Bit-Hexadezimal) setzt einen
+dauerhaften Disk-Cache; ohne ihn ist der Cache nur im Speicher.
+Der `cache`-Command verwaltet diesen Disk-Cache: `cache status` meldet
+den Cache-Speicherort, Größe und Eintragszahl des aktuellen
+Cache-Schlüssels sowie die Gesamtmenge aller Cache-Dateien;
+`cache clear` entfernt die Cache-Datei des aktuellen Schlüssels unter
+der Storesperre (ein gleichzeitiger Schreibvorgang kann gelöschte
+Einträge nicht wiederherstellen) und räumt Crash-Reste auf — ohne
+Terminal ist `--yes` Pflicht; ein bloßes `golock cache` öffnet den
+interaktiven Browser (TTY), der die Einträge auflistet (die Werte
+bleiben verschlüsselt) und einzelne löscht.
 
 ## Schema-Format
 

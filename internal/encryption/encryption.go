@@ -1,22 +1,16 @@
-// Package encryption implements golock's own end-to-end encryption for
-// values at rest (WP E5S1, Epic E5, Milestone 2).
+// Package encryption implements golock's end-to-end encryption for
+// values at rest (WP E5S1).
 //
-// The scheme is ECIES, inspired by the design documented in
-// docs/varlock-functional-analysis.md §6.4, but — per ADR 0002
-// (docs/adr/0002-clean-room-formate.md) — it is a clean-room
-// implementation with its own envelope: no varlock wire compatibility,
-// no interop fixtures.
+// The scheme is ECIES, inspired by docs/varlock-functional-analysis.md
+// §6.4 but — per ADR 0002 (docs/adr/0002-clean-room-formate.md) — a
+// clean-room implementation with its own envelope: no varlock wire
+// compatibility, no interop fixtures. Cryptography is stdlib only (T1):
+// P-256 ECDH key agreement, HKDF-SHA256 derivation (salt
+// "golock-ecies-v1", info = ephemeralPub || recipientPub, binding both
+// public keys into the derived key) and AES-256-GCM with a fresh
+// 12-byte nonce per encryption.
 //
-// Cryptography (stdlib only, T1):
-//
-//   - P-256 ECDH for key agreement (crypto/ecdh, crypto/elliptic),
-//   - HKDF-SHA256 for key derivation (crypto/hkdf) with salt
-//     "golock-ecies-v1" and info = ephemeralPub || recipientPub, which
-//     binds both public keys into the derived key,
-//   - AES-256-GCM for authenticated encryption (crypto/cipher,
-//     crypto/aes) with a fresh 12-byte nonce per encryption.
-//
-// Envelope format (binary; own golock design, naming per D9):
+// Envelope format (binary; naming per D9):
 //
 //	magic        4 B   "GLEN" (goLock ENvelope)
 //	version      1 B   envelope format version, currently 0x01
@@ -29,17 +23,12 @@
 //	tag          16 B  GCM authentication tag (appended by AEAD.Seal)
 //
 // The prefix magic || version || backend || ephemeralPub is used as GCM
-// additional authenticated data (AAD), so tampering with any header
-// byte is detected on decrypt.
+// AAD, so tampering with any header byte is detected on decrypt.
 //
 // Naming (D9): every identifier is golock-flavored ("GLEN",
-// "golock-ecies-v1"), never varlock. The package name is
-// internal/encryption — plain and descriptive; rationale in
-// docs/tasks/E5S1.log.md.
-//
-// Scope (E5S1): pure cryptography + envelope only. Key storage/file
-// backend (E5S2), value resolver (E5S3), CLI commands (E5S4) and
-// hardware backends (E14) are separate stories.
+// "golock-ecies-v1"), never varlock; rationale for the package name in
+// docs/tasks/E5S1.log.md. Scope (E5S1): pure cryptography + envelope
+// only.
 package encryption
 
 import (
@@ -58,7 +47,6 @@ const (
 	// ids, so hybridization needs no format break.
 	BackendFileECIES uint8 = 0x01
 )
-
 const (
 	magic         = "GLEN"
 	magicLen      = len(magic) // 4
@@ -71,7 +59,7 @@ const (
 	p256ScalarLen = 32 // P-256 private scalar
 
 	// headerLen is magic || version || backend || ephemeralPub; it also
-	// serves as the GCM additional authenticated data (AAD).
+	// serves as the GCM AAD.
 	headerLen = magicLen + versionLen + backendLen + ephemeralPubL // 71
 
 	// minEnvelopeLen is the shortest valid envelope (empty plaintext):
@@ -79,8 +67,8 @@ const (
 	minEnvelopeLen = headerLen + nonceLen + tagLen // 99
 )
 
-// hkdfSalt is the HKDF-SHA256 salt. Naming is golock-flavored per D9 —
-// deliberately not varlock's salt (ADR 0002 clean-room).
+// hkdfSalt is the HKDF-SHA256 salt; deliberately not varlock's salt
+// (ADR 0002 clean-room, D9 naming).
 const hkdfSalt = "golock-ecies-v1"
 
 var (
@@ -92,15 +80,15 @@ var (
 	// backend id.
 	ErrUnsupported = errors.New("encryption: unsupported envelope")
 
-	// ErrDecrypt reports a failed decryption: the envelope was
-	// tampered with or the private key does not match the recipient
-	// public key it was encrypted for.
+	// ErrDecrypt reports a failed decryption: the envelope was tampered
+	// with or the private key does not match the recipient public key
+	// it was encrypted for.
 	ErrDecrypt = errors.New("encryption: decryption failed")
 )
 
-// GenerateKeyPair generates a new P-256 key pair. Encrypt only needs
-// the public key; Decrypt needs the private key. Key storage is out of
-// scope (E5S2).
+// GenerateKeyPair generates a new P-256 key pair; Encrypt only needs
+// the public key, Decrypt the private key. Key storage is out of scope
+// (E5S2).
 func GenerateKeyPair() (priv *ecdh.PrivateKey, pub *ecdh.PublicKey, err error) {
 	priv, err = ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {

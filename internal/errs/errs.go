@@ -2,14 +2,12 @@
 //
 // It defines the diagnostic classes Schema, Validation, Coercion and
 // Resolution plus Warning, each carrying a message and an optional
-// Location (file:line and/or item key). It also provides Scrubbing:
-// replacing sensitive values (e.g. secrets from `@sensitive`-decorated
-// items) in messages with a redaction placeholder, so secrets never
-// leak into error output (§6.2 inspiration, clean-room).
-//
-// The package is stdlib-only (T1) and additive: existing packages
-// (envspec/load/resolve/typeconv) are not rewired by E2S6; callers may
-// wrap their errors with these types incrementally.
+// Location (file:line and/or item key), and Scrubbing: replacing
+// sensitive values in messages with a redaction placeholder so secrets
+// never leak into error output (§6.2 inspiration, clean-room). The
+// package is stdlib-only (T1) and additive: existing packages are not
+// rewired by E2S6; callers may wrap their errors with these types
+// incrementally.
 package errs
 
 import (
@@ -21,17 +19,17 @@ import (
 type Class uint8
 
 const (
-	// ClassSchema marks a structural/format problem in the env-spec
-	// document (parse-level).
+	// ClassSchema: structural/format problem in the env-spec document
+	// (parse-level).
 	ClassSchema Class = iota
-	// ClassValidation marks a semantic rule violation on an item.
+	// ClassValidation: semantic rule violation on an item.
 	ClassValidation
-	// ClassCoercion marks a value-to-type conversion failure.
+	// ClassCoercion: value-to-type conversion failure.
 	ClassCoercion
-	// ClassResolution marks a failure while resolving a value
-	// (current env, import, command, prompt).
+	// ClassResolution: failure while resolving a value (current env,
+	// import, command, prompt).
 	ClassResolution
-	// ClassWarning marks a non-fatal condition.
+	// ClassWarning: non-fatal condition.
 	ClassWarning
 )
 
@@ -53,12 +51,10 @@ func (c Class) String() string {
 	}
 }
 
-// Location locates a diagnostic in a parsed document.
-//
-// File/Line point at file:line (1-based); Line 0 means unknown. Item
-// names the item key (e.g. "DATABASE_URL") when the diagnostic is tied
-// to a specific item. Both may be set; the zero Location means
-// "no location information".
+// Location locates a diagnostic in a parsed document. File/Line point
+// at file:line (1-based); Line 0 means unknown. Item names the item key
+// when the diagnostic is tied to a specific item. Both may be set; the
+// zero Location means "no location information".
 type Location struct {
 	File string
 	Line int
@@ -93,20 +89,12 @@ type diagnostic struct {
 	cause error
 }
 
-// Class returns the diagnostic class.
-func (d diagnostic) Class() Class { return d.class }
-
-// Message returns the diagnostic message.
-func (d diagnostic) Message() string { return d.msg }
-
-// Location returns the diagnostic location.
+func (d diagnostic) Class() Class       { return d.class }
+func (d diagnostic) Message() string    { return d.msg }
 func (d diagnostic) Location() Location { return d.loc }
+func (d diagnostic) Unwrap() error      { return d.cause }
 
-// Unwrap returns the wrapped cause, or nil.
-func (d diagnostic) Unwrap() error { return d.cause }
-
-// Error renders "class: message" with an optional "location: " segment
-// ("class: location: message" when a location is known).
+// Error renders "class: message" with an optional "location: " segment.
 func (d diagnostic) Error() string {
 	var b strings.Builder
 	b.WriteString(d.class.String())
@@ -120,16 +108,13 @@ func (d diagnostic) Error() string {
 }
 
 // SchemaError reports a structural/format problem in the env-spec
-// document. Use errors.As to recover the concrete type.
+// document; use errors.As to recover the concrete type.
 type SchemaError struct{ diagnostic }
 
-// ValidationError reports a semantic rule violation on an item.
 type ValidationError struct{ diagnostic }
 
-// CoercionError reports a value-to-type conversion failure.
 type CoercionError struct{ diagnostic }
 
-// ResolutionError reports a failure while resolving a value.
 type ResolutionError struct{ diagnostic }
 
 // Warning reports a non-fatal condition. It implements error so it can

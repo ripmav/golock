@@ -9,15 +9,14 @@ import (
 // in scrubbed text.
 const RedactionPlaceholder = "***"
 
-// Scrubber scrubs sensitive values (e.g. secrets) out of text and error
-// messages (§6.2 — security-critical for a secrets tool).
+// Scrubber scrubs sensitive values out of text and error messages
+// (§6.2 — security-critical for a secrets tool).
 //
 // Matching is exact-string (no regex, no heuristics) and longest-first,
 // so overlapping secrets cannot leave fragments behind: at each position
 // the longest registered secret that matches wins and is replaced as a
-// whole. Empty secrets are ignored.
-//
-// A Scrubber is immutable after NewScrubber and safe for concurrent use.
+// whole. Empty secrets are ignored. A Scrubber is immutable after
+// NewScrubber and safe for concurrent use.
 type Scrubber struct {
 	secrets []string // non-empty, sorted longest-first
 }
@@ -71,13 +70,10 @@ func (s *Scrubber) Scrub(text string) string {
 }
 
 // ScrubErr returns err with all sensitive values redacted from its
-// message and, recursively, from its entire cause chain (each errs
-// diagnostic cause becomes a scrubbed copy of its concrete type; any
-// other wrapped error becomes a class-less error carrying only its
-// scrubbed message). The five errs diagnostic types are returned as
-// copies of their concrete type (class and location preserved); any
-// other error is returned as a class-less error carrying only the
-// scrubbed message. err == nil returns nil.
+// message and, recursively, from its entire cause chain. The five errs
+// diagnostic types are returned as copies of their concrete type (class
+// and location preserved); any other error becomes a class-less error
+// carrying only its scrubbed message. err == nil returns nil.
 //
 // Location metadata (File, Item) is not scrubbed: item keys are not
 // secrets.

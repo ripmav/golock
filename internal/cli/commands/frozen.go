@@ -39,10 +39,9 @@ const (
 // kong.MapperValue, so kong picks it up automatically — the E3S1 cli
 // skeleton needs no parser changes.
 type frozenFlag struct {
-	// Given reports whether --frozen was present on the command line.
 	Given bool
-	// Path is the explicit frozen file path; "" when the flag was
-	// given bare (the caller substitutes freeze.DefaultFileName).
+	// Path is the explicit frozen file path; "" when the flag was given
+	// bare (the caller substitutes freeze.DefaultFileName).
 	Path string
 }
 
@@ -75,8 +74,8 @@ func (f *frozenFlag) Decode(ctx *kong.DecodeContext) error {
 }
 
 // frozenEnv carries the injectable environment for frozen loading
-// (tests inject their own lookups; the production defaults are
-// os.Getenv/os.LookupEnv, wired by NewLoadCommand/NewRunCommand).
+// (tests inject their own lookups; production defaults are
+// os.Getenv/os.LookupEnv).
 type frozenEnv struct {
 	// getenv reads environment variables (_GOLOCK_USE_FROZEN_ENV,
 	// _GOLOCK_FILTER and the blobcrypto key _GOLOCK_ENV_KEY).
@@ -89,14 +88,13 @@ type frozenEnv struct {
 // resolveFrozen decides whether frozen loading is active and which
 // file to read (WP E6S3 activation forms):
 //
-//   - --frozen given → active. --frozen=PATH / --frozen PATH selects
-//     the file; the bare flag uses freeze.DefaultFileName
+//   - --frozen given → active; --frozen=PATH / --frozen PATH selects
+//     the file, the bare flag uses freeze.DefaultFileName
 //     (.golock-frozen-env). The flag wins over the env var.
 //   - _GOLOCK_USE_FROZEN_ENV (read when the flag is absent):
 //     unset/empty/0/false → never; 1/true → default path; any other
-//     value → the value is the path (relative to the working
-//     directory). The true/false/0 spellings are case-insensitive,
-//     mirroring _GOLOCK_REDACT_STDOUT.
+//     value → the value is the path. The true/false/0 spellings are
+//     case-insensitive, mirroring _GOLOCK_REDACT_STDOUT.
 func resolveFrozen(flag frozenFlag, env frozenEnv) (path string, active bool) {
 	if flag.Given {
 		if flag.Path != "" {
@@ -116,11 +114,9 @@ func resolveFrozen(flag frozenFlag, env frozenEnv) (path string, active bool) {
 }
 
 // checkFrozenRejections rejects the runtime-resolution inputs when
-// frozen loading is active (§7.1: no schema/.env reading, resolution
-// flags rejected, _GOLOCK_FILTER + frozen → error). sourceFlag names
-// the data-source input for the error message ("positional PATH" for
-// load, "--path" for run); filters are the --filter expressions (run
-// has no --filter flag and passes nil).
+// frozen loading is active (§7.1). sourceFlag names the data-source
+// input for the error message ("positional PATH" for load, "--path"
+// for run); filters are the --filter expressions (run passes nil).
 func checkFrozenRejections(sourceFlag, sourcePath string, filters []string, envFallback string, env frozenEnv) error {
 	switch {
 	case sourcePath != "":
@@ -140,8 +136,7 @@ func checkFrozenRejections(sourceFlag, sourcePath string, filters []string, envF
 // returned config is a synthetic load.Config built from the document
 // (it feeds the E4S2 redaction/scrubbing routes — see frozenConfig);
 // the result is the frozen runtime result with boot overrides applied
-// (freeze.Apply). Any error is hard — the caller must not fall back
-// to runtime resolution (§7.1).
+// (freeze.Apply). Any error is hard — no runtime fallback (§7.1).
 func loadFrozen(path string, env frozenEnv) (*load.Config, resolve.Result, []string, error) {
 	doc, warnings, err := freeze.Read(path, env.getenv)
 	if err != nil {
@@ -175,9 +170,9 @@ func applyFrozenDoc(doc *freeze.Document, env frozenEnv) (*load.Config, resolve.
 // load: the recorded values are raw and resolved value at once, and
 // the recorded isSensitive flags are pinned as explicit decorators
 // (@sensitive / @public) so the sensitivity model reproduces the
-// freeze-time determination (E4S1) without re-reading sources. The
-// root-decorator settings stay empty: the freeze records the
-// per-item outcome, not the root rules.
+// freeze-time determination (E4S1) without re-reading sources. Root-
+// decorator settings stay empty: the freeze records the per-item
+// outcome, not the root rules.
 func frozenConfig(doc *freeze.Document) *load.Config {
 	cfg := &load.Config{
 		CurrentEnv: doc.Settings.CurrentEnv,
