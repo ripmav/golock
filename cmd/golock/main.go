@@ -39,6 +39,9 @@ func main() {
 	// WP E7S1: the scan command (leak prevention: resolved sensitive
 	// values as substrings in the project files).
 	registry.Register(commands.NewScanCommand(os.Stdout, os.Stderr))
+	// WP E7S3: the audit command (code-vs-schema drift: env-var
+	// references in the source code vs the schema keys).
+	registry.Register(commands.NewAuditCommand(os.Stdout, os.Stderr))
 	// WP E8S1: the flatten command (structural @import-graph flatten
 	// into one directory; no value resolution, no plugin execution).
 	registry.Register(commands.NewFlattenCommand(os.Stdout, os.Stderr))
