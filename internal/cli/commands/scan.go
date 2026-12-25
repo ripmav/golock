@@ -25,18 +25,23 @@ import (
 )
 
 // The scan command (WP E7S1, Funktionsanalyse §7.4 leak prevention)
-// resolves the env graph, collects every resolved sensitive STRING value
-// and searches the project files for those values as substrings, so a
-// secret is caught before it is committed: exit 0 = clean, exit 1 = leak
-// found (CI gate).
+// resolves the env graph, collects every resolved sensitive STRING
+// value and searches the project files for those values as substrings,
+// so a secret is caught before it is committed: exit 0 = clean, exit 1
+// = leak found (CI gate). In --staged mode the STAGED (index) bytes are
+// searched, not the working-tree files: the commit records the index,
+// so the gate must check the index even when the working tree diverged
+// from it after `git add` (bug round 1, finding 1).
 //
 // Every report line carries the offending line REDACTED (the §6.2 mask
 // of internal/sensitivity through the E4S2 scrubbing route); the raw
 // secret never reaches stdout or stderr. Unencrypted frozen env
 // artifacts (`.golock-frozen-env`, WP E6S2) are flagged by name, their
-// contents are never printed. scan is read-only on disk: it never
-// modifies project files (the golock() resolver is wired without the
-// prompt/write-back flow).
+// contents are never printed. The scan action is read-only on disk: it
+// never modifies project files (the golock() resolver is wired without
+// the prompt/write-back flow). The distinct --install-hook action
+// (WP E7S2, scan_hook.go) writes the repo's pre-commit hook — never a
+// project file — and runs no scan.
 
 // ScanArgs are the flags of the scan command (WP E7S1).
 type ScanArgs struct {
@@ -47,10 +52,22 @@ type ScanArgs struct {
 	// paths bypass all filters); mutually exclusive with
 	// --staged/--include-ignored.
 	Paths []string `arg:"" optional:"" placeholder:"PATH" help:"Explicit files, directories or globs to scan (default: the files git lists)."`
-	// Staged selects `git diff --cached` — the pre-commit-gate mode
-	// (E7S2).
-	Staged         bool `name:"staged" help:"Scan only the files staged for the next commit."`
+	// Staged restricts the selection to the files staged for the next
+	// commit (git diff --cached), the pre-commit-gate mode (E7S2). The
+	// STAGED bytes of those files are scanned, not the working-tree
+	// copies: the working tree can diverge from the index after
+	// `git add` (cleaned or removed without re-staging), and the commit
+	// records the index content — reading the working tree would let a
+	// staged secret land (bug round 1, finding 1).
+	Staged bool `name:"staged" help:"Scan only the files staged for the next commit."`
+	// IncludeIgnored adds the git-ignored files to the selection.
 	IncludeIgnored bool `name:"include-ignored" help:"Also scan the git-ignored files."`
+	// InstallHook installs the git pre-commit hook that runs the leak
+	// scan (WP E7S2): write/append the marked block into the repo's
+	// hooks directory (core.hooksPath/worktree-aware), or print the
+	// husky/lefthook integration instructions. This action runs no
+	// scan and is mutually exclusive with the selection flags.
+	InstallHook bool `name:"install-hook" help:"Install a git pre-commit hook running 'golock scan --staged' (this action runs no scan)."`
 }
 
 // scanEnv carries the injectable dependencies of the scan command
@@ -58,8 +75,19 @@ type ScanArgs struct {
 // the production defaults.
 type scanEnv struct {
 	gitPaths func(args []string) ([]string, error)
-	// lookupEnv replaces the resolver's process-environment lookup (the
-	// highest resolution layer).
+	// stagedReader opens a STREAM over the STAGED (index) bytes of one
+	// repo-relative selection path — exactly the content the next
+	// commit records for it. The bytes must be consumed as a stream,
+	// never fully buffered (bounded memory, bug round 2, finding 1):
+	// the caller reads until it stops (EOF, or the binary-skip probe)
+	// and Closes the reader — Close drains the rest of the stream and
+	// waits for the producer, so a git failure surfaces as the Close
+	// error. --staged scans these bytes instead of the working-tree
+	// file (bug round 1, finding 1). The zero value selects the
+	// production reader (gitStagedReader).
+	stagedReader func(path string) (io.ReadCloser, error)
+	// lookupEnv replaces the process-environment lookup used by the
+	// resolver (process.env is the highest resolution layer).
 	lookupEnv func(string) (string, bool)
 }
 
@@ -71,6 +99,9 @@ func NewScanCommand(stdout, stderr io.Writer) *cli.Command {
 func newScanCommand(stdout, stderr io.Writer, env scanEnv) *cli.Command {
 	if env.gitPaths == nil {
 		env.gitPaths = gitPaths
+	}
+	if env.stagedReader == nil {
+		env.stagedReader = gitStagedReader
 	}
 	if env.lookupEnv == nil {
 		env.lookupEnv = os.LookupEnv
@@ -106,6 +137,16 @@ const (
 )
 
 func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
+	if sa.InstallHook {
+		// --install-hook is a distinct action (WP E7S2): it installs
+		// the hook and runs no scan, so the selection flags would be
+		// silently ignored — reject the combination instead (the same
+		// posture as the mutually exclusive selection flags).
+		if sa.Staged || sa.IncludeIgnored || len(sa.Paths) > 0 {
+			return errors.New("scan: --install-hook installs the hook without scanning; --staged/--include-ignored/PATH arguments cannot be combined with it")
+		}
+		return installScanHook(stdout)
+	}
 	if err := applyCacheFlags(&sa.CacheFlags, stderr, os.Getenv); err != nil {
 		return err
 	}
@@ -132,7 +173,33 @@ func runScan(sa *ScanArgs, stdout, stderr io.Writer, env scanEnv) error {
 	scanned, binary := 0, 0
 	for _, path := range files {
 		flagUnencryptedFrozenFile(path, stderr)
-		bin, err := scanFileForLeaks(path, &set, &findings)
+		var bin bool
+		var err error
+		if sa.Staged {
+			// --staged scans the STAGED bytes, not the working tree:
+			// the selection lists index entries and the commit records
+			// the index content, so reading the working tree would miss
+			// a secret whose staged copy diverged after `git add`
+			// (cleaned or removed without re-staging) — the gate's core
+			// promise is "exit 1 blocks the commit" (bug round 1,
+			// finding 1).
+			// The blob streams through a reader and is NEVER buffered
+			// whole: a huge staged asset must not balloon the hook's
+			// memory into an OOM kill (bug round 2, finding 1).
+			var staged io.ReadCloser
+			staged, err = env.stagedReader(path)
+			if err == nil {
+				bin, err = scanContentForLeaks(path, staged, &set, &findings)
+				// Close drains whatever the scan stopped early (the
+				// binary-skip probe) and surfaces a git failure; a
+				// mid-stream read error already outranks it.
+				if closeErr := staged.Close(); err == nil {
+					err = closeErr
+				}
+			}
+		} else {
+			bin, err = scanFileForLeaks(path, &set, &findings)
+		}
 		if err != nil {
 			// An unreadable file is a warning, not a scan failure: the
 			// gate reports what it could check.
@@ -247,6 +314,69 @@ func scanSelectionArgs(sa *ScanArgs) (string, [][]string) {
 	}
 }
 
+// gitStagedReader opens a STREAM over the STAGED (index) bytes of one
+// repo-relative selection path: `git cat-file blob :./<path>` returns
+// exactly the blob the next commit records for that path — the working
+// tree is never consulted (bug round 1, finding 1). The blob is NOT
+// buffered: the command's StdoutPipe is handed to the scanner
+// directly, so a multi-GB staged asset is scanned with bounded memory
+// instead of ballooning into an OOM kill (bug round 2, finding 1).
+// The `./` prefix makes the index lookup cwd-relative, matching the
+// --relative selection (a plain `:<path>` resolves from the repository
+// top-level; probed on git 2.47.3). A path that left the index between
+// the selection and this read fails when the producer exits — the
+// caller reports that as a warning, like an unreadable file.
+func gitStagedReader(path string) (io.ReadCloser, error) {
+	cmd := exec.Command("git", "cat-file", "blob", ":./"+path)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &stagedBlobStream{stdout: stdout, cmd: cmd, stderr: &stderr}, nil
+}
+
+// stagedBlobStream is the io.ReadCloser over one `git cat-file`
+// stdout pipe: Read serves the streamed blob bytes; Close terminates
+// the producer safely. The caller MUST Close the reader even when it
+// stopped reading early (the binary-skip probe reads only the first
+// binaryProbeLen bytes).
+type stagedBlobStream struct {
+	stdout io.ReadCloser
+	cmd    *exec.Cmd
+	stderr *bytes.Buffer
+}
+
+// Read serves the next bytes of the staged blob from the git pipe.
+func (s *stagedBlobStream) Read(p []byte) (int, error) {
+	return s.stdout.Read(p)
+}
+
+// Close terminates the stream: it drains the pipe to EOF, closes it
+// and waits for git. The drain comes first so the producer cannot
+// block forever writing into a full pipe when the consumer stopped
+// early (Wait must not see an undrained StdoutPipe), and the Wait
+// result surfaces a failed `git cat-file` AFTER the stream ended —
+// with git's stderr, like the buffered reader it replaced. Close is
+// safe on an already fully-read stream (drain is a no-op then).
+func (s *stagedBlobStream) Close() error {
+	_, _ = io.Copy(io.Discard, s.stdout)
+	_ = s.stdout.Close()
+	if err := s.cmd.Wait(); err != nil {
+		if msg := strings.TrimSpace(s.stderr.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+// gitPaths runs git with args and returns the NUL-separated paths it
+// printed.
 func gitPaths(args []string) ([]string, error) {
 	cmd := exec.Command("git", args...)
 	var stdout, stderr bytes.Buffer
@@ -364,16 +494,28 @@ func distinctFiles(findings []scanFinding) int {
 	return len(slices.Compact(names))
 }
 
-// scanFileForLeaks searches one file for the secrets of set and appends
-// one finding per leaking line; it reports whether the file was skipped
-// as binary (detection reads only the first binaryProbeLen bytes).
+// scanFileForLeaks searches one working-tree file for the secrets of
+// set and appends one finding per leaking line (the non-staged
+// selection modes). It returns whether the file was skipped as binary
+// and a read error.
 func scanFileForLeaks(path string, set *scanSet, findings *[]scanFinding) (binary bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	r := bufio.NewReaderSize(f, scanReadBuffer)
+	return scanContentForLeaks(path, f, set, findings)
+}
+
+// scanContentForLeaks searches one file's CONTENT for the secrets of
+// set and appends one finding per leaking line; path names the file in
+// the findings — the repo-relative selection path (never a temp or
+// snapshot path; the --staged reader hands over the staged bytes
+// directly, bug round 1, finding 1). It returns whether the content was
+// skipped as binary; binary detection reads only the first
+// binaryProbeLen bytes.
+func scanContentForLeaks(path string, content io.Reader, set *scanSet, findings *[]scanFinding) (binary bool, err error) {
+	r := bufio.NewReaderSize(content, scanReadBuffer)
 	head, peekErr := r.Peek(binaryProbeLen)
 	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
 		return false, peekErr

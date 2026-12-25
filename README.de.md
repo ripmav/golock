@@ -103,7 +103,7 @@ API_KEY=golock("API-Key eingeben")
 | `reveal [<path>]` | Sensible verschlüsselte Werte entschlüsseln ausgeben. |
 | `lock` | Session invalidieren (No-Op auf dem File-Backend). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
-| `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`). |
+| `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`; `--install-hook` installiert den Pre-Commit-Hook). |
 | `flatten [<path>]` | Den `@import`-Graphen strukturell in ein Verzeichnis flatten (`--out-dir`, `--include-local`; keine Wertauflösung). |
 | `codegen [--path PFAD]` | Führt die Codegen-Dekoratoren (`@generateGoEnv`, `@generateTsTypes`, `@generatePythonEnv`, `@generateRustEnv`, `@generatePhpEnv`, `@generateJavaEnv`, `@generateCsharpEnv`, `@generatePwshEnv`) aus den Schema-Headern aus und schreibt die erzeugten Dateien (nur Schema-Definitionen; Keys nur in `.env` werden ignoriert + gemeldet). |
 | `typegen` | Veralteter Alias von `codegen` (warnt). |

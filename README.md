@@ -103,7 +103,7 @@ API_KEY=golock("Enter API key")
 | `reveal [<path>]` | Decrypt and print a config's sensitive encrypted values. |
 | `lock` | Invalidate the session (no-op on the file backend). |
 | `freeze [<path>]` | Resolve the env graph at build time + write the frozen artifact. |
-| `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`). |
+| `scan [<paths> …]` | Search the project files for resolved sensitive values (exit 1 on a leak; `--staged`, `--include-ignored`; `--install-hook` installs the pre-commit hook). |
 | `flatten [<path>]` | Flatten the `@import` graph structurally into one directory (`--out-dir`, `--include-local`; no value resolution). |
 | `codegen [--path PATH]` | Run the codegen decorators (`@generateGoEnv`, `@generateTsTypes`, `@generatePythonEnv`, `@generateRustEnv`, `@generatePhpEnv`, `@generateJavaEnv`, `@generateCsharpEnv`, `@generatePwshEnv`) from the schema headers and write the generated files (schema definitions only; keys only in `.env` are ignored + reported). |
 | `typegen` | Deprecated alias of `codegen` (warns). |

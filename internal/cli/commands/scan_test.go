@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ripmav/golock/internal/blobcrypto"
 	"github.com/ripmav/golock/internal/cli"
@@ -53,7 +55,8 @@ func runScanCmd(t *testing.T, env scanEnv, args ...string) (code int, stdout, st
 			gitCalls = append(gitCalls, args)
 			return gitPaths(args)
 		},
-		lookupEnv: env.lookupEnv,
+		stagedReader: env.stagedReader,
+		lookupEnv:    env.lookupEnv,
 	}))
 	code = cli.New(reg).Run(args, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String(), gitCalls
@@ -760,6 +763,322 @@ func TestScanGitignoreRespected(t *testing.T) {
 		}
 		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
 	})
+}
+
+func TestScanStagedScansStagedBytes(t *testing.T) {
+	// Bug round 1, finding 1 (MED): --staged must scan the STAGED
+	// (index) bytes, not the working-tree copies of the index-listed
+	// file names. The working tree can diverge from the index after
+	// `git add` (cleaned or removed WITHOUT re-staging), and the commit
+	// records the INDEX content — the gate (the pre-commit hook runs
+	// `golock scan --staged`) must catch the staged secret in both drift
+	// shapes. No-drift behavior is unchanged: staged bytes == working
+	// tree ⇒ the same report as the old working-tree read.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available:", err)
+	}
+	// newRepo builds a fresh git fixture (identity + empty init commit)
+	// with the secret .env and chdirs into it; each subtest gets its own
+	// repo so the staged sets stay independent.
+	newRepo := func(t *testing.T) (string, func(args ...string)) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN="+scanSecretValue+"\n"), 0o644); err != nil {
+			t.Fatalf("write .env: %v", err)
+		}
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, out)
+			}
+		}
+		git("init", "-q", ".")
+		git("config", "user.email", "test@example.com")
+		git("config", "user.name", "golock-test")
+		git("commit", "-q", "--allow-empty", "-m", "init")
+		t.Chdir(dir)
+		return dir, git
+	}
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	// env uses the REAL git selection AND the real staged reader (the
+	// zero-value stagedReader default): the drift behavior needs both.
+	env := scanEnv{gitPaths: gitPaths, lookupEnv: func(string) (string, bool) { return "", false }}
+
+	t.Run("staged secret with a cleaned working-tree copy blocks", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "leak.txt"), "leak "+scanSecretValue+"\n")
+		git("add", "leak.txt")
+		// Diverge WITHOUT re-staging: the working-tree copy is clean,
+		// the index still holds the secret (the old working-tree read
+		// would find nothing and exit 0 here).
+		write(t, filepath.Join(dir, "leak.txt"), "clean content\n")
+		if got := hookReadFile(t, filepath.Join(dir, "leak.txt")); !strings.Contains(got, "clean") {
+			t.Fatalf("fixture broken: the working tree is not clean (%q)", got)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the STAGED secret must block; stderr: %s)", code, stderr)
+		}
+		// The finding names the repo-relative path (never a temp path —
+		// the report reads the staged blob directly, there is no
+		// snapshot to map back from).
+		if !strings.Contains(stdout, "leak.txt:1:6") {
+			t.Errorf("stdout lacks the staged finding with the repo-relative path:\n%s", stdout)
+		}
+		if strings.Contains(stdout, dir) {
+			t.Errorf("stdout reports a non-repo-relative path:\n%s", stdout)
+		}
+		if !strings.Contains(stderr, "1 leak(s)") {
+			t.Errorf("stderr = %q, want the one-leak summary", stderr)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
+	t.Run("staged-added file removed from the working tree blocks", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "secret.txt"), "secret "+scanSecretValue+"\n")
+		git("add", "secret.txt")
+		// `git add secret.txt && rm secret.txt`: the staged-added file is
+		// listed, but the working-tree copy is gone — the old os.Open
+		// failed, runScan warned and exited 0, and the commit created the
+		// file from the index WITH the secret.
+		if err := os.Remove(filepath.Join(dir, "secret.txt")); err != nil {
+			t.Fatalf("remove secret.txt: %v", err)
+		}
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (the staged blob is readable even though the working-tree file is gone; stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, "secret.txt:1:8") {
+			t.Errorf("stdout lacks the staged finding:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+
+	t.Run("no drift: a clean staged set with a dirty untracked file stays clean", func(t *testing.T) {
+		// The E7S1 no-drift contract: the selection lists only the staged
+		// files, and staged bytes == working tree ⇒ the same result as
+		// the old working-tree read.
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "clean.txt"), "nothing to see\n")
+		git("add", "clean.txt")
+		write(t, filepath.Join(dir, "unstaged.txt"), "leak "+scanSecretValue+"\n")
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		assertScanClean(t, code, stdout, stderr, scanSecretValue)
+		if strings.Contains(stdout, "unstaged.txt") {
+			t.Errorf("stdout scanned the unstaged file:\n%s", stdout)
+		}
+	})
+
+	t.Run("no drift: a staged secret without divergence is caught as before", func(t *testing.T) {
+		dir, git := newRepo(t)
+		write(t, filepath.Join(dir, "leak.txt"), "leak "+scanSecretValue+"\n")
+		git("add", "leak.txt")
+		// No divergence: the staged blob and the working-tree file are
+		// identical — the report must be the one E7S1 always produced.
+		code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1 (stderr: %s)", code, stderr)
+		}
+		if !strings.Contains(stdout, "leak.txt:1:6: API_TOKEN:") {
+			t.Errorf("stdout lacks the unchanged no-drift report:\n%s", stdout)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+}
+
+func TestGitStagedReaderStreamsBlob(t *testing.T) {
+	// Bug round 2, finding 1 (LOW): the staged reader must NOT buffer
+	// the whole blob — a multi-GB staged asset must be scanned with
+	// bounded memory (E7S1's streaming design), never ballooning the
+	// pre-commit hook into an OOM kill. These subtests pin the
+	// streaming contract of the production reader against a fake git
+	// that produces blobs in a controlled way:
+	// (a) the reader is handed over BEFORE the producer finished
+	// (the old implementation ran `git cat-file` into a bytes.Buffer
+	// and blocked until EOF — full residency before the scan),
+	// (b) Close on a partially-read stream drains it without hanging
+	// (the binary-skip probe stops after the first 8 KiB; an
+	// undrained pipe would block the producer and Wait forever),
+	// (c) a failed `git cat-file` surfaces after the stream, with
+	// git's stderr (the fail-open warning posture).
+	shimDir := t.TempDir()
+	marker := filepath.Join(shimDir, "produced.done")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" != \"cat-file\" ]; then exit 1; fi\n" +
+		"case \"$3\" in\n" +
+		"*fail.txt)\n" +
+		"	echo \"fatal: not a valid object name\" >&2\n" +
+		"	exit 128\n" +
+		"	;;\n" +
+		"*fast.txt)\n" +
+		"	dd if=/dev/zero bs=1048576 count=16 2>/dev/null\n" +
+		"	exit 0\n" +
+		"	;;\n" +
+		"esac\n" +
+		// Fail fast on unknown paths — a mistyped case pattern must
+		// not silently stream the slow blob.
+		"case \"$3\" in\n" +
+		"*big.txt) ;;\n" +
+		"*) exit 1 ;;\n" +
+		"esac\n" +
+		"i=0\n" +
+		"while [ \"$i\" -lt 8 ]; do\n" +
+		"	dd if=/dev/zero bs=65536 count=16 2>/dev/null\n" +
+		"	sleep 0.5\n" +
+		"	i=$((i+1))\n" +
+		"done\n" +
+		"touch '" + marker + "'\n" +
+		"exit 0\n"
+	shim := filepath.Join(shimDir, "git")
+	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const slowBlobBytes = 8 * 65536 * 16 // 8 MiB, streamed in 8 slow chunks
+
+	t.Run("the reader streams: it returns before the blob is produced", func(t *testing.T) {
+		rc, err := gitStagedReader("big.txt")
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		// Deterministic anti-buffering pin: the producer signals only
+		// AFTER its last chunk — a whole-blob reader cannot return
+		// here at all (it would block until the stream ended).
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("the reader returned only after the whole blob was produced (buffered, not streamed)")
+		}
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read blob: %v", err)
+		}
+		if closeErr := rc.Close(); closeErr != nil {
+			t.Fatalf("Close: %v", closeErr)
+		}
+		if len(data) != slowBlobBytes {
+			t.Errorf("blob = %d bytes, want %d (the stream must carry the whole blob)", len(data), slowBlobBytes)
+		}
+	})
+
+	t.Run("Close drains a partially-read stream without hanging", func(t *testing.T) {
+		// The binary-skip shape: the scanner stops after the probe
+		// while the producer is still blocked writing the rest into
+		// the pipe — Close must drain it so Wait cannot hang.
+		rc, err := gitStagedReader("fast.txt") // 16 MiB, produced at once
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		head := make([]byte, binaryProbeLen)
+		if _, err := io.ReadFull(rc, head); err != nil {
+			t.Fatalf("read probe head: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- rc.Close() }()
+		select {
+		case closeErr := <-done:
+			if closeErr != nil {
+				t.Fatalf("Close: %v", closeErr)
+			}
+		case <-time.After(60 * time.Second):
+			t.Fatal("Close hung: the undrained pipe blocked the producer")
+		}
+	})
+
+	t.Run("a failed cat-file surfaces from Close with git's stderr", func(t *testing.T) {
+		rc, err := gitStagedReader("fail.txt")
+		if err != nil {
+			t.Fatalf("gitStagedReader: %v", err)
+		}
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read blob: %v", err)
+		}
+		if len(data) != 0 {
+			t.Errorf("blob = %q, want empty", data)
+		}
+		closeErr := rc.Close()
+		if closeErr == nil {
+			t.Fatal("Close = nil, want the git failure")
+		}
+		if !strings.Contains(closeErr.Error(), "not a valid object name") {
+			t.Errorf("Close error = %q, want git's stderr in it", closeErr)
+		}
+	})
+
+	t.Run("runScan skips a streamed binary blob without hanging", func(t *testing.T) {
+		// The end-to-end drain path: the binary probe stops after the
+		// first 8 KiB while the (slow) producer keeps writing — the
+		// scan must finish with the binary-skip stat instead of
+		// deadlocking on the pipe or buffering the blob.
+		scanProject(t, "API_TOKEN="+scanSecretValue+"\n", nil)
+		code, stdout, stderr, _ := runScanCmd(t, scanTestEnv("big.txt"), "scan", "--staged")
+		if code != 0 {
+			t.Errorf("exit code = %d, want 0 (stdout: %s)", code, stdout)
+		}
+		if !strings.Contains(stderr, "1 binary file(s) skipped") {
+			t.Errorf("stderr = %q, want the binary-skip stat", stderr)
+		}
+		assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
+	})
+}
+
+func TestScanStagedScansLargeStagedBlob(t *testing.T) {
+	// Bug round 2, finding 1: the streamed staged reader keeps the
+	// E7S1 result contract for blobs far beyond any buffer — an
+	// 8 MiB staged file with the secret on its LAST line is found
+	// (correct line number, redacted), the scan neither hangs nor
+	// needs the blob resident (the streaming pin itself is
+	// TestGitStagedReaderStreamsBlob).
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available:", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_TOKEN="+scanSecretValue+"\n"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v (%s)", strings.Join(args, " "), err, out)
+		}
+	}
+	git("init", "-q", ".")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "golock-test")
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	var blob strings.Builder
+	filler := strings.Repeat("x", 1023) + "\n"
+	for range 8192 {
+		blob.WriteString(filler)
+	}
+	blob.WriteString("leak " + scanSecretValue + "\n")
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(blob.String()), 0o644); err != nil {
+		t.Fatalf("write big.txt: %v", err)
+	}
+	git("add", "big.txt")
+	t.Chdir(dir)
+	env := scanEnv{gitPaths: gitPaths, lookupEnv: func(string) (string, bool) { return "", false }}
+	code, stdout, stderr, _ := runScanCmd(t, env, "scan", "--staged")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (the secret on the last line of an 8 MiB blob; stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "big.txt:8193:6: API_TOKEN:") {
+		t.Errorf("stdout lacks the finding on the blob's last line:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "1 leak(s) in 1 file(s)") {
+		t.Errorf("stderr = %q, want the one-leak summary", stderr)
+	}
+	assertNoSecrets(t, []string{scanSecretValue}, stdout, stderr)
 }
 
 func TestEachScanLine(t *testing.T) {
