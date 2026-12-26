@@ -45,9 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
 ```
 
 Das Skript ist POSIX-sh und gibt einen PATH-Hinweis aus, wenn das
-Zielverzeichnis nicht im PATH liegt. **Windows:** `golock-windows-<arch>.exe`
-von der [Releases-Seite](https://github.com/ripmav/golock/releases) laden
-und in den PATH legen (das Installationsskript ist bewusst nur für
+Zielverzeichnis nicht im PATH liegt. **Windows:** das Archiv
+`golock_<version>_windows_<arch>.zip` von der
+[Releases-Seite](https://github.com/ripmav/golock/releases) laden, `golock.exe`
+daraus in den PATH legen (das Installationsskript ist bewusst nur für
 POSIX-Systeme).
 
 Aus dem Quellcode (benötigt Go ≥ 1.27.5):
@@ -238,10 +239,11 @@ go test ./...         # Tests (ohne -race; CI fährt es)
 go vet ./...          # Statik
 ```
 
-Die Version wird zur Build-Zeit injiziert:
+Die Version wird zur Build-Zeit injiziert (der Release-Pfad leitet sie aus
+dem Git-Tag ab und streift das führende `v`: Tag `v0.1.0` wird zu `0.1.0`):
 
 ```bash
-go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=v0.1.0" ./cmd/golock
+go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=0.1.0" ./cmd/golock
 ```
 
 ## Lizenz

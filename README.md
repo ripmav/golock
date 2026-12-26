@@ -45,9 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
 ```
 
 The script is POSIX sh and prints a PATH hint when the bindir is not on
-your PATH. **Windows:** download `golock-windows-<arch>.exe` from the
-[releases page](https://github.com/ripmav/golock/releases) and put it on
-your PATH (the install script is POSIX-only by design).
+your PATH. **Windows:** download the `golock_<version>_windows_<arch>.zip`
+archive from the [releases page](https://github.com/ripmav/golock/releases),
+take `golock.exe` out of it and put it on your PATH (the install script is
+POSIX-only by design).
 
 From source (requires Go ≥ 1.27.5):
 
@@ -234,10 +235,11 @@ go test ./...         # tests (without -race; CI runs it)
 go vet ./...          # static analysis
 ```
 
-The version is injected at build time:
+The version is injected at build time (the release path derives it from the
+git tag, stripping the leading `v`: tag `v0.1.0` renders as `0.1.0`):
 
 ```bash
-go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=v0.1.0" ./cmd/golock
+go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=0.1.0" ./cmd/golock
 ```
 
 ## License

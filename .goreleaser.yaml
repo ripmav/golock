@@ -1,0 +1,60 @@
+version: 2
+
+builds:
+  - id: golock
+    main: ./cmd/golock
+    binary: golock
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/ripmav/golock/internal/cli.Version={{ .Version }} # tag v0.1.0 renders 0.1.0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: golock
+    ids:
+      - golock
+    # Pinned deterministic naming — install.sh constructs these exact filenames.
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  # Git-based Conventional-Commits changelog (CI checks out with fetch-depth: 0).
+  sort: asc
+  groups:
+    - title: Features
+      regexp: "^feat"
+      order: 0
+    - title: Bug Fixes
+      regexp: "^fix"
+      order: 1
+    - title: Other
+      order: 999
+
+release:
+  # Re-run idempotency (E12S1): replace name-colliding assets on re-publish.
+  replace_existing_artifacts: true
+  github:
+    owner: ripmav
+    name: golock

@@ -115,13 +115,18 @@ ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 - **Build/CI:** PR checks in [.github/workflows/test.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/test.yml):
   `go fix -diff`, `gofmt -l`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race -count=1`.
 - **Release:** [.github/workflows/release.yml](https://github.com/ripmav/golock/blob/main/.github/workflows/release.yml)
-  (WP E12S1): a `v*` tag push builds six static cross-compiled binaries (linux/darwin/windows × amd64/arm64;
-  `CGO_ENABLED=0`, `-trimpath`, version injected via `-ldflags -X ...cli.Version=<tag>`) plus `SHA256SUMS` and
-  publishes them as a GitHub Release; `workflow_dispatch` runs the same build as a dry-run (workflow artifacts
-  only, no release) — the pre-first-tag verification path.
+  + [.goreleaser.yaml](https://github.com/ripmav/golock/blob/main/.goreleaser.yaml) (WP E12S4, replacing the
+  hand-rolled E12S1 pipeline): a `v*` tag push runs pinned goreleaser (v2.20.7; the CI download is verified
+  against goreleaser's own published `checksums.txt`), which builds six static targets
+  (linux/darwin/windows × amd64/arm64; `CGO_ENABLED=0`, `-trimpath`, version injected via
+  `-ldflags -X ...cli.Version={{ .Version }}` — tag `v0.1.0` renders as `0.1.0`) and publishes
+  tar.gz/zip archives (`golock_<version>_<os>_<arch>`) + `checksums.txt` + an auto-changelog from
+  Conventional Commits as a GitHub Release; `workflow_dispatch` runs `goreleaser release --snapshot`
+  (nothing published; workflow artifacts only) — the pre-first-tag verification path.
 - **Install & completion:** [install.sh](https://github.com/ripmav/golock/blob/main/install.sh) (WP E12S2; POSIX sh,
-  curl-pipe): resolves the latest release via GitHub's `releases/latest` redirect (no API token), verifies
-  SHA256SUMS, installs atomically and idempotently (bindir: `/usr/local/bin` when writable, else `$HOME/.local/bin`,
+  curl-pipe): resolves the latest release via GitHub's `releases/latest` redirect (no API token), downloads the
+  per-platform goreleaser archive, verifies it against the release `checksums.txt` (WP E12S4), extracts the
+  binary and installs atomically and idempotently (bindir: `/usr/local/bin` when writable, else `$HOME/.local/bin`,
   `INSTALL_DIR` override); `golock complete <shell>` generates zsh/bash/fish/powershell completion scripts from the
   kong grammar model — hand-rolled, stdlib-only (kong v1.17.0 has no built-in completion; [ADR 0004](./adr/0004-cli-framework-kong.md)
   correction) — as pure functions in [internal/complete](https://github.com/ripmav/golock/tree/main/internal/complete),
