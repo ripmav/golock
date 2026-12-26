@@ -40,6 +40,21 @@ are documented in [`adr/`](./adr/).
 `--frozen` / `_GOLOCK_USE_FROZEN_ENV` (hard error, no fallback); `__GOLOCK_ENV` blob for serverless
 + nested `run` calls with drift check.
 
+## Migration from varlock
+
+[`internal/migrate`](https://github.com/ripmav/golock/tree/main/internal/migrate) (WP E13S1): the one-time
+in-place converter from a varlock project (`.env.schema` + `.env.*`) to the golock format —
+`golock migrate [--dry-run] [dir]`. The varlock side is read-only and clean-room (ADR 0002): the golock
+grammar (`internal/envspec`) is tried first with a dedicated varlock reader inside the package as the
+fallback — the golock parser is never loosened. Encrypted `varlock("local:…")` values are re-encrypted
+via varlock-CLI mediation (`varlock printenv <KEY> --path <DIR>`, runtime-only, behind an interface with
+a hand-written fake in tests) through the E5 key store, or marked for re-entry (empty value +
+`# TODO(golock-migrate)` comment); `VARLOCK_*/_VARLOCK_*` builtin references are renamed to
+`GOLOCK_*/_GOLOCK_*` (D9). Conversion is verified in memory against the load+resolve pipeline
+(`golock load` semantics, with the recorded criterion-3 tolerance for marked/placeholder items)
+before an atomic per-file commit (temp + rename); any failure leaves the originals untouched.
+Docs: [docs/migration-from-varlock.md](./migration-from-varlock.md).
+
 ## Proxy (credential broker)
 
 [`internal/proxy`](https://github.com/ripmav/golock/tree/main/internal/proxy) (WP E11S1): MITM
