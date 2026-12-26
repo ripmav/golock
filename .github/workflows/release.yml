@@ -41,7 +41,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             -C "$RUNNER_TEMP/bin" goreleaser
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          goreleaser --version
+          "$RUNNER_TEMP/bin/goreleaser" --version
       - name: goreleaser release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,7 +73,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             -C "$RUNNER_TEMP/bin" goreleaser
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          goreleaser --version
+          "$RUNNER_TEMP/bin/goreleaser" --version
       - name: goreleaser release (snapshot — nothing is published)
         run: goreleaser release --snapshot --clean
       - uses: actions/upload-artifact@v4
