@@ -30,6 +30,10 @@ schema format, its own envelopes, its own namespace (`GOLOCK_*`).
   artifact; runtime without CLI, `.env` or resolver credentials.
 - **Blob transport** — `__GOLOCK_ENV` blob (AES-256-GCM) for serverless and
   nested `run` invocations, with drift check.
+- **Migration from varlock** — `golock migrate` converts an existing varlock
+  project (`.env.schema` + `.env.*`) in place: encrypted values are
+  re-encrypted via varlock-CLI mediation or marked for re-entry, `--dry-run`
+  previews every change, and the result passes `golock load`.
 - **Stdlib-first** — deliberately minimal: only `alecthomas/kong` (CLI) and
   `google/uuid` (UUID validation) as dependencies.
 
@@ -82,6 +86,10 @@ golock load
 golock run -- ./myapp
 ```
 
+Coming from varlock? `golock migrate --dry-run .` previews the one-time
+conversion of your `.env.schema` + `.env.*` files — see
+[docs/migration-from-varlock.md](docs/migration-from-varlock.md).
+
 Example `.env.schema`:
 
 ```ini
@@ -123,6 +131,7 @@ API_KEY=golock("Enter API key")
 | `flatten [<path>]` | Flatten the `@import` graph structurally into one directory (`--out-dir`, `--include-local`; no value resolution). |
 | `codegen [--path PATH]` | Run the codegen decorators (`@generateGoEnv`, `@generateTsTypes`, `@generatePythonEnv`, `@generateRustEnv`, `@generatePhpEnv`, `@generateJavaEnv`, `@generateCsharpEnv`, `@generatePwshEnv`) from the schema headers and write the generated files (schema definitions only; keys only in `.env` are ignored + reported). |
 | `typegen` | Deprecated alias of `codegen` (warns). |
+| `migrate [--dry-run] [<dir>]` | One-time conversion of a varlock project directory to the golock format (in place; encrypted values re-encrypted via varlock-CLI mediation or marked for re-entry; verification before commit). |
 | `proxy run <cmd> …` | Run a command under the credential-broker proxy: the child gets placeholders instead of secrets; real values are injected only at the network boundary into verified public TLS hosts (ephemeral in-memory CA, per-host certificates; `--redact`). Records a durable session + audit log; attaches to a running daemon for the directory when one exists. `--sandbox=auto\|sandbox-exec\|docker\|podman` runs the child under an OS-level jail (availability is reported, never assumed — a missing backend is a clear error); `--expose[=ADDR]` exposes the proxy for remote sandboxes via the authenticated WebSocket tunnel; `--persist-ca` persists the CA (key + certificate, 0600) for stable trust across runs — the documented security trade-off vs the ephemeral default. |
 | `proxy start [--path PATH]` | Start the background proxy daemon for a directory (durable session, audit log, standing grants; `--persist-ca`, `--expose[=ADDR]` pass through to the daemon). |
 | `proxy stop [--path PATH]` | Stop the daemon (session ended, state cleaned). |
@@ -223,6 +232,7 @@ Both are clean-room formats — **no** interoperability with varlock.
 |---|---|
 | [docs/spec/env-spec.md](docs/spec/env-spec.md) | Schema format specification. |
 | [docs/varlock-functional-analysis.md](docs/varlock-functional-analysis.md) | Functional analysis of the original (behavioral inspiration). |
+| [docs/migration-from-varlock.md](docs/migration-from-varlock.md) | Migrating a varlock project with `golock migrate`. |
 | [docs/epics.md](docs/epics.md) | Implementation plan (epics/stories). |
 | [docs/adr/](docs/adr/) | Architecture decisions (ADR 0001–0006). |
 | [docs/tenets.md](docs/tenets.md) | Design principles (T1 stdlib-first, T2 latest Go). |
