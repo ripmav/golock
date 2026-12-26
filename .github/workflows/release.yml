@@ -1,44 +1,5 @@
 name: release
 
-# WP E12S4: a thin goreleaser wrapper replacing the hand-rolled E12S1
-# pipeline (six-target matrix build + SHA256SUMS + gh release create/edit).
-#
-#   v* tag push       -> `goreleaser release --clean`: builds the six
-#                        targets, packages archives + checksums.txt +
-#                        auto-changelog (Conventional Commits) and publishes
-#                        the GitHub Release on ripmav/golock (.goreleaser.yaml).
-#   workflow_dispatch -> `goreleaser release --snapshot --clean`: dry-run.
-#                        Snapshot mode implies --skip=announce,publish,validate
-#                        (goreleaser v2.20.7 has no --skip-publish flag — the
-#                        WP's literal flag predates this verification), so
-#                        nothing is published; the release artifacts are
-#                        uploaded as workflow artifacts instead.
-#
-# The dispatch `version` input of the E12S1 workflow is gone: goreleaser
-# derives the version from the repo's git tags (snapshot: latest tag + patch,
-# pre-first-tag: 0.0.1-next), so there is nothing to validate or stamp.
-#
-# goreleaser is pinned to the latest stable at the time of writing
-# (v2.20.7, published 2026-12-25) and the download is verified against
-# goreleaser's own published checksums.txt — same pinning discipline as the
-# golangci-lint pin in test.yml. It is a build/CI tool and stays out of
-# go.mod (T1: kong + google/uuid only).
-#
-# Least privilege (inherited from E12S1, bug round 1, finding 2): artifact
-# upload/download authenticate against the artifact service with the
-# runner-issued ACTIONS_RUNTIME_TOKEN (OIDC), not the workflow GITHUB_TOKEN
-# governed by `permissions:` — so no `actions:` scope is required. The only
-# writer is the tag-push `release` job, which grants itself `contents: write`
-# at job level; `dry-run` only checks out code. (test.yml stays `contents: read`.)
-#
-# Re-run idempotency (E12S1 guarantee, bug round 1, finding 1 — verified
-# against the goreleaser v2.20.7 source, see docs/tasks/E12S4.log.md):
-# goreleaser reuses an existing release for the tag (it updates it rather
-# than 422-failing like `gh release create`), but asset uploads collide on
-# name — `replace_existing_artifacts: true` in .goreleaser.yaml makes
-# name-colliding assets delete-and-replace (the `gh release upload --clobber`
-# equivalent), so re-running after an interrupted publish succeeds.
-
 on:
   push:
     tags: ["v*"]
@@ -48,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  GORELEASER_VERSION: v2.20.7 # pinned latest stable (2026-12-25); bump deliberately
+  GORELEASER_VERSION: v2.20.7 # pinned latest stable; bump deliberately
 
 jobs:
   release:
@@ -56,11 +17,11 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: write # goreleaser publishes the GitHub Release (updates it on re-run; replace_existing_artifacts: true replaces colliding assets) — tag-push path only
+      contents: write # goreleaser publishes the Release (tag-push job only)
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # full history — goreleaser's changelog needs the commit log
+          fetch-depth: 0 # full history for the changelog
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -72,12 +33,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             "$base/goreleaser_Linux_x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/checksums.txt" "$base/checksums.txt"
-          # Integrity: FIRST assert goreleaser's published checksums.txt
-          # actually lists the tarball — sha256sum --ignore-missing -c exits
-          # 0 when the listing has no entry for a local file (nothing to
-          # check), so without this guard a listing that omits the tarball
-          # would silently no-op (bug round 1, finding 3). Then verify the
-          # digest (--ignore-missing: only the downloaded asset is local).
+          # Assert the tarball is listed first: sha256sum --ignore-missing
+          # no-ops when the listing has no entry for it (would verify nothing).
           grep -F "goreleaser_Linux_x86_64.tar.gz" "$RUNNER_TEMP/checksums.txt" >/dev/null ||
             { echo "::error::goreleaser tarball not listed in its checksums.txt" >&2; exit 1; }
           (cd "$RUNNER_TEMP" && sha256sum --ignore-missing -c checksums.txt)
@@ -109,9 +66,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             "$base/goreleaser_Linux_x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/checksums.txt" "$base/checksums.txt"
-          # Same integrity guard as the release job (bug round 1, finding 3):
-          # assert the tarball is listed BEFORE the digest check —
-          # --ignore-missing alone would no-op on a missing entry.
+          # Assert the tarball is listed first (see the release job).
           grep -F "goreleaser_Linux_x86_64.tar.gz" "$RUNNER_TEMP/checksums.txt" >/dev/null ||
             { echo "::error::goreleaser tarball not listed in its checksums.txt" >&2; exit 1; }
           (cd "$RUNNER_TEMP" && sha256sum --ignore-missing -c checksums.txt)

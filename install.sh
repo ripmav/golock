@@ -1,31 +1,19 @@
 #!/bin/sh
-# golock installer (WP E12S2; E12S4: goreleaser archive artifacts).
-#
-# Downloads the latest GitHub Release archive for this OS/architecture
-# (goreleaser artifacts: golock_<version>_<os>_<arch>.tar.gz), verifies it
-# against the release checksums.txt, extracts the binary and installs it
-# atomically into a bindir. Idempotent: re-running replaces the binary cleanly.
+# golock installer — downloads the latest GitHub Release archive for this
+# OS/arch, verifies it against checksums.txt, installs it atomically.
+# Idempotent: re-running replaces the binary.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ripmav/golock/main/install.sh | sh
 #   sh install.sh
 #
 # Environment:
-#   INSTALL_DIR               bindir to install into (default: /usr/local/bin
-#                             when writable, else $HOME/.local/bin)
-#   GOLOCK_RELEASES_BASE_URL  release base URL (default:
-#                             https://github.com/ripmav/golock) — the test
-#                             seam for a stub server
+#   INSTALL_DIR               bindir (default: /usr/local/bin if writable, else $HOME/.local/bin)
+#   GOLOCK_RELEASES_BASE_URL  release base URL (test seam for a stub server)
 #
-# External tools (kept deliberately tiny): sh (POSIX), uname, mktemp, tar
-# (GNU tar spawns gzip for .tar.gz; macOS bsdtar has it built in),
-# curl or wget (one of them), sha256sum or shasum, mv, chmod, rm.
-# The latest release tag is resolved via GitHub's releases/latest redirect
-# (no API token, no jq).
-#
-# Windows is not supported by this script: download the archive
-# golock_<version>_windows_<arch>.zip (it contains golock.exe) manually from
-# https://github.com/ripmav/golock/releases and put golock.exe on your PATH.
+# Requires: sh, uname, mktemp, tar, curl|wget, sha256sum|shasum, mv, chmod, rm.
+# The latest tag is resolved via the releases/latest redirect (no API token).
+# Windows: unsupported — download golock_<version>_windows_<arch>.zip manually.
 
 set -eu
 
