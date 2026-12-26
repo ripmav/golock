@@ -17,12 +17,23 @@ the [functional analysis of the original](./varlock-functional-analysis.md); des
 - **M3 — Ecosystem features** → scan/audit, flatten/codegen, caching, proxy (functional analysis §7.2–§7.4)
 - **M4 — Distribution** → a static binary, release, completion, onboarding (functional analysis §3, §9)
 - **M5 — Backlog** → plugins ((a)+(b) per D4/[ADR 0003](./adr/0003-plugin-strategie.md), E10),
-  hardware encryption backends (hybrid per D6/[ADR 0005](./adr/0005-encryption-backend.md), E14)
-  and the conversion tool varlock → golock (E13; per D1/[ADR 0002](./adr/0002-clean-room-formate.md))
+  hardware encryption backends (hybrid per D6/[ADR 0005](./adr/0005-encryption-backend.md), E14),
+  the conversion tool varlock → golock (E13; per D1/[ADR 0002](./adr/0002-clean-room-formate.md))
+  and IDNA for the `domain` type (E15)
 
 **First delivery per D3 (2026-12-19): M1+M2.** M3 epics afterwards in open priority
-order; M4 (distribution) and the backlog milestone M5 (E10, E13, E14) are not
+order; M4 (distribution) and the backlog milestone M5 (E10, E13, E14, E15) are not
 scheduled in time.
+
+> M5 plan (2026-12-26; user set E10 last, the rest of the order is the orchestrator's choice):
+> 1. [E13S1](#e13s1) — migration tool (clean-room exit path,
+>    D1/[ADR 0002](./adr/0002-clean-room-formate.md));
+> 2. IDNA ADR (T1 exception for `golang.org/x/net/idna` + IDNA2003-vs-2008 profile decision),
+>    then [E15S1](#e15s1);
+> 3. [E14S1](#e14s1) — hybrid hardware backends
+>    (D6/[ADR 0005](./adr/0005-encryption-backend.md));
+> 4. E10S1–E10S4 — plugins last; E10S3 needs the final plugin list and E10S4 a go/no-go
+>    user decision at their start.
 
 > Assumption: golock is built and released with the latest stable Go version
 > (T2, [ADR 0001](./adr/0001-go-latest-stable.md)).
