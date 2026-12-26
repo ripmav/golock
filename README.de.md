@@ -239,10 +239,11 @@ go test ./...         # Tests (ohne -race; CI fährt es)
 go vet ./...          # Statik
 ```
 
-Die Version wird zur Build-Zeit injiziert:
+Die Version wird zur Build-Zeit injiziert (der Release-Pfad leitet sie aus
+dem Git-Tag ab und streift das führende `v`: Tag `v0.1.0` wird zu `0.1.0`):
 
 ```bash
-go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=v0.1.0" ./cmd/golock
+go build -ldflags "-X github.com/ripmav/golock/internal/cli.Version=0.1.0" ./cmd/golock
 ```
 
 ## Lizenz
