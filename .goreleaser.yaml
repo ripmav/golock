@@ -76,6 +76,12 @@ changelog:
       order: 999
 
 release:
+  # Re-run guarantee restored from E12S1 (bug round 1, finding 1): goreleaser
+  # reuses an existing release for the tag (it updates it — no 422), but
+  # asset uploads collide on name; this flag (default false) deletes-and-
+  # replaces name-colliding assets — the `gh release upload --clobber`
+  # equivalent — so an interrupted publish can be safely re-run.
+  replace_existing_artifacts: true
   github:
     owner: ripmav
     name: golock

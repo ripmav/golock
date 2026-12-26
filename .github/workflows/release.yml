@@ -28,10 +28,16 @@ name: release
 # upload/download authenticate against the artifact service with the
 # runner-issued ACTIONS_RUNTIME_TOKEN (OIDC), not the workflow GITHUB_TOKEN
 # governed by `permissions:` — so no `actions:` scope is required. The only
-# writer is the tag-push `release` job (goreleaser creates/updates the
-# GitHub Release; its default replace mode makes re-runs after an interrupted
-# job idempotent), which grants itself `contents: write` at job level;
-# `dry-run` only checks out code. (test.yml stays `contents: read`.)
+# writer is the tag-push `release` job, which grants itself `contents: write`
+# at job level; `dry-run` only checks out code. (test.yml stays `contents: read`.)
+#
+# Re-run idempotency (E12S1 guarantee, bug round 1, finding 1 — verified
+# against the goreleaser v2.20.7 source, see docs/tasks/E12S4.log.md):
+# goreleaser reuses an existing release for the tag (it updates it rather
+# than 422-failing like `gh release create`), but asset uploads collide on
+# name — `replace_existing_artifacts: true` in .goreleaser.yaml makes
+# name-colliding assets delete-and-replace (the `gh release upload --clobber`
+# equivalent), so re-running after an interrupted publish succeeds.
 
 on:
   push:
@@ -50,7 +56,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: write # goreleaser publishes/updates the GitHub Release — tag-push path only
+      contents: write # goreleaser publishes the GitHub Release (updates it on re-run; replace_existing_artifacts: true replaces colliding assets) — tag-push path only
     steps:
       - uses: actions/checkout@v7
         with:
