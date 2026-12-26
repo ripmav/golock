@@ -72,9 +72,14 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             "$base/goreleaser_Linux_x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/checksums.txt" "$base/checksums.txt"
-          # Integrity: the tarball must match goreleaser's published
-          # checksums.txt (--ignore-missing: only the downloaded asset is
-          # present locally; a malformed/absent listing fails loudly).
+          # Integrity: FIRST assert goreleaser's published checksums.txt
+          # actually lists the tarball — sha256sum --ignore-missing -c exits
+          # 0 when the listing has no entry for a local file (nothing to
+          # check), so without this guard a listing that omits the tarball
+          # would silently no-op (bug round 1, finding 3). Then verify the
+          # digest (--ignore-missing: only the downloaded asset is local).
+          grep -F "goreleaser_Linux_x86_64.tar.gz" "$RUNNER_TEMP/checksums.txt" >/dev/null ||
+            { echo "::error::goreleaser tarball not listed in its checksums.txt" >&2; exit 1; }
           (cd "$RUNNER_TEMP" && sha256sum --ignore-missing -c checksums.txt)
           tar -xzf "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             -C "$RUNNER_TEMP/bin" goreleaser
@@ -104,6 +109,11 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             "$base/goreleaser_Linux_x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/checksums.txt" "$base/checksums.txt"
+          # Same integrity guard as the release job (bug round 1, finding 3):
+          # assert the tarball is listed BEFORE the digest check —
+          # --ignore-missing alone would no-op on a missing entry.
+          grep -F "goreleaser_Linux_x86_64.tar.gz" "$RUNNER_TEMP/checksums.txt" >/dev/null ||
+            { echo "::error::goreleaser tarball not listed in its checksums.txt" >&2; exit 1; }
           (cd "$RUNNER_TEMP" && sha256sum --ignore-missing -c checksums.txt)
           tar -xzf "$RUNNER_TEMP/goreleaser_Linux_x86_64.tar.gz" \
             -C "$RUNNER_TEMP/bin" goreleaser
