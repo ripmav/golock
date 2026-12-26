@@ -48,29 +48,26 @@ func runMigrateCmd(t *testing.T, env migrateEnv, args ...string) (code int, stdo
 	return code, outBuf.String(), errBuf.String()
 }
 
-// copyFixture copies a testdata fixture directory into a fresh temp
-// dir (the migration writes in place; testdata stays pristine).
-func copyFixture(t *testing.T, src, dst string) {
+// writeMigrateFixture writes the e2e varlock fixture project into dir.
+// The fixture is built programmatically instead of living in testdata:
+// the repo .gitignore excludes `.env` files ("Schema/Beispiele werden
+// committet"), so a testdata `.env` would silently never reach CI — the
+// house pattern for .env input fixtures is the temp-dir builder (the
+// encrypt command tests do the same; testdata holds the .golden outputs).
+func writeMigrateFixture(t *testing.T, dir string) {
 	t.Helper()
-	err := fs.WalkDir(os.DirFS(src), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		data, rerr := os.ReadFile(filepath.Join(src, p))
-		if rerr != nil {
-			return rerr
-		}
-		if werr := os.MkdirAll(filepath.Join(dst, filepath.Dir(p)), 0o755); werr != nil {
-			return werr
-		}
-		return os.WriteFile(filepath.Join(dst, p), data, 0o644)
-	})
-	if err != nil {
-		t.Fatalf("copy fixture %s: %v", src, err)
-	}
+	cryptotest.WriteFile(t, dir, ".env.schema",
+		"# demo varlock schema (E13S1 migration e2e fixture)\n"+
+			"\n"+
+			"# @public — demo app name\n"+
+			"APP_NAME=golock-demo\n"+
+			"\n"+
+			"# @required — encrypted value lives in .env (winning definition)\n"+
+			"SECRET=\n")
+	cryptotest.WriteFile(t, dir, ".env",
+		"APP_NAME=from-env\n"+
+			"SECRET=varlock(\"local:ZmFrZQ==\")\n"+
+			"HOME_DIR=${VARLOCK_HOME:-/tmp}\n")
 }
 
 // TestMigrateE2EWithGolockLoad is the end-to-end proof of criterion 3
@@ -79,7 +76,7 @@ func copyFixture(t *testing.T, src, dst string) {
 func TestMigrateE2EWithGolockLoad(t *testing.T) {
 	// cryptotest.UseStoreDir uses t.Setenv: no t.Parallel.
 	dir := t.TempDir()
-	copyFixture(t, "testdata/migrate-project", dir)
+	writeMigrateFixture(t, dir)
 	store := cryptotest.StoreWithDefaultKey(t)
 	cryptotest.UseStoreDir(t, store)
 	dec := &fakeMigrateDecryptor{values: map[string]string{"SECRET": "s3cret"}}
@@ -119,7 +116,7 @@ func TestMigrateE2EWithGolockLoad(t *testing.T) {
 func TestMigrateCLIDryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	copyFixture(t, "testdata/migrate-project", dir)
+	writeMigrateFixture(t, dir)
 	before := snapshotDir(t, dir)
 	store := cryptotest.StoreWithDefaultKey(t)
 	dec := &fakeMigrateDecryptor{values: map[string]string{"SECRET": "s3cret"}}
