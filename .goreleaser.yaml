@@ -61,9 +61,12 @@ snapshot:
 
 changelog:
   # Auto-changelog from Conventional Commits (user-approved default):
-  # goreleaser's native changelog parses the repo's conventional commit
-  # prefixes and groups them below.
-  use: github
+  # the git-based generator (the default — no `use:` key needed) parses the
+  # local git log for conventional commit prefixes and groups them below;
+  # CI checks out with fetch-depth: 0, so the full history is present.
+  # (use: github would fetch the same commits via the GitHub API — same
+  # grouping, extra API dependency; use: git chosen deliberately, see
+  # docs/tasks/E12S4.log.md L-7.)
   sort: asc
   groups:
     - title: Features
