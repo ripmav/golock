@@ -42,6 +42,9 @@ snapshot:
 changelog:
   # Git-based Conventional-Commits changelog (CI checks out with fetch-depth: 0).
   sort: asc
+  # Zero-width space after @ keeps decorator names in commit subjects from
+  # becoming GitHub @-mentions (v0.1.0 showed github.com/proxy as contributor).
+  format: '{{ .SHA }} {{ replace .Message "@" "@\u200b" }}'
   groups:
     - title: Features
       regexp: "^feat"
