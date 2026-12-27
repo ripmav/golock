@@ -122,6 +122,11 @@ type Registry struct {
 	builtinTypes     map[string]bool
 	builtinResolvers map[string]bool
 	builtinEmitters  map[string]bool
+	// activation is the current load's activation (E10S3): the load
+	// wiring records it via SetActivation after instantiation;
+	// instance-aware resolver contributions registered through this
+	// registry read it during Resolve (SetActivation/Activation).
+	activation *Activation
 }
 
 // NewRegistry returns an empty Registry.

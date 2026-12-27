@@ -219,6 +219,17 @@ and decorator lines (`# @name`). Values support quotes, expansion
 
 Full specification: **[docs/spec/env-spec.md](docs/spec/env-spec.md)**.
 
+## Plugins
+golock ships first-party secret-backend plugins as compiled-in contributions
+(in-binary registry — [ADR 0003](docs/adr/0003-plugin-strategie.md) direction (a):
+no plugin downloads, no `init()` magic). Activate a plugin in the schema with
+`# @plugin(<name>)` plus its init decorator; references then resolve at load time:
+
+- **pass** — the unix [pass](https://passwordstore.org) password store:
+  `pass(<entry>)` reads entries through the `pass` CLI (read-only), with
+  auto-inference of the entry and bounded bulk reads.
+  Details: **[docs/plugins/pass.md](docs/plugins/pass.md)**.
+
 ## Secrets & encryption
 
 Two separate crypto schemes:
