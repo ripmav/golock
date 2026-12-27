@@ -56,3 +56,21 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   whitespace, stdin closed, byte-exact trailing-newline value, builtin registry
   production path). Docs: docs/plugins/onepassword.md + README EN/DE bullets.
   Next: completeness review on this report.
+- L3 (2026-12-27, orchestrator): implementer report received - 2 commits pushed
+  (b8cc2c8 feat, 7e525a0 docs) on base 880643c, tree clean, no PR. Independent gate
+  verification at 7e525a0: go fix/gofmt/vet/lint/vuln clean, go test -count=1 ./... =
+  3147 passed in 27 packages (+68 vs base). ORCHESTRATOR RULINGS on the flagged items:
+  (1) Connect-var stripping (OP_SERVICE_ACCOUNT_TOKEN + OP_CONNECT_HOST/TOKEN stripped
+  from the child env) ACCEPTED - evidence-based (op documents Connect precedence;
+  ambient override = wrong-source delivery), flagged not silently substituted;
+  (2) strict three-component parse KEPT (WP decision 3) - section refs
+  (op://vault/item/section/field) rejected loudly = known limitation + future
+  one-line extension, not implemented now; (3) hasAuth validator refinement ACCEPTED
+  (necessary correction of the bitwarden template - "absent" vs "indirect" conflation
+  would wrongly demand a token for the default app path); (4) --no-newline byte-
+  exactness ACCEPTED (safer trade for newline-ending secrets; fixture-pinned limitation
+  class); (5) Option B batch mechanism (per-unique-ref op read + cache) ACCEPTED - the
+  four-point argument is sound (template substitution vs value fetch + op's own --strict
+  docs; dynamic refs unbatchable; error-location integrity; op run semantics), bounded
+  invocations asserted. External surface verified against 1Password's live public docs.
+  Next: L4 completeness review (fresh review-profile run, static, evidence files).
