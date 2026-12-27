@@ -386,10 +386,14 @@ func TestFindCipherDuplicateTitles(t *testing.T) {
 	if got != "" {
 		t.Errorf("findCipher(%q) = %q, want no cipher id on error", "Gmail", got)
 	}
-	for _, want := range []string{"multiple", "Gmail", "the bw listing"} {
+	for _, want := range []string{"multiple", "Gmail", "the bw listing", "cipher id"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
+	}
+	// The full title is the typed ref here — offering it is a dead end.
+	if strings.Contains(err.Error(), "full title") {
+		t.Errorf("error %q offers the full title, a dead end for duplicate titles", err)
 	}
 	// The cipher id resolves — the effective disambiguation the error
 	// points at.

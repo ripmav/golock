@@ -402,7 +402,7 @@ func findCipher(scope, ref string, ciphers []cipherBrief) (string, error) {
 			names = append(names, c.name)
 		}
 		slices.Sort(names)
-		return "", fmt.Errorf("%q matches multiple cipher titles in %s (%s); use the cipher id or the full title", ref, scope, strings.Join(names, ", "))
+		return "", fmt.Errorf("%q matches multiple cipher titles in %s (%s); use the cipher id (titles may repeat)", ref, scope, strings.Join(names, ", "))
 	}
 }
 
