@@ -142,3 +142,20 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   fixture-knob list updated. Gates green: go fix -diff, gofmt -l (empty), go vet,
   golangci-lint run, govulncheck, go test -count=1 ./... all clean. No new module deps
   (T1). Next: bug re-review r1.
+- L7 (2026-12-27, orchestrator): fix round 1 report received - all 3 items confirmed +
+  fixed: (1) MED redact-after-clip: reordered to redact-then-clip (signatures
+  adapted, reason comment, runOp/redactToken doc comments corrected); boundary wire
+  test TestOpWireTokenRedactedAcrossClipBoundary (20-byte token after 190 filler
+  straddles the cut) - PRE-FIX FAILURE REPRODUCED (stderr ending with a 10-byte token
+  prefix); (a) forEnv wording fixed (names both rejected forms; test pins "forEnv(...)"
+  instead of the ambiguous "sensitive"); (b) stdout-discard regression protection added
+  (fixture knob read_stdout_partial + TestOpWireStdoutDiscardedOnFailure - partial
+  stdout + resolved secret never surface on a failing read). Docs: redaction guarantee
+  reworded to the code's actual order ("the guarantee is now true, not aspirational").
+  2 commits 7744301..ebcda94 (61dd58c fix, ebcda94 docs), no rewrites. Independent gate
+  verification at ebcda94: all gates clean, go test -count=1 ./... = 3149 passed in 27
+  packages (+2). CROSS-BRANCH NOTE (fixer-flagged): bitwarden carries the identical
+  forEnv misclassification wording (bitwarden.go:149) - ORCHESTRATOR RULING: DEFER
+  (a post-review commit on PR #78 would invalidate its review evidence for a cosmetic
+  string; recorded as a follow-up for a future bitwarden touch / batch docs pass).
+  Next: L8 bug re-review r1 (fresh review-profile run; delta = the 2 fix commits).
