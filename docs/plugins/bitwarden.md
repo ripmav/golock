@@ -72,11 +72,15 @@ whitespace cannot be a literal call argument (the parser rejects unquoted
 whitespace in call arguments — the E1S6 limitation the pass plugin shares),
 so pass it through a `$ITEM` reference.
 
-- `<cipher>` is a cipher **id** or a unique item **title**: an exact id match
-  wins, then an exact title match, then every title containing the reference
-  as a case-sensitive substring is a candidate. A **unique** candidate
+- `<cipher>` is a cipher **id** or an item **title**: an exact id match
+  wins; otherwise every title containing the reference as a
+  case-sensitive substring is a candidate. A **unique** candidate
   resolves; several candidates are an error listing them (never guess
   silently); zero candidates are an error. Both name the reference.
+  Titles are NOT unique (duplicated/renamed items are routine), so an
+  exact title is not special-cased: a reference matching several titles
+  is an error even when one matches it exactly — the cipher id is the
+  disambiguation.
 - `<field>` is REQUIRED: `password`, `username`, or a custom field name
   (exact match). A missing field part or an empty component is a loud error
   naming the reference. A field that exists but is empty resolves to the

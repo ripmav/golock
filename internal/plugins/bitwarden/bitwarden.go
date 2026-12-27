@@ -7,10 +7,12 @@
 // Bitwarden plugin is behavioral inspiration only — functional
 // analysis §7.5).
 //
-// <cipher> is a cipher id or a unique item title (exact match first,
-// then a unique case-sensitive substring — the pass plugin's
-// inference convention); <field> is required: password, username or a
-// custom field name. Both backends resolve the SAME reference syntax.
+// <cipher> is a cipher id or an item title (an exact id match wins,
+// then a unique case-sensitive substring match over the titles — the
+// pass plugin's inference convention; titles are not unique, so an
+// exact title is not special-cased); <field> is required: password,
+// username or a custom field name. Both backends resolve the SAME
+// reference syntax.
 //
 // Bulk reads are bounded: the REST access token is fetched once per
 // resolve pass (the plugin's scoped cache — never per value); with
@@ -364,18 +366,16 @@ type cipherBrief struct {
 }
 
 // findCipher maps a reference to a cipher id (decision 3): an exact id
-// match wins, then an exact title match, then every title containing
-// the reference as a case-sensitive substring is a candidate — a
-// unique match resolves, zero or several are loud errors (never guess
-// silently; the pass plugin's inference convention).
+// match wins; otherwise every title containing the reference as a
+// case-sensitive substring is a candidate — a unique match resolves,
+// zero or several are loud errors (never guess silently; the pass
+// plugin's inference convention). Titles are not unique (duplicated or
+// renamed items are routine), so an exact title is deliberately not
+// special-cased: two ciphers titled "Gmail" are several candidates,
+// never a silent first match.
 func findCipher(scope, ref string, ciphers []cipherBrief) (string, error) {
 	for _, c := range ciphers {
 		if c.id == ref {
-			return c.id, nil
-		}
-	}
-	for _, c := range ciphers {
-		if c.name == ref {
 			return c.id, nil
 		}
 	}

@@ -317,6 +317,43 @@ func TestBitwardenWireRESTBulkTokenCached(t *testing.T) {
 	}
 }
 
+// TestBitwardenWireRESTDuplicateTitle: titles are not unique — a
+// reference matching several cipher titles fails the load with the
+// loud ambiguity error listing the candidates, never a silent first
+// match delivering the wrong secret (bug round 1, bug 1).
+func TestBitwardenWireRESTDuplicateTitle(t *testing.T) {
+	wireCredEnv(t)
+	srv := newFakeBitwardenServer(t, map[string][]map[string]any{
+		"org1": {
+			wireCipher("g1", "Gmail", "g1user", "s3cr3t-wire-gmail-1"),
+			wireCipher("g2", "Gmail", "g2user", "s3cr3t-wire-gmail-2"),
+		},
+	})
+	code, stdout, stderr := runPassWireLoad(t, newBitwardenRegistry(t), map[string]string{
+		".env.schema": "# @plugin(bitwarden)\n" +
+			"# @initBitwarden(client_id=$CW_ID, client_secret=$CW_SECRET, server=" + srv.server + ", organization=org1)\n" +
+			"\nEMAIL=bitwarden(Gmail/password)\n",
+	})
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	for _, want := range []string{"multiple", "Gmail", "EMAIL"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	// Neither duplicate's secret may surface: the ambiguity is loud,
+	// never a silent first match.
+	for _, secret := range []string{"s3cr3t-wire-gmail-1", "s3cr3t-wire-gmail-2"} {
+		if strings.Contains(stderr, secret) || strings.Contains(stdout, secret) {
+			t.Errorf("output = %q / %q, must not carry %q", stdout, stderr, secret)
+		}
+	}
+}
+
 // --- acceptance: backend selection + selected-but-unavailable ----------------------
 
 func TestBitwardenWireCLIResolution(t *testing.T) {

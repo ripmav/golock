@@ -365,6 +365,41 @@ func TestFindCipher(t *testing.T) {
 	}
 }
 
+// TestFindCipherDuplicateTitles: titles are not unique — a reference
+// matching several titles (two ciphers titled "Gmail") is the loud
+// ambiguity error listing the candidates, never a silent first match
+// (the exact-title loop used to resolve to the first: wrong-secret
+// delivery; bug round 1, bug 1).
+func TestFindCipherDuplicateTitles(t *testing.T) {
+	t.Parallel()
+	ciphers := []cipherBrief{
+		{id: "g1", name: "Gmail"},
+		{id: "e1", name: "Email"},
+		{id: "g2", name: "Gmail"},
+	}
+	got, err := findCipher("the bw listing", "Gmail", ciphers)
+	if err == nil {
+		t.Fatalf("findCipher(%q) = %q, want the ambiguity error", "Gmail", got)
+	}
+	if got != "" {
+		t.Errorf("findCipher(%q) = %q, want no cipher id on error", "Gmail", got)
+	}
+	for _, want := range []string{"multiple", "Gmail", "the bw listing"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	// The cipher id resolves — the effective disambiguation the error
+	// points at.
+	if id, err := findCipher("the bw listing", "g1", ciphers); err != nil || id != "g1" {
+		t.Errorf("findCipher(%q) = (%q, %v), want (g1, nil)", "g1", id, err)
+	}
+	// A title unique as a substring still resolves.
+	if id, err := findCipher("the bw listing", "Email", ciphers); err != nil || id != "e1" {
+		t.Errorf("findCipher(%q) = (%q, %v), want (e1, nil)", "Email", id, err)
+	}
+}
+
 func TestSecretItemField(t *testing.T) {
 	t.Parallel()
 	empty := ""
