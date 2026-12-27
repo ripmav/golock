@@ -13,6 +13,7 @@ import (
 	"github.com/ripmav/golock/internal/blobcrypto"
 	"github.com/ripmav/golock/internal/cli"
 	"github.com/ripmav/golock/internal/freeze"
+	"github.com/ripmav/golock/internal/plugin"
 )
 
 // The frozen loading tests (WP E6S3) exercise load/run through the
@@ -97,7 +98,7 @@ func runLoadFrozen(t *testing.T, env frozenEnv, args ...string) (code int, stdou
 	t.Helper()
 	var outBuf, errBuf bytes.Buffer
 	reg := cli.NewRegistry()
-	reg.Register(newLoadCommand(&outBuf, &errBuf, env))
+	reg.Register(newLoadCommand(&outBuf, &errBuf, env, plugin.NewRegistry()))
 	code = cli.New(reg).Run(args, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String()
 }

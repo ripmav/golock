@@ -14,8 +14,16 @@ import (
 	"github.com/ripmav/golock/internal/cli"
 	"github.com/ripmav/golock/internal/filter"
 	"github.com/ripmav/golock/internal/load"
+	"github.com/ripmav/golock/internal/plugin"
 	"github.com/ripmav/golock/internal/resolve"
 )
+
+// builtinPlugins is the compiled-in plugin registry of the CLI (E10S2):
+// golock ships no compiled-in plugins yet (the first-party plugins
+// arrive with E10S3 — ADR 0003 direction (a)). The wiring is real
+// regardless: @plugin(...) declarations validate against this registry
+// and fail loudly on unknown names until plugins are registered here.
+var builtinPlugins = plugin.NewRegistry()
 
 // LoadArgs are the flags of the load command (WP E3S2).
 type LoadArgs struct {
@@ -60,14 +68,18 @@ type LoadArgs struct {
 // the selected format; non-fatal load warnings go to stderr. Since E5S4
 // the golock() resolver is wired in (decrypt, prompt, write-back —
 // E5S3); since E6S3 frozen loading replaces runtime resolution
-// (--frozen / _GOLOCK_USE_FROZEN_ENV, no resolver wired in frozen mode).
+// (--frozen / _GOLOCK_USE_FROZEN_ENV, no resolver wired in frozen mode);
+// since E10S2 the plugin activation runs (declaration validation,
+// scoped standardVars warnings, declared resolvers, init instances —
+// the frozen path stays activation-free: plugins are a runtime-
+// resolution feature).
 func NewLoadCommand(stdout, stderr io.Writer) *cli.Command {
-	return newLoadCommand(stdout, stderr, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv})
+	return newLoadCommand(stdout, stderr, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv}, builtinPlugins)
 }
 
 // newLoadCommand builds the load command with injectable dependencies
-// (tests inject their own environment).
-func newLoadCommand(stdout, stderr io.Writer, env frozenEnv) *cli.Command {
+// (tests inject their own environment and plugin registry).
+func newLoadCommand(stdout, stderr io.Writer, env frozenEnv, plugins *plugin.Registry) *cli.Command {
 	if env.getenv == nil {
 		env.getenv = os.Getenv
 	}
@@ -79,7 +91,7 @@ func newLoadCommand(stdout, stderr io.Writer, env frozenEnv) *cli.Command {
 		Help: "Load the env-spec config, resolve its values and print them.",
 		Args: &LoadArgs{},
 		Run: func(args any) error {
-			return runLoad(args.(*LoadArgs), stdout, stderr, env)
+			return runLoad(args.(*LoadArgs), stdout, stderr, env, plugins)
 		},
 	}
 }
@@ -89,7 +101,7 @@ func newLoadCommand(stdout, stderr io.Writer, env frozenEnv) *cli.Command {
 // (freeze.Read + freeze.Apply, boot-key overrides included, synthetic
 // config feeds the redaction routes); any frozen error is hard (no
 // runtime fallback).
-func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
+func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv, plugins *plugin.Registry) error {
 	if err := applyCacheFlags(&la.CacheFlags, stderr, env.getenv); err != nil {
 		return err
 	}
@@ -103,6 +115,9 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 		res resolve.Result
 	)
 	if frozenActive {
+		// E10S2: no plugin activation on the frozen path — the artifact
+		// replaces load+resolve; plugin resolvers ran when the artifact
+		// was built (adoption there arrives with E10S3).
 		if err := checkFrozenRejections("positional PATH", la.Path, la.Filter, la.Env, env); err != nil {
 			return err
 		}
@@ -126,15 +141,39 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 		for _, warning := range cfg.Warnings {
 			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 		}
+		// E10S2 activation: the @plugin(...) declarations and @init...
+		// decorators of the loaded files validate against the compiled
+		// registry — abort-on-error: a failed declaration fails the load
+		// (no partial activation, no half-wired engine).
+		decl, err := plugin.Declare(cfg, plugins)
+		if err != nil {
+			return err
+		}
+		for _, warning := range plugins.StandardVarWarnings(env.lookup, decl.ActiveSet()) {
+			_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning.Message())
+		}
 		cfg, err = applyLoadFilter(cfg, la.Filter, stderr)
 		if err != nil {
 			return err
 		}
-		res, err = resolve.NewEngine(newLockOption(stderr), newCacheOption(&la.CacheFlags)).Resolve(cfg)
+		eng := resolve.NewEngine(newLockOption(stderr), newCacheOption(&la.CacheFlags))
+		if err := decl.ApplyResolvers(eng); err != nil {
+			return err
+		}
+		res, err = eng.Resolve(cfg)
 		if err != nil {
 			// §6.2: resolve errors can quote raw values — scrub secrets
 			// with the *** placeholder.
 			return scrubbedError(cfg, nil, err)
+		}
+		// E10S2: the init decorators' $ITEM references hand the resolved
+		// item values to the plugin instances; the instances exist for
+		// the plugin resolvers (their consumption arrives with the
+		// first-party plugins, E10S3 — the load command validates the
+		// declaration end-to-end and fails loudly on a broken
+		// reference).
+		if _, err := decl.Instantiate(initItemLookup(res, env.lookup)); err != nil {
+			return err
 		}
 	}
 	if la.Agent {
@@ -145,6 +184,21 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv) error {
 		return renderEnv(res, stdout)
 	default: // formatJSON
 		return renderJSON(res, stdout)
+	}
+}
+
+// initItemLookup resolves $ITEM init-argument references against the
+// resolved config (process.env overrides included — Resolve folds them
+// into the result); an unknown item is a loud error.
+func initItemLookup(res resolve.Result, lookupEnv func(string) (string, bool)) plugin.ItemLookup {
+	return func(item string) (string, error) {
+		if v, ok := res[item]; ok {
+			return v, nil
+		}
+		if v, ok := lookupEnv(item); ok {
+			return v, nil
+		}
+		return "", fmt.Errorf("unknown schema item %q", item)
 	}
 }
 

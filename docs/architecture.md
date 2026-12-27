@@ -5,7 +5,8 @@ all logic runs locally through the CLI, with one local exception: the loopback-o
 (E11S2, below; optionally `--expose`d to remote sandboxes via an authenticated WebSocket tunnel,
 E11S4) that brokers credentials for child processes. Design-guiding:
 **T1** ([stdlib-first](./tenets.md); the only dependencies are [kong](./adr/0004-cli-framework-kong.md)
-+ [google/uuid](./adr/0006-uuid-validation.md)) and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
++ [google/uuid](./adr/0006-uuid-validation.md) + [golang.org/x/net](./adr/0007-idna-domain-type.md))
+and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
 The `.env.schema` format is clean-room ([ADR 0002](./adr/0002-clean-room-formate.md)); decisions
 are documented in [`adr/`](./adr/).
 
@@ -27,11 +28,105 @@ are documented in [`adr/`](./adr/).
 - **Sensitivity/Redaction** — [`internal/sensitivity`](https://github.com/ripmav/golock/tree/main/internal/sensitivity)
   (values sensitive by default, ▒-mask) + [`internal/streamredact`](https://github.com/ripmav/golock/tree/main/internal/streamredact)
   (stream scrubbing on `run`).
-- **At rest** — `golock("local:…")` values: ECIES (P-256 ECDH + HKDF + AES-256-GCM, envelope `GLEN`),
-  [`internal/encryption`](https://github.com/ripmav/golock/tree/main/internal/encryption) + key store
-  (file backend, mode 0600) per [ADR 0005](./adr/0005-encryption-backend.md).
+- **At rest** — `golock("local:…")` values in the `GLEN` envelope, dispatched by
+  backend byte: the pure-Go **file backend** (ECIES — P-256 ECDH + HKDF +
+  AES-256-GCM; key store mode 0600) and the auto-detected **hardware backend**
+  (varlock native helpers: TPM / Secure Enclave), per [ADR 0005](./adr/0005-encryption-backend.md);
+  [`internal/encryption`](https://github.com/ripmav/golock/tree/main/internal/encryption) — see
+  [Encryption backends](#encryption-backends-hybrid-e14s1) below.
 - **Blob** — frozen file + `__GOLOCK_ENV` blob: AES-256-GCM, symmetric key from `_GOLOCK_ENV_KEY`,
   envelope `golock:blob:v1:`, [`internal/blobcrypto`](https://github.com/ripmav/golock/tree/main/internal/blobcrypto).
+
+### Encryption backends (hybrid, E14S1)
+
+Two backends share the `GLEN` envelope; the parser branches on the backend byte, so
+hybridization broke no format (acceptance 1, [ADR 0005](./adr/0005-encryption-backend.md)):
+
+| Backend id | Backend | Crypto | Key material |
+|---|---|---|---|
+| `0x01` | file backend | ECIES in Go (stdlib only, T1) | P-256 key pairs, JSON mode 0600 under `$XDG_CONFIG_HOME/golock/keys` |
+| `0x02` | hardware backend | varlock native helper (black box) | TPM (Linux/Windows) / Secure Enclave (macOS), resident in the helper |
+
+One shared id (`0x02`) covers all helper backends: the helper's ciphertext is a single
+opaque payload format (ADR 0005), so which helper produced it is a detection-time fact,
+not an envelope fact. Envelope layouts (both documented in the `internal/encryption`
+package doc):
+
+```
+file (0x01):     "GLEN" | ver 0x01 | 0x01 | ephemeralPub(65) | nonce(12) | ciphertext | tag(16)
+                 — magic‖version‖backend‖ephemeralPub is the GCM AAD (tamper-evident)
+hardware (0x02): "GLEN" | ver 0x01 | 0x02 | payloadLen(uint32 BE) | payload(n) — opaque,
+                 never parsed by golock (clean-room, ADR 0002); the length must match exactly
+```
+
+**Auto-detect (D10 option b).** Helpers are user-installed — golock never bundles or
+downloads them. Detection is a cheap LookPath-style stat probe (never execs the
+helper), cached per process: PATH first, then the helper's documented install
+locations (`${XDG_CONFIG_HOME:-~/.config}/varlock/bin`, legacy `~/.varlock/bin`,
+Homebrew `libexec`; macOS also checks the `VarlockEnclave.app` bundle). Platform
+mapping: macOS → `VarlockEnclave` (Swift, Secure Enclave), Linux/Windows →
+`varlock-local-encrypt` (Rust, TPM2/Secret Service / NCrypt TPM + DPAPI fallback);
+other platforms have no helper and stay on the file backend. Any probe miss → file
+backend with today's behavior (acceptance 3); a helper that is present but fails at
+crypto time degrades the encrypt paths to the file backend with a loud-once warning.
+A **hardware-encrypted value without the helper at decrypt time fails loudly** with a
+setup pointer (`ErrNoHardwareBackend`) — never a silent wrong-key file retry.
+
+**Helper invocation** (recorded in `internal/encryption/helper.go`; the helpers are
+black boxes — only the JSON CLI below is golock's knowledge, behavioral reference per
+ADR 0002):
+
+```
+<binary> encrypt --data-stdin --key-id varlock-default   stdin: base64(plaintext) → {"ok":true,"ciphertext":"<b64>"}
+<binary> decrypt --data-stdin --key-id varlock-default [--via-daemon on Windows]
+                                                         stdin: base64(payload)  → {"ok":true,"plaintext":"<utf-8>"}
+```
+
+Errors are `{"error":…}` + exit 1; the helper's stderr passes through live (biometric
+prompts and hints surface, acceptance 4) and is clipped into error messages. The
+helper requires UTF-8 plaintext (its decrypt rejects anything else), so the hardware
+backend validates UTF-8 up front instead of writing an undecryptable value.
+
+**Keys.** Hardware keys live in the helper (TPM/SE-resident); the file key store is
+untouched. E14S1 pins the helper's default key id (`varlock-default` — the varlock
+convention documented in the helper CLIs); golock's `--key` flag stays a file-backend
+selector and conflicts loudly with an active hardware backend. The helper CLIs
+document key management of their own (`generate-key`/`delete-key`/`list-keys`/
+`key-exists`/`--key-id`) — managing helper keys beyond the default is the helper's
+own surface, not golock's (multi-key values would need key-id framing in the envelope;
+a later story if ever needed).
+
+**Biometric flows.**
+
+- *macOS (Secure Enclave):* every decrypt requires user presence (Touch ID or
+  password) — there is no unattended decrypt; golock's one-shot invocation lets the
+  helper prompt natively, and the prompt passes through (golock never prompts on the
+  user's behalf and never caches biometric state).
+- *Linux (TPM2/Secret Service):* keys unseal to the host — decrypt is unattended by
+  default; with the optional polkit/PAM presence gate (`varlock-local-encrypt setup
+  --linux-biometrics`, varlock's tooling) the helper prompts on decrypt, and golock
+  surfaces it.
+- *Windows (NCrypt TPM / DPAPI fallback):* decrypt routes through the helper's
+  `--via-daemon` mode (Windows Hello gating + session caching; the helper manages the
+  daemon lifecycle itself).
+- *`golock lock`:* biometric sessions live only in the helper daemon, so lock probes
+  the daemon's IPC socket (4-byte LE length-prefixed JSON, `{"action":
+  "invalidate-session"}`; socket under the varlock user dir `local-encrypt/daemon.sock`
+  — the helper's runtime interface, not golock config) and invalidates the cache.
+  No daemon → "nothing to invalidate" + exit 0 (the file backend is one-shot and holds
+  no session; documented §3.4 behavior). A daemon that answers with an error fails
+  loudly (exit 1) — lock never reports success while a session might be alive.
+
+**Known limits / integration points** (research + host constraints recorded in
+[`docs/tasks/E14S1.log.md`](./tasks/E14S1.log.md)): the real helper binaries are not
+testable on the development host — the client is interface-driven, tested against
+hand-written fakes and fake helper scripts, and the documented invocations are pinned
+by tests; decrypt session caching (varlock's daemon-cached decrypt) is not ported —
+golock decrypts one-shot (re-prompting on biometric backends), daemon usage is limited
+to `lock` invalidation; the Windows named-pipe daemon client is not implemented
+(E14S1 — `lock` on Windows fails loudly instead of pretending); WSL2↔Windows helper
+interop and npm-only helper installs (helper inside `node_modules`, not probed) are
+out of scope; Windows behavior is untested (no Windows host).
 
 ## Frozen env & blob transport
 
@@ -118,6 +213,115 @@ is stripped from the child env). `--persist-ca` persists the CA (PKCS#8 key + ce
 0600, per state root) for stable trust across runs — the documented security trade-off vs the
 ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 [`docs/tasks/E11S4.log.md`](./tasks/E11S4.log.md).
+
+## Plugins — contrib model (E10S1)
+
+[`internal/plugin`](https://github.com/ripmav/golock/tree/main/internal/plugin): the
+in-process registry through which compiled contributions extend golock — root/item
+decorators, data types, resolver functions, codegen generators, proxy transform schemes.
+Direction (a) of [ADR 0003](./adr/0003-plugin-strategie.md) (in-binary registry); no
+third-party loading, no subprocess protocol (E10S4); the `@plugin()` declaration +
+init lifecycle arrived with E10S2 (next section).
+
+- **Registration model:** explicit exported API only (no `init()` magic); a plugin is a
+  `name` + `version` identity registered before its contributions. **Collision errors,
+  never shadowing** (the `typeconv.Registry` precedent): the name space is scoped per
+  contrib type, built-in names cannot be shadowed (case-insensitively where the consumers
+  match that way), and the error names the conflict. Decorator positions (root vs item)
+  are separate name spaces; the codegen `generate` prefix family is reserved in the root
+  position.
+- **Dependency direction (no import cycles):** `internal/plugin` imports the subsystems
+  for their existing types (`typeconv.Factory`, `resolve.ContribResolver`,
+  `codegen.Emitter`, `proxy.TransformSchemeApply`, `envspec.Decorator`) — the subsystems
+  never import plugin. Contributions reach the subsystem lookup points through seams:
+  `ApplyTypes`/`ApplyResolvers`/`ApplyEmitters` drain into the subsystem registries; proxy
+  transforms delegate immediately to `proxy.RegisterProxyTransformScheme` (the
+  process-global registry *is* the proxy lookup point); decorators are validated against
+  parsed documents via `ValidateDecorators`; E10S2's activation consumes the `@init*`
+  family of declared plugins (next section).
+- **Two-phase resolver lifecycle** (functional analysis §7.5, clean-room per ADR 0002):
+  a resolver contribution implements `Process` (static schema validation — no value
+  resolution; declares item dependencies via `addDep`) and `Resolve` (value resolution).
+  The resolve engine runs the process phase before building the dependency graph; the
+  declared dependencies join the `collectRefs` edges of the topological order (call
+  arguments are opaque to the walk — a resolver consuming refs inside its arguments
+  declares them). `Scope.Eval`/`Scope.Lookup` are the contribution seams into the
+  resolution state.
+- **Scoped plugin cache:** `Cache.GetOrSet(key, ttl, producer)` — in-memory, keys prefixed
+  `plugin:<name>:`, stampede-safe (one producer per key; concurrent callers share its
+  result), TTL specs parsed by `cache.ParseTTL` (no second parser).
+- **`standardVars`:** a plugin declares expected environment variables;
+  `StandardVarWarnings` surfaces one `errs.Warning` (E2S6 channel) per unwired variable.
+  The active-plugin scoping (the `active` set — nil keeps the unscoped every-registered
+  view) arrived with E10S2.
+
+No product behavior changes without contributions: the registry is empty until E10S3
+registers first-party plugins, and every subsystem keeps its built-in behavior exactly.
+
+## Plugins — declaration + init lifecycle (E10S2)
+
+`@plugin(<name>)` makes compiled-in plugins usable from schemas: the root decorator
+activates a plugin from the E10S1 registry — project-global (one declaration anywhere in
+the project's schema files suffices; duplicates are idempotent; an unknown name fails
+loudly, naming the plugin and the registered names). `@init<Plugin>(key=value, ...)`
+init decorators create instances; instances are selected by id; sensitive inputs are
+handed over as item references, never inline. There is no version argument on
+`@plugin()`: the compiled registry holds exactly one version per plugin (ADR 0003
+direction (a)), so duplicate declarations are always same-version.
+
+- **Declaration** (`plugin.Declare`): scans the loaded `load.Config`'s root decorators
+  (file-processing order, source order — the `@currentEnv` scan precedent), in two
+  passes: the `@plugin(<name>)` declarations first (a call with exactly one bare
+  positional token — the `domain(idna)` convention; no quotes, no whitespace), then the
+  init decorators, so an init decorator may precede its `@plugin()` in file order. The
+  `init` prefix family in the root position belongs to init decorators — unlike the
+  reserved `generate` family, contributions own it (a plugin registers its init
+  decorator through the E10S1 root-decorator API; the builtin shadowing set refuses the
+  `plugin` decorator name itself). An `@init<Plugin>` decorator resolves through its
+  registered owner plugin, which must be declared (the error names the `@plugin()` fix);
+  the owner's registered init-decorator validator runs — plugin-side policy (the E10S2
+  test plugin rejects inline literals for its sensitive `token` argument: the reference
+  is the path; plugin-side sensitive-argument declaration generalizes in E10S3).
+- **Init arguments:** `id=<instance>` (optional — the default instance id is `default`;
+  a duplicate `(plugin, id)` with identical arguments is idempotent, conflicting
+  arguments are a loud error naming both positions), the `forEnv(<env>)` value form and
+  `$ITEM` references; argument names follow the decorator-name grammar, values are raw
+  text up to the next top-level comma (nesting-aware). The `forEnv(<env>)` form segments
+  the argument per environment: a gated argument is set (to `true`) only when the load's
+  resolved current environment (`Config.CurrentEnv` — `@currentEnv` > `--env`) equals
+  `<env>`; an empty environment activates no gated argument. Different environments
+  therefore produce different instance configurations (least-privilege segmentation).
+- **Instance model:** instances per plugin keyed by `id`. `Activation.Instance(plugin,
+  id)` selects by id (missing → an error naming the id and the known ids);
+  `Activation.DefaultInstance` is the deterministic default: an instance matches the
+  current environment when it carries no `forEnv(...)` argument or one gated for it —
+  exactly one match is the default, zero (missing) or several (ambiguous) are loud
+  errors. Instance state lives on the instance; its cache is the plugin's E10S1 scoped
+  cache (`Instance.Cache`).
+- **Reference handoff:** init arguments accept `$ITEM` references to schema items; at
+  instantiation the referenced item's *resolved* value is handed to the instance (the
+  wiring looks references up in the resolve result — process.env overrides included).
+  The schema holds the reference, not the secret. Instantiation runs after resolution:
+  a reference to a `golock()` placeholder item resolves in the same pass (no second
+  prompt), and an unknown reference fails the load loudly.
+- **Activation wiring (load path):** `golock load` activates after parse and before
+  resolve: `Declare` (abort-on-error — a failed declaration fails the load, no partial
+  activation) → `standardVars` warnings scoped to the declared plugins (a plugin
+  declared twice warns once — the active set is a set) → the declared resolvers applied
+  through the E10S1 `ApplyResolvers` seam, pre-checked so a collision aborts the whole
+  apply (nothing half-wired — the E10S1 bug-review constraint) → resolve →
+  `Instantiate`. The frozen path stays activation-free (plugins are a
+  runtime-resolution feature); the other resolve-consuming commands adopt the same seam
+  as first-party plugins arrive (E10S3). On the resolve side, `Engine.Register` refuses
+  a name that carries a two-phase contribution — replacing it would desync the
+  contribution's phases (the E10S1 bug-review guard) — and `HasResolver` is the wiring
+  pre-check probe.
+- **Compiled-in plugins:** none ship yet — the CLI registry (`builtinPlugins`) is empty
+  until E10S3 registers the first-party plugins; until then every `@plugin(<name>)`
+  declaration fails loudly with the (empty) registered-names list. Resolver-side
+  instance consumption is prepared (the instance-selection API; the E10S2 test plugin's
+  resolver demonstrates it) — the product seam for plugin resolvers arrives with
+  E10S3.
 
 ## Cross-cutting
 

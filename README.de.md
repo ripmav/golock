@@ -18,12 +18,18 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
 
 - **Deklaratives Schema** — `.env.schema` mit Typen, Pflicht-/Optional-Policy,
   Defaults und Decorators (`@sensitive`, `@public`, `@type`, `@required`, `@docs`, …).
+- **Internationalisierte Domains** — `@type=domain(idna)` (Opt-in) wandelt
+  Unicode-Labels in Punycode (IDNA2008, ADR 0007); kanonischer Wert ist die
+  konvertierte ASCII-Form. Einfaches `@type=domain` bleibt ASCII, der Wert
+  wird roh durchgereicht.
 - **Werte-Auflösung** — Referenzen (`$VAR`, `${VAR:-default}`), Command-Expansion
   (`$(cmd)`) und der `golock()`-Resolver für Secrets.
 - **Sensitivity & Redaction** — Werte sind per Standard sensibel; Redaction
   (▒-Maske) in `--agent`, `explain` und `run`.
-- **Secrets at rest** — `golock("…")` fragt interaktiv ab, verschlüsselt (ECIES
-  P-256) und schreibt den Wert atomar zurück in die Schema-Datei.
+- **Secrets at rest** — `golock("…")` fragt interaktiv ab, verschlüsselt und
+  schreibt den Wert atomar zurück in die Schema-Datei: ECIES (P-256) im
+  File-Backend oder hardware-gestützt (TPM / Secure Enclave) über
+  auto-erkannte varlock-Native-Helfer — ohne Envelope-Formatbruch.
 - **Multi-Environment** — `@currentEnv` + mergen mehrerer Env-Quellen;
   `GOLOCK_*`-Builtins aus CI-Plattform-Erkennung (`GOLOCK_ENV`, `GOLOCK_BRANCH`, …).
 - **Frozen Env** — Build-Zeit-Auflösung als verschlüsseltes `.golock-frozen-env`
@@ -35,8 +41,9 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
   werden via varlock-CLI-Mediation neu verschlüsselt oder zur erneuten
   Eingabe markiert, `--dry-run` zeigt jede Änderung voraus, und das Ergebnis
   besteht `golock load`.
-- **Stdlib-first** — bewusst minimal: nur `alecthomas/kong` (CLI) und
-  `google/uuid` (UUID-Validierung) als Dependencies.
+- **Stdlib-first** — bewusst minimal: nur `alecthomas/kong` (CLI),
+  `google/uuid` (UUID-Validierung) und `golang.org/x/net` (IDNA für den
+  `domain`-Typ, ADR 0007) als Dependencies.
 
 ## Installation
 
@@ -127,7 +134,7 @@ API_KEY=golock("API-Key eingeben")
 | `delete-key [<key-id>]` | Key-Paar löschen (kein Undo). |
 | `encrypt` | Wert verschlüsseln (stdin/Prompt) oder sensitive Werte einer Datei in-place. |
 | `reveal [<path>]` | Sensible verschlüsselte Werte entschlüsseln ausgeben. |
-| `lock` | Session invalidieren (No-Op auf dem File-Backend). |
+| `lock` | Biometrie-Session des Encryption-Helpers invalidieren (nichts zu tun, wenn kein Daemon läuft). |
 | `freeze [<path>]` | Env-Graph zur Build-Zeit auflösen + Frozen-Artefakt schreiben. |
 | `scan [<paths> …]` | Projektdateien nach aufgelösten sensiblen Werten durchsuchen (Exit 1 bei Leak; `--staged`, `--include-ignored`; `--install-hook` installiert den Pre-Commit-Hook). |
 | `flatten [<path>]` | Den `@import`-Graphen strukturell in ein Verzeichnis flatten (`--out-dir`, `--include-local`; keine Wertauflösung). |
@@ -219,12 +226,22 @@ Vollständige Spezifikation: **[docs/spec/env-spec.md](docs/spec/env-spec.md)**.
 
 ## Secrets & Verschlüsselung
 
-Zwei getrennte Krypto-Schemata (beides reine Go-Stdlib):
+Zwei getrennte Krypto-Schemata:
 
 - **Local Encryption (at rest)** — `golock("local:<…>")`-Werte in der
-  Schema-Datei: ECIES (P-256 ECDH + HKDF + AES-256-GCM), Envelope `GLEN`.
-  Key-Verwaltung über `generate-key`/`list-key`/`delete-key` (File-Backend,
-  Mode 0600). Details: Funktionsanalyse §6.4.
+  Schema-Datei: ECIES (P-256 ECDH + HKDF + AES-256-GCM), Envelope `GLEN`,
+  dispatcht über ein Backend-Byte. Das **File-Backend** (reines Go, Key-Paare
+  als JSON Mode 0600, `generate-key`/`list-key`/`delete-key`) und das
+  auto-erkannte **Hardware-Backend** (varlock-Native-Helfer: TPM auf
+  Linux/Windows, Secure Enclave auf macOS) teilen den Envelope — bestehende
+  Werte bleiben lesbar, und ein Hardware-Wert ohne seinen Helper scheitert
+  laut statt still zurückzufallen. Helfer werden vom Nutzer installiert
+  (golock bündelt sie nie und lädt sie nie herunter): Installation über
+  varlock (dessen `install.sh` / npm-Pakete platzieren `varlock-local-encrypt`
+  bzw. `VarlockEnclave`), danach erkennt golock sie automatisch — Details zu
+  Erkennung, Helper-Aufrufen und Biometrie-Flows siehe
+  [docs/architecture.md](docs/architecture.md#encryption-backends-hybrid-e14s1).
+  Details: Funktionsanalyse §6.4.
 - **Blob-Verschlüsselung** — Frozen-File und `__GOLOCK_ENV`-Blob:
   AES-256-GCM mit symmetrischem 256-bit-Key aus `_GOLOCK_ENV_KEY`,
   Envelope `golock:blob:v1:`. Details: Funktionsanalyse §6.3 / §7.1.
@@ -239,7 +256,7 @@ Beide sind Clean-Room-Formate — **keine** Interoperabilität mit varlock.
 | [docs/varlock-functional-analysis.md](docs/varlock-functional-analysis.md) | Funktionsanalyse des Originals (Verhaltens-Inspiration). |
 | [docs/migration-from-varlock.md](docs/migration-from-varlock.md) | Migration eines varlock-Projekts mit `golock migrate`. |
 | [docs/epics.md](docs/epics.md) | Umsetzungsplan (Epics/Stories). |
-| [docs/adr/](docs/adr/) | Architekturentscheidungen (ADR 0001–0006). |
+| [docs/adr/](docs/adr/) | Architekturentscheidungen (ADR 0001–0007). |
 | [docs/tenets.md](docs/tenets.md) | Design-Prinzipien (T1 Stdlib-first, T2 latest Go). |
 
 ## Entwicklung

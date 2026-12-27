@@ -117,17 +117,7 @@ func runCodegen(ca *CodegenArgs, stdout, stderr io.Writer) error {
 	// (schema definitions only).
 	reportIgnoredKeys(full, schema, stderr)
 
-	registry, err := codegen.NewRegistry(
-		codegen.NewGoEnvEmitter(),
-		codegen.NewTsTypesEmitter(),
-		codegen.NewGenerateTypesEmitter(),
-		codegen.NewPythonEnvEmitter(),
-		codegen.NewRustEnvEmitter(),
-		codegen.NewPhpEnvEmitter(),
-		codegen.NewJavaEnvEmitter(),
-		codegen.NewCsharpEnvEmitter(),
-		codegen.NewPwshEnvEmitter(),
-	)
+	registry, err := codegen.NewRegistry(codegen.BuiltinEmitters()...)
 	if err != nil {
 		return fmt.Errorf("codegen: %w", err)
 	}

@@ -92,9 +92,23 @@ type ListKeyArgs struct {
 	CacheFlags
 }
 
+// listKeyEnv carries the injectable dependencies of the list-key
+// command; detectHelper nil keeps the status file-only (the zero value
+// must never trigger host detection in tests — E14S1).
+type listKeyEnv struct {
+	detectHelper func() (encryption.HelperClient, string)
+}
+
 // NewListKeyCommand returns the list-key command (WP E5S2): it lists
 // the stored key pairs (id, creation time, public key), sorted by id.
+// A stderr status line reports the active encryption backend (E14S1):
+// the listed keys are always file-backend keys — hardware keys live in
+// the helper.
 func NewListKeyCommand(stdout, stderr io.Writer) *cli.Command {
+	return newListKeyCommand(stdout, stderr, listKeyEnv{detectHelper: encryption.DetectHelper})
+}
+
+func newListKeyCommand(stdout, stderr io.Writer, env listKeyEnv) *cli.Command {
 	return &cli.Command{
 		Name: "list-key",
 		Help: "List the stored key pairs.",
@@ -104,12 +118,25 @@ func NewListKeyCommand(stdout, stderr io.Writer) *cli.Command {
 			if err := applyCacheFlags(&la.CacheFlags, stderr, os.Getenv); err != nil {
 				return err
 			}
-			return runListKey(stdout, stderr)
+			return runListKey(stdout, stderr, env)
 		},
 	}
 }
 
-func runListKey(stdout, stderr io.Writer) error {
+func runListKey(stdout, stderr io.Writer, env listKeyEnv) error {
+	if env.detectHelper != nil {
+		if helper, helperPath := env.detectHelper(); helper != nil {
+			where := helperPath
+			if where == "" {
+				where = "native helper"
+			}
+			_, _ = fmt.Fprintf(stderr,
+				"encryption backend: hardware (%s) — helper keys live in the helper (key %q); the keys below are file-backend keys\n",
+				where, encryption.HelperDefaultKeyID)
+		} else {
+			_, _ = fmt.Fprintln(stderr, "encryption backend: file (no native helper detected)")
+		}
+	}
 	store, err := encryption.NewStore()
 	if err != nil {
 		return fmt.Errorf("list-key: %w", err)

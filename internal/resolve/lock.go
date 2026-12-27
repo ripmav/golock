@@ -27,9 +27,18 @@
 //
 // The resolver is opt-in: engines built without WithLock do not register
 // "golock" (base behavior unchanged; CLI wiring is E5S4).
+//
+// Backend dispatch (E14S1): "local:" envelopes carry a backend byte —
+// file-backend envelopes (0x01) decrypt with the stored private key as
+// before; hardware-backend envelopes (0x02, varlock native helper) go
+// to the detected helper and never need the file store. A hardware value
+// with no helper available fails loudly (ErrNoHardwareBackend); new values
+// (prompt write-back, encrypt) use the detected backend, degrading to the
+// file backend with a warning when the helper fails at runtime.
 package resolve
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -126,8 +135,9 @@ func readLine(in io.Reader) (string, error) {
 
 // LockOptions configures the golock() resolver (WithLock).
 type LockOptions struct {
-	// Store is the key store holding the key pair (E5S2). Required: a
-	// nil store makes every golock() resolution fail.
+	// Store is the key store holding the key pair (E5S2). Required for
+	// file-backend values: a nil store makes every file-backend golock()
+	// resolution fail (hardware-backend values work without one).
 	Store *encryption.Store
 	// KeyID selects the key pair; empty selects DefaultKeyID.
 	KeyID string
@@ -135,6 +145,16 @@ type LockOptions struct {
 	// StdinPrompter(os.Stdin, os.Stderr) — the prompt goes to stderr so
 	// machine-readable stdout stays clean.
 	Prompt PromptFunc
+	// Helper is the hardware helper client for hardware-backend values
+	// (envelope backend 0x02, E14S1); nil means no hardware backend —
+	// the composition root wires encryption.DetectHelper (per-process
+	// auto-detection), tests inject hand-written fakes. The real helper
+	// is never a test dependency (WP E14S1 acceptance 2). Hardware
+	// values work without a file key store.
+	Helper encryption.HelperClient
+	// Warn reports non-fatal degradation — e.g. a hardware encrypt
+	// failure that falls back to the file backend; nil discards.
+	Warn func(format string, args ...any)
 }
 
 // Lock is the resolved golock() resolver configuration carried by the
@@ -144,7 +164,9 @@ type Lock struct {
 	store  *encryption.Store
 	keyID  string
 	prompt PromptFunc
-	kp     *encryption.KeyPair // lazily loaded, cached
+	warn   func(format string, args ...any)
+	hw     *encryption.HardwareBackend // nil: no hardware backend wired (E14S1)
+	kp     *encryption.KeyPair         // lazily loaded, cached
 }
 
 // WithLock enables the golock() resolver (E5S3): the engine registers
@@ -160,7 +182,11 @@ func WithLock(o LockOptions) Option {
 		if prompt == nil {
 			prompt = StdinPrompter(os.Stdin, os.Stderr)
 		}
-		e.lock = &Lock{store: o.Store, keyID: keyID, prompt: prompt}
+		var hw *encryption.HardwareBackend
+		if o.Helper != nil {
+			hw = encryption.NewHardwareBackend(o.Helper)
+		}
+		e.lock = &Lock{store: o.Store, keyID: keyID, prompt: prompt, warn: o.Warn, hw: hw}
 		e.registry[GolockResolverName] = golockResolver
 	}
 }
@@ -203,16 +229,33 @@ func golockResolver(s *Scope, ex envspec.Expr, _ int) (string, error) {
 	return lock.promptEncryptWriteBack(s, text)
 }
 
-// decrypt decrypts a golock("local:<base64>") value with the stored
-// private key (E5S1 envelope, E5S2 key store).
+// decrypt decrypts a golock("local:<base64>") value (E14S1 dispatch):
+// a clearly hardware-backend envelope (0x02) goes to the detected
+// helper and never needs the file store — a hardware value with no
+// helper fails loudly (ErrNoHardwareBackend), never with a file-key
+// retry. Everything else keeps the historical file-backend path and its
+// E5S3 error order (the missing store surfaces before envelope
+// validation), so pre-E14S1 behavior is unchanged for 0x01 values.
 func (l *Lock) decrypt(text string) (string, error) {
-	kp, err := l.keyPair()
-	if err != nil {
-		return "", err
-	}
 	envelope, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(text, LocalPrefix))
 	if err != nil {
 		return "", fmt.Errorf("resolve: golock(): envelope is not valid base64: %w", err)
+	}
+	if backend, berr := encryption.BackendOf(envelope); berr == nil && backend == encryption.BackendHardwareHelper {
+		if l.hw == nil {
+			return "", fmt.Errorf("resolve: golock(): %w", encryption.ErrNoHardwareBackend)
+		}
+		// The resolve engine has no context plumbing (the pre-E14S1
+		// API); the helper client enforces its own per-call timeout.
+		plaintext, derr := l.hw.Decrypt(context.Background(), envelope)
+		if derr != nil {
+			return "", fmt.Errorf("resolve: golock(): %w", derr)
+		}
+		return string(plaintext), nil
+	}
+	kp, err := l.keyPair()
+	if err != nil {
+		return "", err
 	}
 	plaintext, err := encryption.Decrypt(kp.Private, envelope)
 	if err != nil {
@@ -221,8 +264,30 @@ func (l *Lock) decrypt(text string) (string, error) {
 	return string(plaintext), nil
 }
 
+// encryptValue encrypts for the detected backend (E14S1 auto-detection,
+// wired at the composition root): the hardware helper when one is
+// configured, else the file backend with the stored key. A hardware
+// failure degrades to the file backend with a warning (loud-once, never
+// fatal on the default path).
+func (l *Lock) encryptValue(ctx context.Context, value []byte) ([]byte, error) {
+	if l.hw != nil {
+		envelope, err := l.hw.Encrypt(ctx, value)
+		if err == nil {
+			return envelope, nil
+		}
+		if l.warn != nil {
+			l.warn("warning: hardware backend encrypt failed (%v); using the file backend", err)
+		}
+	}
+	kp, err := l.keyPair()
+	if err != nil {
+		return nil, err
+	}
+	return encryption.Encrypt(kp.Public, value)
+}
+
 // promptEncryptWriteBack runs the placeholder flow: prompt (stdin) →
-// encrypt (stored public key) → schedule the write-back of
+// encrypt (detected backend, E14S1) → schedule the write-back of
 // golock("local:<base64>") into the item's source file (committed by
 // Engine.Resolve only when the whole batch resolved). A cancelled or
 // failed prompt returns an error and schedules NOTHING.
@@ -234,11 +299,7 @@ func (l *Lock) promptEncryptWriteBack(s *Scope, prompt string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve: golock(%q): %w", prompt, err)
 	}
-	kp, err := l.keyPair()
-	if err != nil {
-		return "", err
-	}
-	envelope, err := encryption.Encrypt(kp.Public, []byte(value))
+	envelope, err := l.encryptValue(context.Background(), []byte(value))
 	if err != nil {
 		return "", fmt.Errorf("resolve: golock(): encrypt: %w", err)
 	}
