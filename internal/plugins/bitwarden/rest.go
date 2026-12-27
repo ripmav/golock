@@ -217,9 +217,9 @@ func fetchToken(client *http.Client, server, clientID, clientSecret string) (str
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return "", &apiError{op: op, status: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseB))
+	data, err := readBounded(resp.Body, maxResponseB, op)
 	if err != nil {
-		return "", fmt.Errorf("reading the %s response failed: %w", op, err)
+		return "", err
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`
@@ -347,9 +347,20 @@ func getAPI(client *http.Client, urlStr, token, op string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, &apiError{op: op, status: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseB))
+	return readBounded(resp.Body, maxResponseB, op)
+}
+
+// readBounded reads a response body up to limit+1 bytes: the extra
+// byte distinguishes "exactly at the limit" from "truncated" — a
+// silent LimitReader truncation would surface as a malformed-JSON
+// error blaming the wrong cause. The body is never quoted.
+func readBounded(r io.Reader, limit int, op string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading the %s response failed: %w", op, err)
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("the %s response exceeds the %d-byte size limit", op, limit)
 	}
 	return data, nil
 }

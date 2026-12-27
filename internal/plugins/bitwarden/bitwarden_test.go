@@ -996,6 +996,71 @@ func TestRESTMalformedJSON(t *testing.T) {
 	}
 }
 
+// TestRESTResponseSizeLimit: a response larger than maxResponseB is
+// the size-limit error, never the malformed-JSON error (the silent
+// LimitReader truncation used to surface as malformed JSON — blaming
+// the wrong cause; adopted question (b), bug round 1). A body exactly
+// at the limit is valid and resolves — the +1 read is what separates
+// the two.
+func TestRESTResponseSizeLimit(t *testing.T) {
+	t.Parallel()
+	const prefix = `{"access_token":"` + testAccessToken + `","pad":"`
+	const suffix = `"}`
+	bodyAtLimit := prefix + strings.Repeat("p", maxResponseB-len(prefix)-len(suffix)) + suffix
+	bodyOverLimit := prefix + strings.Repeat("p", maxResponseB+1-len(prefix)-len(suffix)) + suffix
+	if len(bodyAtLimit) != maxResponseB || len(bodyOverLimit) != maxResponseB+1 {
+		t.Fatalf("fixture sizes = %d/%d, want %d/%d", len(bodyAtLimit), len(bodyOverLimit), maxResponseB, maxResponseB+1)
+	}
+	tests := []struct {
+		name     string
+		knob     func(f *fakeBWServer)
+		body     string
+		want     string
+		resolves bool
+	}{
+		{
+			name: "oversized token response",
+			knob: func(f *fakeBWServer) { f.tokenBody = bodyOverLimit },
+			want: "size limit",
+		},
+		{
+			name:     "token response exactly at the limit",
+			knob:     func(f *fakeBWServer) { f.tokenBody = bodyAtLimit },
+			resolves: true,
+		},
+		{
+			name: "oversized cipher response",
+			knob: func(f *fakeBWServer) { f.cipherBody = bodyOverLimit },
+			want: "size limit",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeBWServer(t, testCiphers())
+			tt.knob(f)
+			r := newTestRegistry(t)
+			eng := activateBitwarden(t, r, restSchema(f.server), credItems())
+			got, err := resolveCall(t, eng, "bitwarden(cipher-1/password)")
+			if tt.resolves {
+				if err != nil || got != "s3cr3t-db" {
+					t.Errorf("resolveCall = (%q, %v), want (s3cr3t-db, nil) — exactly at the limit is valid", got, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("resolveCall = %q, want the size-limit error", got)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "malformed") {
+				t.Errorf("error = %q, want the size cause, not the malformed-JSON error", err)
+			}
+		})
+	}
+}
+
 // TestRESTTimeout: a hung endpoint fails loudly at the bounded HTTP
 // timeout. Sequential: it lowers the package-level httpTimeout. The
 // fake holds the request until the client gives up (the request
