@@ -194,8 +194,9 @@ func encryptInput(env encryptEnv) ([]byte, error) {
 // with golock("local:<base64>") (structure preserved, atomic write via
 // resolve.ApplyValueEdits). New values use the detected backend (E14S1):
 // the hardware helper when present, else the file backend; the first
-// hardware failure degrades the whole batch to the file backend with a
-// loud-once warning. Items explicitly marked non-sensitive
+// hardware failure degrades the remaining values to the file backend
+// with a loud-once warning, and the batch status line reports the
+// per-backend split. Items explicitly marked non-sensitive
 // (@public / @sensitive=false) are skipped — encrypting them would
 // contradict the E4S1 model (and reveal refuses encrypted non-sensitive
 // values). Already-encrypted values, expression values, multi-line and
@@ -227,6 +228,7 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 		hwBackend = encryption.NewHardwareBackend(helper)
 	}
 	warnedHW := false
+	hwCount, fileCount := 0, 0
 	var kp *encryption.KeyPair
 	fileKey := func() (*encryption.KeyPair, error) {
 		if kp != nil {
@@ -249,6 +251,7 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 		if hwActive {
 			envelope, herr := hwBackend.Encrypt(context.Background(), plaintext)
 			if herr == nil {
+				hwCount++
 				return envelope, nil
 			}
 			if !warnedHW {
@@ -261,7 +264,12 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 		if kerr != nil {
 			return nil, kerr
 		}
-		return encryption.Encrypt(kpe.Public, plaintext)
+		envelope, ferr := encryption.Encrypt(kpe.Public, plaintext)
+		if ferr != nil {
+			return nil, ferr
+		}
+		fileCount++
+		return envelope, nil
 	}
 
 	rep := sensitivity.Analyze(cfg, sensitivity.Model{})
@@ -321,14 +329,20 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 	if err := resolve.ApplyValueEdits(target, edits); err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
-	// Report the backend that wrote the batch (final state: a hardware
-	// failure mid-batch degrades everything after it to the file
-	// backend, with the warning already on stderr).
-	backendName, backendKey := "file", encryption.DefaultKeyID
-	if hwActive {
-		backendName, backendKey = "hardware", encryption.HelperDefaultKeyID
+	// Per-backend split: a mid-batch hardware failure degrades only the
+	// values after it, so a single final-state label would misattribute
+	// the earlier values, which sit under the helper key.
+	var summary string
+	switch {
+	case hwCount > 0 && fileCount > 0:
+		summary = fmt.Sprintf("%d via hardware backend (key %q); %d via file backend (key %q)",
+			hwCount, encryption.HelperDefaultKeyID, fileCount, encryption.DefaultKeyID)
+	case fileCount == 0:
+		summary = fmt.Sprintf("key %q, hardware backend", encryption.HelperDefaultKeyID)
+	default:
+		summary = fmt.Sprintf("key %q, file backend", encryption.DefaultKeyID)
 	}
-	_, _ = fmt.Fprintf(stderr, "encrypted %d value(s) in %s (key %q, %s backend", len(edits), target, backendKey, backendName)
+	_, _ = fmt.Fprintf(stderr, "encrypted %d value(s) in %s (%s", len(edits), target, summary)
 	if skipped > 0 {
 		_, _ = fmt.Fprintf(stderr, "; %d skipped", skipped)
 	}

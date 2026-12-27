@@ -50,6 +50,23 @@ func (f *fakeHardwareClient) Decrypt(_ context.Context, payload []byte) ([]byte,
 	return []byte(plaintext), nil
 }
 
+// statefulHardwareClient is a fakeHardwareClient that fails the
+// failOn-th Encrypt call (1-based; 0 = never fail) — a helper that
+// dies mid-batch, the realistic fallback scenario.
+type statefulHardwareClient struct {
+	*fakeHardwareClient
+	failOn int
+	calls  int
+}
+
+func (f *statefulHardwareClient) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
+	f.calls++
+	if f.failOn == f.calls {
+		return nil, errors.New("TPM busy")
+	}
+	return f.fakeHardwareClient.Encrypt(ctx, plaintext)
+}
+
 // fakeInvalidator is the hand-written sessionInvalidator fake for the
 // lock tests.
 type fakeInvalidator struct {
@@ -279,6 +296,91 @@ func TestEncryptHardwareFailureFallsBackToFile(t *testing.T) {
 	plaintext, err := encryption.Decrypt(kp.Private, envelope)
 	if err != nil || string(plaintext) != "s3cret-value" {
 		t.Errorf("fallback round-trip = %q (%v), want s3cret-value", plaintext, err)
+	}
+}
+
+// TestEncryptHardwareBatchMixedStatusLine pins E14S1 bug round 1,
+// finding 2: a hardware failure on the 2nd of 3 encrypts splits the
+// batch across backends, and the status line must report the true split
+// (1 hardware + 2 file, each with its own key) instead of a single
+// sticky backend label.
+func TestEncryptHardwareBatchMixedStatusLine(t *testing.T) {
+	store := cryptotest.StoreWithDefaultKey(t)
+	dir := t.TempDir()
+	path := cryptotest.WriteFile(t, dir, ".env", "A=a-value\nB=b-value\nC=c-value\n")
+	client := &statefulHardwareClient{fakeHardwareClient: &fakeHardwareClient{}, failOn: 2}
+	env := encryptEnv{
+		stdin: strings.NewReader(""),
+		store: func() (*encryption.Store, error) { return store, nil },
+		detectHelper: func() (encryption.HelperClient, string) {
+			return client, "fake-helper"
+		},
+	}
+
+	code, _, stderr := runEncryptCmd(t, env, "encrypt", "--file", path)
+	if code != 0 {
+		t.Fatalf("encrypt --file exit = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	// A goes through the helper (call 1), B fails the helper (call 2 →
+	// loud-once warning), C never reaches the helper.
+	if client.calls != 2 {
+		t.Errorf("helper encrypt calls = %d, want 2", client.calls)
+	}
+	if !strings.Contains(stderr, "warning") || !strings.Contains(stderr, "falling back to the file backend") {
+		t.Errorf("stderr = %q, want the loud-once fallback warning", stderr)
+	}
+	if !strings.Contains(stderr, "encrypted 3 value(s)") {
+		t.Errorf("stderr = %q, want the 3-value summary", stderr)
+	}
+	for _, want := range []string{
+		`1 via hardware backend (key "` + encryption.HelperDefaultKeyID + `")`,
+		`2 via file backend (key "` + encryption.DefaultKeyID + `")`,
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to mention %q", stderr, want)
+		}
+	}
+	if sticky := `(key "` + encryption.DefaultKeyID + `", file backend`; strings.Contains(stderr, sticky) {
+		t.Errorf("stderr = %q, want the split, not the sticky single-backend label %q", stderr, sticky)
+	}
+
+	// The file really holds the split: A is a hardware envelope that
+	// decrypts via the helper fake, B/C are file envelopes that decrypt
+	// via the store key.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	kp, err := store.Load(encryption.DefaultKeyID)
+	if err != nil {
+		t.Fatalf("load key: %v", err)
+	}
+	hwBackend := encryption.NewHardwareBackend(client)
+	for key, want := range map[string]string{"A": "a-value", "B": "b-value", "C": "c-value"} {
+		envelope, ok, gerr := golockLocalEnvelope(valueLine(t, string(data), key))
+		if !ok || gerr != nil {
+			t.Fatalf("key %q not encrypted: %v", key, gerr)
+		}
+		backend, berr := encryption.BackendOf(envelope)
+		if berr != nil {
+			t.Fatalf("key %q: %v", key, berr)
+		}
+		var plaintext []byte
+		switch key {
+		case "A":
+			if backend != encryption.BackendHardwareHelper {
+				t.Errorf("A backend = 0x%02x, want 0x%02x (hardware)", backend, encryption.BackendHardwareHelper)
+			}
+			plaintext, err = hwBackend.Decrypt(t.Context(), envelope)
+		default:
+			if backend != encryption.BackendFileECIES {
+				t.Errorf("%s backend = 0x%02x, want 0x%02x (file)", key, backend, encryption.BackendFileECIES)
+			}
+			plaintext, err = encryption.Decrypt(kp.Private, envelope)
+		}
+		if err != nil || string(plaintext) != want {
+			t.Errorf("key %q round-trip = %q (%v), want %q", key, plaintext, err, want)
+		}
 	}
 }
 
