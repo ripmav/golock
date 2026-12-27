@@ -591,6 +591,40 @@ func TestPassWireStoreFailure(t *testing.T) {
 	}
 }
 
+// TestPassWireInitReferenceErrorScrubbed: an Instantiate error can quote
+// the pre-resolve lookup's exec diagnostics (the failing command's
+// clipped stderr); a secret carried in such stderr must not surface
+// (the scrubbing the Resolve route already applies).
+func TestPassWireInitReferenceErrorScrubbed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the failing exec uses sh")
+	}
+	const marker = "s3cr3t-scrub-marker"
+	code, stdout, stderr := runPassWireLoad(t, newPassRegistry(t), map[string]string{
+		".env.schema": "# @plugin(pass)\n# @initPass(store=$STORE_REF)\n\n" +
+			"LEAKED=" + marker + "\n" +
+			"STORE_REF=$(sh -c 'echo " + marker + " >&2; exit 1')\n" +
+			"EMAIL=pass(work/email)\n",
+	})
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	if strings.Contains(stderr, marker) {
+		t.Errorf("stderr = %q, must not carry the leaked marker", stderr)
+	}
+	if !strings.Contains(stderr, "***") {
+		t.Errorf("stderr = %q, want the scrubbed *** placeholder", stderr)
+	}
+	for _, want := range []string{"initPass", "STORE_REF"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q (the error stays located)", stderr, want)
+		}
+	}
+}
+
 // --- acceptance: missing CLI at resolve time -------------------------------------
 
 func TestPassWireMissingCLI(t *testing.T) {

@@ -185,7 +185,9 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv, plugins *plu
 		// resolved value).
 		act, err := decl.Instantiate(preResolveItemLookup(cfg, env.lookup))
 		if err != nil {
-			return err
+			// §6.2: the pre-resolve lookup can quote exec diagnostics from
+			// an init-referenced item's graph — scrub like the Resolve route.
+			return scrubbedError(cfg, nil, err)
 		}
 		plugins.SetActivation(act)
 		res, err = eng.Resolve(cfg)
