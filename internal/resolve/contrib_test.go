@@ -266,3 +266,43 @@ func (evaluatingResolver) Resolve(s *Scope, ex envspec.Expr, depth int) (string,
 	}
 	return s.Eval(ex.Args[0], depth+1)
 }
+
+// TestRegisterRefusesOverContribution pins the E10S2 wiring constraint
+// 1: Engine.Register over a name that carries a two-phase contribution
+// would desync the contribution's phases (process validates the
+// contribution's call shape, resolve dispatches to the new function),
+// so it is refused with an error naming the conflict — and the
+// contribution keeps owning resolution.
+func TestRegisterRefusesOverContribution(t *testing.T) {
+	t.Parallel()
+	eng := NewEngine()
+	cr := &recordingResolver{name: "twophase", value: "contrib"}
+	if err := eng.RegisterContrib("twophase", cr); err != nil {
+		t.Fatalf("RegisterContrib: %v", err)
+	}
+
+	err := eng.Register("twophase", func(_ *Scope, _ envspec.Expr, _ int) (string, error) {
+		return "plain", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "twophase") {
+		t.Fatalf("Register over a contribution: got %v, want an error naming the conflict", err)
+	}
+
+	// The contribution still owns resolution — no desync.
+	cfg := &load.Config{}
+	cfg.Set(&load.Item{Key: "X", RawValue: "twophase()"})
+	res, err := eng.Resolve(cfg)
+	if err != nil || res["X"] != "contrib" {
+		t.Errorf("Resolve after refused Register: got (%v, %v), want the contribution's value", res["X"], err)
+	}
+
+	// A free name registers normally; HasResolver is the probe.
+	if err := eng.Register("fresh", func(_ *Scope, _ envspec.Expr, _ int) (string, error) {
+		return "fresh", nil
+	}); err != nil {
+		t.Fatalf("Register on a free name: %v", err)
+	}
+	if !eng.HasResolver("fresh") || !eng.HasResolver("twophase") || eng.HasResolver("nope") {
+		t.Error("HasResolver disagrees with the registry contents")
+	}
+}

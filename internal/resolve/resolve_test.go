@@ -355,9 +355,11 @@ func TestResolveUnsupportedKinds(t *testing.T) {
 func TestResolveRegistryOpenSchema(t *testing.T) {
 	// Follow-up utilities plug in additively via the registry.
 	e := newTestEngine(nil)
-	e.Register("utility-probe", func(s *Scope, ex envspec.Expr, _ int) (string, error) {
+	if err := e.Register("utility-probe", func(s *Scope, ex envspec.Expr, _ int) (string, error) {
 		return "probed:" + ex.Text, nil
-	})
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	if _, ok := e.registry["utility-probe"]; !ok {
 		t.Fatal("resolver not registered")
 	}

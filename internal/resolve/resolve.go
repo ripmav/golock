@@ -16,6 +16,8 @@
 // two-phase resolver contributions (E10S1, RegisterContrib/ContribResolver)
 // extend the same registry: their process phase runs before the
 // dependency graph, their addDep declarations join the topo order.
+// Register refuses a name that carries a contribution (E10S2: the
+// phases must not desync); HasResolver is the wiring pre-check probe.
 //
 // GOLOCK_* builtin references (E12S3): a referenced key that is a
 // GOLOCK_* builtin name and is defined neither by process.env nor by
@@ -123,8 +125,29 @@ func NewEngine(opts ...Option) *Engine {
 	return e
 }
 
-// Register adds or replaces a resolver under name (open registry).
-func (e *Engine) Register(name string, fn ResolverFunc) { e.registry[name] = fn }
+// Register adds or replaces a resolver under name (open registry). A
+// name that carries a two-phase contribution (E10S1) is refused: the
+// contribution's process phase would keep validating its own call shape
+// while resolution dispatched to fn — a phase desync (E10S2 wiring
+// constraint 1). Replace a contribution through RegisterContrib.
+// Construction-time options (WithResolvers, WithLock, WithCache) write
+// the registry directly before any contribution exists, so they cannot
+// collide.
+func (e *Engine) Register(name string, fn ResolverFunc) error {
+	if _, ok := e.contribs[name]; ok {
+		return fmt.Errorf("resolve: resolver %q has a two-phase contribution; Register would desync its phases (use RegisterContrib)", name)
+	}
+	e.registry[name] = fn
+	return nil
+}
+
+// HasResolver reports whether name is registered (base, option or
+// contribution resolver). The plugin registry's wiring pre-check uses
+// it to refuse a collision before applying anything (abort-on-error).
+func (e *Engine) HasResolver(name string) bool {
+	_, ok := e.registry[name]
+	return ok
+}
 
 // Result maps config item keys to their resolved string values.
 type Result map[string]string

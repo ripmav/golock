@@ -205,7 +205,8 @@ ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 in-process registry through which compiled contributions extend golock — root/item
 decorators, data types, resolver functions, codegen generators, proxy transform schemes.
 Direction (a) of [ADR 0003](./adr/0003-plugin-strategie.md) (in-binary registry); no
-third-party loading, no `@plugin()` declaration (E10S2), no subprocess protocol (E10S4).
+third-party loading, no subprocess protocol (E10S4); the `@plugin()` declaration +
+init lifecycle arrived with E10S2 (next section).
 
 - **Registration model:** explicit exported API only (no `init()` magic); a plugin is a
   `name` + `version` identity registered before its contributions. **Collision errors,
@@ -221,7 +222,8 @@ third-party loading, no `@plugin()` declaration (E10S2), no subprocess protocol 
   `ApplyTypes`/`ApplyResolvers`/`ApplyEmitters` drain into the subsystem registries; proxy
   transforms delegate immediately to `proxy.RegisterProxyTransformScheme` (the
   process-global registry *is* the proxy lookup point); decorators are validated against
-  parsed documents via `ValidateDecorators` until E10S2's `@plugin()` activates them.
+  parsed documents via `ValidateDecorators`; E10S2's activation consumes the `@init*`
+  family of declared plugins (next section).
 - **Two-phase resolver lifecycle** (functional analysis §7.5, clean-room per ADR 0002):
   a resolver contribution implements `Process` (static schema validation — no value
   resolution; declares item dependencies via `addDep`) and `Resolve` (value resolution).
@@ -235,10 +237,76 @@ third-party loading, no `@plugin()` declaration (E10S2), no subprocess protocol 
   result), TTL specs parsed by `cache.ParseTTL` (no second parser).
 - **`standardVars`:** a plugin declares expected environment variables;
   `StandardVarWarnings` surfaces one `errs.Warning` (E2S6 channel) per unwired variable.
-  The "is the plugin active" scoping arrives with E10S2.
+  The active-plugin scoping (the `active` set — nil keeps the unscoped every-registered
+  view) arrived with E10S2.
 
 No product behavior changes without contributions: the registry is empty until E10S3
 registers first-party plugins, and every subsystem keeps its built-in behavior exactly.
+
+## Plugins — declaration + init lifecycle (E10S2)
+
+`@plugin(<name>)` makes compiled-in plugins usable from schemas: the root decorator
+activates a plugin from the E10S1 registry — project-global (one declaration anywhere in
+the project's schema files suffices; duplicates are idempotent; an unknown name fails
+loudly, naming the plugin and the registered names). `@init<Plugin>(key=value, ...)`
+init decorators create instances; instances are selected by id; sensitive inputs are
+handed over as item references, never inline. There is no version argument on
+`@plugin()`: the compiled registry holds exactly one version per plugin (ADR 0003
+direction (a)), so duplicate declarations are always same-version.
+
+- **Declaration** (`plugin.Declare`): scans the loaded `load.Config`'s root decorators
+  (file-processing order, source order — the `@currentEnv` scan precedent), in two
+  passes: the `@plugin(<name>)` declarations first (a call with exactly one bare
+  positional token — the `domain(idna)` convention; no quotes, no whitespace), then the
+  init decorators, so an init decorator may precede its `@plugin()` in file order. The
+  `init` prefix family in the root position belongs to init decorators — unlike the
+  reserved `generate` family, contributions own it (a plugin registers its init
+  decorator through the E10S1 root-decorator API; the builtin shadowing set refuses the
+  `plugin` decorator name itself). An `@init<Plugin>` decorator resolves through its
+  registered owner plugin, which must be declared (the error names the `@plugin()` fix);
+  the owner's registered init-decorator validator runs — plugin-side policy (the E10S2
+  test plugin rejects inline literals for its sensitive `token` argument: the reference
+  is the path; plugin-side sensitive-argument declaration generalizes in E10S3).
+- **Init arguments:** `id=<instance>` (optional — the default instance id is `default`;
+  a duplicate `(plugin, id)` with identical arguments is idempotent, conflicting
+  arguments are a loud error naming both positions), the `forEnv(<env>)` value form and
+  `$ITEM` references; argument names follow the decorator-name grammar, values are raw
+  text up to the next top-level comma (nesting-aware). The `forEnv(<env>)` form segments
+  the argument per environment: a gated argument is set (to `true`) only when the load's
+  resolved current environment (`Config.CurrentEnv` — `@currentEnv` > `--env`) equals
+  `<env>`; an empty environment activates no gated argument. Different environments
+  therefore produce different instance configurations (least-privilege segmentation).
+- **Instance model:** instances per plugin keyed by `id`. `Activation.Instance(plugin,
+  id)` selects by id (missing → an error naming the id and the known ids);
+  `Activation.DefaultInstance` is the deterministic default: an instance matches the
+  current environment when it carries no `forEnv(...)` argument or one gated for it —
+  exactly one match is the default, zero (missing) or several (ambiguous) are loud
+  errors. Instance state lives on the instance; its cache is the plugin's E10S1 scoped
+  cache (`Instance.Cache`).
+- **Reference handoff:** init arguments accept `$ITEM` references to schema items; at
+  instantiation the referenced item's *resolved* value is handed to the instance (the
+  wiring looks references up in the resolve result — process.env overrides included).
+  The schema holds the reference, not the secret. Instantiation runs after resolution:
+  a reference to a `golock()` placeholder item resolves in the same pass (no second
+  prompt), and an unknown reference fails the load loudly.
+- **Activation wiring (load path):** `golock load` activates after parse and before
+  resolve: `Declare` (abort-on-error — a failed declaration fails the load, no partial
+  activation) → `standardVars` warnings scoped to the declared plugins (a plugin
+  declared twice warns once — the active set is a set) → the declared resolvers applied
+  through the E10S1 `ApplyResolvers` seam, pre-checked so a collision aborts the whole
+  apply (nothing half-wired — the E10S1 bug-review constraint) → resolve →
+  `Instantiate`. The frozen path stays activation-free (plugins are a
+  runtime-resolution feature); the other resolve-consuming commands adopt the same seam
+  as first-party plugins arrive (E10S3). On the resolve side, `Engine.Register` refuses
+  a name that carries a two-phase contribution — replacing it would desync the
+  contribution's phases (the E10S1 bug-review guard) — and `HasResolver` is the wiring
+  pre-check probe.
+- **Compiled-in plugins:** none ship yet — the CLI registry (`builtinPlugins`) is empty
+  until E10S3 registers the first-party plugins; until then every `@plugin(<name>)`
+  declaration fails loudly with the (empty) registered-names list. Resolver-side
+  instance consumption is prepared (the instance-selection API; the E10S2 test plugin's
+  resolver demonstrates it) — the product seam for plugin resolvers arrives with
+  E10S3.
 
 ## Cross-cutting
 

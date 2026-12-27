@@ -1,11 +1,13 @@
-// Package plugin implements the contrib model (WP E10S1): the
+// Package plugin implements the contrib model (WP E10S1) and the plugin
+// declaration + init lifecycle (WP E10S2): the
 // in-process registry through which compiled contributions extend
 // golock — root/item decorators, data types, resolver functions, codegen
 // generators, proxy transforms — with the two-phase resolver lifecycle,
 // a scoped plugin cache and collision-errors-instead-of-shadowing. This
-// is direction (a) of [ADR 0003] (in-binary registry): no @plugin()
-// declaration, no init lifecycle, no instances, no third-party loading
-// (E10S2+), no subprocess protocol (E10S4). No icon/telemetry contribs
+// is direction (a) of [ADR 0003] (in-binary registry): the @plugin(<name>)
+// declaration, the @init<Plugin> lifecycle and the per-id instances live
+// in activate.go; third-party loading stays out (E10S4), no subprocess
+// protocol (E10S4). No icon/telemetry contribs
 // either (cosmetic in the original; golock has no telemetry — D7 —
 // noted, not built).
 //
@@ -13,7 +15,8 @@
 //
 // This package imports the subsystem packages for their EXISTING types
 // (typeconv.Factory, resolve.ContribResolver, codegen.Emitter,
-// proxy.TransformSchemeApply, envspec.Decorator) — the subsystems never
+// proxy.TransformSchemeApply, envspec.Decorator, load.Config for the
+// declaration scan) — the subsystems never
 // import plugin, so no import cycle is possible. Contributions become
 // visible to a subsystem where its lookup happens today, through these
 // seams:
@@ -32,9 +35,10 @@
 //     (policy compile validates transform={scheme=…} against it, the
 //     MITM boundary applies it);
 //   - decorators: [Registry.ValidateDecorators] validates parsed
-//     envspec documents against the registered contributions; no
-//     subsystem consumes decorator contributions until E10S2's
-//     @plugin() declaration activates plugins.
+//     envspec documents against the registered contributions; the E10S2
+//     activation (Declare) consumes the @init* family of the declared
+//     plugins — the other decorator contributions reach a subsystem only
+//     where its lookup runs ValidateDecorators.
 //
 // Registration is explicit (no init() magic): compiled-in contribs and
 // test plugins register through the same exported API.
@@ -379,12 +383,13 @@ func (r *Registry) SetStandardVars(pluginName string, vars ...string) error {
 
 // StandardVarWarnings returns one *errs.Warning (the E2S6 warning
 // channel) per standard variable that the environment does not provide;
-// a nil lookup selects os.LookupEnv. The "is the plugin active in this
-// project" scoping arrives with E10S2's @plugin() declaration — until
-// then every registered plugin's declarations warn. Plugins are
-// visited in sorted name order, variables in declared order
-// (deterministic output).
-func (r *Registry) StandardVarWarnings(lookup func(string) (string, bool)) []*errs.Warning {
+// a nil lookup selects os.LookupEnv. The active set scopes the warnings
+// to the declared/active plugins (E10S2): a nil active set warns about
+// every registered plugin (the unscoped view), a non-nil set only about
+// the plugins named in it — a plugin declared twice warns once (the set
+// is a set). Plugins are visited in sorted name order, variables in
+// declared order (deterministic output).
+func (r *Registry) StandardVarWarnings(lookup func(string) (string, bool), active map[string]bool) []*errs.Warning {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
@@ -398,6 +403,9 @@ func (r *Registry) StandardVarWarnings(lookup func(string) (string, bool)) []*er
 
 	var warnings []*errs.Warning
 	for _, name := range names {
+		if active != nil && !active[name] {
+			continue
+		}
 		for _, v := range declared[name] {
 			if _, ok := lookup(v); ok {
 				continue
@@ -409,6 +417,20 @@ func (r *Registry) StandardVarWarnings(lookup func(string) (string, bool)) []*er
 		}
 	}
 	return warnings
+}
+
+// Names lists the registered plugin names, sorted. The unknown-plugin
+// error of the @plugin() declaration (E10S2) uses it to show what the
+// binary actually provides.
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.plugins))
+	for name := range r.plugins {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Cache returns the plugin's scoped value cache (created on first
@@ -584,6 +606,7 @@ var builtinRootDecorators = map[string]bool{
 	"currentEnv":  true, // internal/load/currentenv.go (matched case-insensitively)
 	"proxyConfig": true, // envspec.ProxyConfigDecoratorName (internal/proxy matches case-insensitively)
 	"proxy":       true, // envspec.ProxyDecoratorName, root form: detached rule
+	"plugin":      true, // this package's activation scan (activate.go, E10S2)
 	sensitivity.DefaultSensitiveDecoratorName: true, // internal/sensitivity (root default)
 	sensitivity.InferFromPrefixDecoratorName:  true, // internal/sensitivity (root default)
 	"auditIgnorePaths":                        true, // internal/cli/commands/audit.go (collectAuditRefinement)
