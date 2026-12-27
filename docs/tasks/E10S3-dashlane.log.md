@@ -89,3 +89,38 @@ are in the base; stack 79 [77, 78, 80, 81, 82]). Binding definition:
   auto-sync success line during read); service-device-key lifecycle
   (rotation/revocation) OUT OF SCOPE for E10S3 (handout requirement). Next:
   L3 completeness review.
+- L3 (2026-12-27, orchestrator): implementer report received - 2 commits pushed
+  (c5a5a3b feat, d8e081d docs) on base d7c35b3, tree clean, no PR. Independent gate
+  verification at d8e081d: go fix/gofmt/vet/lint/vuln clean, go test -count=1 ./... =
+  3375 passed in 30 packages (+80 vs base; new dashlane package); implementer also ran
+  -shuffle=on on the two touched packages. SURFACE-EXISTENCE VERDICT: the official
+  `dcli` EXISTS - Dashlane/dashlane-cli (official Dashlane org, same org as the official
+  load-secrets-action; Apache-2.0; bin "dcli"; homepage cli.dashlane.com; v6.2652.0
+  actively maintained). Verified shape (official docs + src): `dcli read <path>`;
+  grammar `dl://<identifier>[/<field>][?<transformer>]` - identifier = secret ID
+  (uppercase UUID) or title, field OPTIONAL (whole-secret JSON), transformers
+  ?otp/?otp+expiry/?otp_uri/?otp_uri+expiry/?json=<path>, >2 slash-chunks error; output
+  value + exactly one newline; CI auth DASHLANE_SERVICE_DEVICE_KEYS env = dls_<accessKey>
+  _<base64 payload> via `dcli devices register` (one-time, 2FA), consumed at CLI startup
+  (no login step, no session dir - simpler than proton-pass); interactive = `dcli sync`.
+  ORCHESTRATOR RULINGS on the three flagged deviations (all follow the WP's own
+  verify->flag->implement clause): (1) VERIFIED REFERENCE SHAPE ACCEPTED - field
+  optional + whole-secret JSON + identifier-by-ID-or-title + transformer query is the
+  documented grammar; the WP decision 3's field-required house rule yields to the
+  verified surface (enforcing it would diverge from the CLI gratuitously); empty
+  components still fail loudly (decision 3's own rule kept). (2) device_key= ALONE
+  ACCEPTED (no device-id) - the dls_ blob carries the device identity (access key +
+  login + secret + master password); a separate device-id input would be inert dead
+  config; decision 5's "different auth shape -> FLAG + adapt" clause covers it.
+  (3) device_key= SNAKE_CASE ACCEPTED - the E10S2 init-arg grammar excludes hyphens
+  (envspec isDecoratorNameChar [a-zA-Z0-9_]; parseInitArgs rejects device-key before
+  any instance exists - file:line evidence given); the bitwarden client_id precedent;
+  the validator's hyphen-hint message pointing at device_key= is the right UX.
+  Batch argument (no batch/listing value form in dcli; per-unique-ref cached read;
+  device key rides the child env on every invocation - no login/session lifecycle)
+  ACCEPTED per decision 6. Risks (fixture-pinned surface + re-verify; stdout-purity
+  caveat - winston console transport could emit extra stdout lines in some configs,
+  documented; transformer pass-through - CLI owns the grammar) - PR known-limitations.
+  Service-device-key lifecycle rotation/revocation OUT OF SCOPE documented per the
+  handout. Next: L4 completeness review (fresh review-profile run, static, evidence
+  files; the three rulings above are part of the standard).
