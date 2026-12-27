@@ -61,7 +61,7 @@ func TestValidateInitDecorator(t *testing.T) {
 		{name: "empty auth", src: "@init1password(auth=)", wantErr: "unknown auth"},
 		{name: "literal token rejected", src: "@init1password(auth=service-account, token=hunter2)", wantErr: "sensitive"},
 		{name: "empty token literal rejected", src: "@init1password(auth=service-account, token=)", wantErr: "sensitive"},
-		{name: "forEnv token rejected", src: "@init1password(auth=service-account, token=forEnv(dev))", wantErr: "sensitive"},
+		{name: "forEnv token rejected", src: "@init1password(auth=service-account, token=forEnv(dev))", wantErr: "forEnv(...)"},
 		{name: "forEnv auth rejected", src: "@init1password(auth=forEnv(dev))", wantErr: "not supported"},
 		{name: "forEnv auth rejected with token", src: "@init1password(auth=forEnv(dev), token=$T)", wantErr: "not supported"},
 		{name: "malformed argument", src: "@init1password(noequals)", wantErr: ""}, // the generic parser reports it

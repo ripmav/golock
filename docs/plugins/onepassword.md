@@ -163,8 +163,9 @@ asserted in the tests).
 - **Secret hygiene** — a resolved secret appears only in the load's value
   contract (stdout / the `--agent`-redacted output). The service token never
   appears in any error, warning or log line — it travels via the child's
-  env, and even an op diagnostic that echoed it is redacted from the clipped
-  stderr before it reaches an error. The error paths never dump the
+  env, and even an op diagnostic that echoed it is redacted before the
+  stderr is clipped into an error (the clip boundary can split a token —
+  redaction runs first). The error paths never dump the
   subprocess environment. The schema holds the token reference, not the
   literal.
 
@@ -205,7 +206,8 @@ asserted in the tests).
 
 The plugin's tests run against a fake `op` CLI fixture (a shell script
 recording its argv and the auth env vars per invocation, serving canned
-secrets byte-exact, with exit-code and stdin-probe knobs — the repo's
+secrets byte-exact, with exit-code, stdin-probe and partial-stdout-on-
+failure knobs — the repo's
 fake-CLI pattern): no real 1Password, no real `op`, no network, no real
 credentials. Pipeline tests drive the real load/resolve path (declaration →
 activation → resolution) for both auth paths, asserting the bounded bulk

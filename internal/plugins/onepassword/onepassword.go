@@ -149,8 +149,8 @@ func Register(reg *plugin.Registry) error {
 // validateInitDecorator is the @init1password argument policy: the
 // allowed arguments are auth= (app|service-account, the default app),
 // token= (the service-account token — sensitive: a $ITEM reference,
-// never an inline literal) and id= (the E10S2 lifecycle's instance
-// id). Anything else is an error; a malformed argument is left to the
+// never an inline literal or forEnv(...)) and id= (the E10S2 lifecycle's
+// instance id). Anything else is an error; a malformed argument is left to the
 // generic init-argument parser (the bitwarden plugin's split of
 // responsibilities); the service-account path (or an indirect $ITEM
 // auth= that declaration cannot resolve) requires the token — an
@@ -187,7 +187,7 @@ func validateInitDecorator(d *envspec.Decorator) error {
 			authLiteral = !strings.HasPrefix(value, "$")
 		case tokenArgKey:
 			if !strings.HasPrefix(value, "$") {
-				return fmt.Errorf("@%s: argument %s is sensitive; pass a reference ($ITEM), not an inline literal", initDecoratorName, tokenArgKey)
+				return fmt.Errorf("@%s: argument %s is sensitive; pass a $ITEM reference, not an inline literal or forEnv(...)", initDecoratorName, tokenArgKey)
 			}
 			hasToken = true
 		case idArgKey:
@@ -441,9 +441,9 @@ func lp(s string) string {
 // opEnv — the selected auth path only, the token via env never argv.
 // stdin stays closed (Output with nil Stdin reads /dev/null): a prompt
 // fails loudly instead of hanging the load. The invocation's process
-// is killed at opExecTimeout. The failing command's stderr is clipped
-// into the error (op diagnostics; a failing read produces no secret)
-// with any service-token occurrence redacted.
+// is killed at opExecTimeout. The failing command's stderr is redacted
+// of any service-token occurrence and clipped into the error (op
+// diagnostics; a failing read produces no secret).
 func runOp(token string, args ...string) (string, error) {
 	bin, err := exec.LookPath(opCLI)
 	if err != nil {
@@ -467,7 +467,9 @@ func runOp(token string, args ...string) (string, error) {
 			return "", fmt.Errorf("%q timed out after %s: %w", desc, opExecTimeout, ctx.Err())
 		}
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			return "", fmt.Errorf("%q failed (exit %d): %s", desc, ee.ExitCode(), redactToken(clipStderr(ee.Stderr), token))
+			// Redact before clip: the clip boundary can split the token, and a
+			// split token escapes the full-token replace.
+			return "", fmt.Errorf("%q failed (exit %d): %s", desc, ee.ExitCode(), clipStderr([]byte(redactToken(string(ee.Stderr), token))))
 		}
 		return "", fmt.Errorf("%q failed: %w", desc, err)
 	}
@@ -498,8 +500,8 @@ func opEnv(token string) []string {
 }
 
 // redactToken replaces every occurrence of the service token inside
-// clipped op diagnostics: the token must never surface in an error
-// even if op's own stderr echoed its environment.
+// op diagnostics: the token must never surface in an error even if op's
+// own stderr echoed its environment.
 func redactToken(s, token string) string {
 	if token == "" {
 		return s

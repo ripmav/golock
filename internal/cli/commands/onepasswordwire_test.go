@@ -292,6 +292,36 @@ func TestOpWireOpFailure(t *testing.T) {
 	}
 }
 
+// TestOpWireStdoutDiscardedOnFailure: a failing op read that emitted
+// partial stdout — every error branch of runOp discards the command's
+// stdout; it must never surface in any output channel.
+func TestOpWireStdoutDiscardedOnFailure(t *testing.T) {
+	const partial = "partial-stdout-must-not-surface"
+	op := newFakeOp(t, opSecrets())
+	op.setKnob(t, "read_stdout_partial", partial)
+	op.setKnob(t, "read_exit", "1")
+	op.setKnob(t, "read_msg", "could not find item")
+	code, stdout, stderr := runPassWireLoad(t, newOpRegistry(t), map[string]string{
+		".env.schema": opSchema("", "EMAIL=op(op://vault/db/password)\n"),
+	})
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	for _, want := range []string{"could not find item", "failed (exit 1)"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	for _, leak := range []string{partial, opWireDBSecret} {
+		if strings.Contains(stdout, leak) || strings.Contains(stderr, leak) {
+			t.Errorf("output = %q / %q, must not carry %q (stdout is discarded on failure)", stdout, stderr, leak)
+		}
+	}
+}
+
 // TestOpWireTokenRedactedFromFailures: even when op's own stderr echoes
 // the service token, the error channel stays clean — the plugin
 // redacts every token occurrence from the clipped diagnostics (the
@@ -319,6 +349,41 @@ func TestOpWireTokenRedactedFromFailures(t *testing.T) {
 	}
 	if strings.Contains(stderr, opWireToken) || strings.Contains(stdout, opWireToken) {
 		t.Errorf("output = %q / %q, must not carry the service token", stdout, stderr)
+	}
+}
+
+// TestOpWireTokenRedactedAcrossClipBoundary: a token straddling the
+// 200-byte clip boundary must still be fully redacted — redaction runs
+// BEFORE clipping, so the cut cannot leave a token prefix in the error
+// channel (a clip-then-redact order leaks the pre-cut prefix: the
+// full-token match no longer finds the split token).
+func TestOpWireTokenRedactedAcrossClipBoundary(t *testing.T) {
+	t.Setenv("OP_SA_TOKEN", opWireToken)
+	op := newFakeOp(t, opSecrets())
+	op.setKnob(t, "read_exit", "1")
+	// Geometry: 190 filler bytes, then the 20-byte token — it starts
+	// at byte 190 and straddles the 200-byte cut; the pre-cut fraction
+	// is the token's first 10 bytes.
+	const fillerLen = 190
+	op.setKnob(t, "read_msg", strings.Repeat("x", fillerLen)+opWireToken+" trailing diagnostics")
+	code, stdout, stderr := runPassWireLoad(t, newOpRegistry(t), map[string]string{
+		".env.schema": opSchema("auth=service-account, token=$OP_SA_TOKEN",
+			"EMAIL=op(op://vault/db/password)\n"),
+	})
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	if !strings.Contains(stderr, "[redacted]") {
+		t.Errorf("stderr = %q, want the token redacted across the clip boundary", stderr)
+	}
+	cutPrefix := opWireToken[:200-fillerLen]
+	for _, leak := range []string{opWireToken, cutPrefix} {
+		if strings.Contains(stderr, leak) || strings.Contains(stdout, leak) {
+			t.Errorf("output = %q / %q, must not carry the service token (or its clip-boundary prefix %q)", stdout, stderr, leak)
+		}
 	}
 }
 
@@ -545,7 +610,9 @@ const fakeOpScript = `#!/bin/sh
 # subcommand from one-file-per-ref fixtures under @ROOT@/refs
 # (first line: the reference; the rest: the value, byte-exact —
 # op read --no-newline prints the secret without a trailing
-# newline).
+# newline). Knobs: read_exit (+ read_msg diagnostic on stderr) fails
+# the read; read_stdout_partial emits partial stdout before the
+# failure (the stdout-discard-on-error regression mode).
 root="@ROOT@"
 {
 	first=1
@@ -580,6 +647,9 @@ if [ "$1" = "read" ]; then
 		*) ref="$a"; break ;;
 		esac
 	done
+	if [ -f "$root/read_stdout_partial" ]; then
+		cat "$root/read_stdout_partial"
+	fi
 	if [ -f "$root/read_exit" ]; then
 		[ -f "$root/read_msg" ] && cat "$root/read_msg" >&2
 		exit "$(cat "$root/read_exit")"
