@@ -181,3 +181,18 @@ activation seam + pass plugin are in the base). Binding definition:
   green (full suite; pass plugin + E10S2 suites untouched and green). No new
   module dependencies (T1). Known items from L6 NOT touched (per triage).
   Next: L8 bug re-review (fresh run, delta = d7ad0eb..HEAD).
+- L8 (2026-12-27, orchestrator): fix round 1 report received - all 4 items confirmed +
+  fixed: (1) HIGH duplicate-title hole closed by DROPPING the exact-title loop (the
+  verdict's "equivalently" alternative; also closes the adjacent exact+substring
+  multiplicity case; fail-without-fix verified at unit + wire level - the wire test
+  reproduced the exact wrong-secret delivery); (2) LOW http:// via doc note +
+  acceptance pin (no runtime warning channel exists resolver->stderr; wiring one =
+  load-path rewiring outside the seam contract; follow-up recorded: warning-channel
+  seam story); (a) forEnv(backend=) rejected at declaration (wire-verified, zero
+  requests); (b) readBounded limit+1 with a distinct size-limit error (boundary
+  exactly-at-limit resolves). 5 commits d7ad0eb..17dcc22, no rewrites, metadata clean.
+  Independent gate verification at 17dcc22: all gates clean, go test -count=1 ./... =
+  3079 passed in 26 packages (+10). Implementer-flagged for re-review: the drop-loop
+  vs count-exact semantics choice (differ on ["Gmail","Gmail2"]: error vs silent exact
+  resolve - fixer chose error, matching the substring branch + never-guess-silently).
+  Next: L9 bug re-review (fresh review-profile run; delta = the 5 fix commits).
