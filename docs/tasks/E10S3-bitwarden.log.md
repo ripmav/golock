@@ -196,3 +196,21 @@ activation seam + pass plugin are in the base). Binding definition:
   vs count-exact semantics choice (differ on ["Gmail","Gmail2"]: error vs silent exact
   resolve - fixer chose error, matching the substring branch + never-guess-silently).
   Next: L9 bug re-review (fresh review-profile run; delta = the 5 fix commits).
+- L9 (2026-12-27, orchestrator): bug re-review r1 verdict - 1 LOW bug: the findCipher
+  ambiguity error's remedy clause ("; use the cipher id or the full title",
+  bitwarden.go:405) is a dead end for exact duplicates (the full title IS the typed
+  ref - deterministic same-error retry; only the cipher id disambiguates). Pre-existing
+  string, but the round-1 fix routes exact duplicates into it for the first time.
+  Drop-loop semantics choice JUDGED CORRECT by the re-reviewer (count-exact would
+  silently pick between two plausible secrets; pass's exact precedence is unsound for
+  non-unique titles). All 4 fixes verified correct; no bugs introduced by the fixes;
+  delta confined to scope; tests purely additive; commit metadata clean.
+  Orchestrator triage: fix round 2 (of max 2) - LOW bug (drop/qualify the clause,
+  e.g. "; use the cipher id (titles may repeat)") + ADOPTED question: qualify the
+  forEnv-rejection doc sentence to name the id= path (on the default path a gated-off
+  instance drops out of DefaultInstance loudly, not silently - the doc overstates).
+  NOT in scope (recorded): userinfo echo in restServer's rejection error (pre-existing,
+  outside the delta - future hygiene pass); WP decision-3 wording superseded by the L6
+  verdict (no action); L7 log citation drift cli.go:51 vs :47 (claim holds, log is
+  historical record). Next: fixer #2, then bug re-review r2; if clean -> PR #78 +
+  stack [77, 78].
