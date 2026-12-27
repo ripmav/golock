@@ -251,3 +251,17 @@ activation seam + pass plugin are in the base). Binding definition:
   packages. Next: L12 bug re-review r2 (fresh review-profile run; delta = the 3 fix
   commits; LAST re-review - fix-round cap reached; a further finding would be an
   accept-residual/escalate decision).
+- L12 (2026-12-27, orchestrator): CYCLE COMPLETE - final bug re-review r2 verdict
+  CLEAN. New error wording verified unconditionally valid for every shape reaching the
+  branch (exact duplicates + near-duplicate substring ambiguity; the id advice resolves
+  both; only duplicate ids would break it - server-enforced UUIDs, impossible); no
+  residual "full title" advice in code/docs/tests; test forbid-clause is the
+  load-bearing half (pin alone passes pre-fix - noted for future rewords); id=-scoped
+  doc precision accurate. Questions (non-findings): ambiguity error lists titles not
+  ids (future polish - title+id pairs bloat the message); L10 citation drift :405 vs
+  :406 (historical record). Cycle tally: implementer r1 -> completeness COMPLETE r1
+  (zero gaps) -> bug review (HIGH dup-title wrong-secret + LOW http:// silent + 2
+  adopted) -> fix round 1 (drop-loop semantics, judged correct) -> re-review r1 (1 LOW
+  dead-end remedy) -> fix round 2 -> re-review r2 CLEAN. Fix-round cap (2) used.
+  Next: PR #78 (base feat/e10s3-pass) + create the GitHub stack [77, 78] + CI check,
+  then the 1password story.
