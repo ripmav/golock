@@ -74,3 +74,18 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   docs; dynamic refs unbatchable; error-location integrity; op run semantics), bounded
   invocations asserted. External surface verified against 1Password's live public docs.
   Next: L4 completeness review (fresh review-profile run, static, evidence files).
+- L4 (2026-12-27, orchestrator): completeness round 1 verdict COMPLETE - zero gaps
+  (all decisions 1-12 + acceptance criteria delivered and test-backed; the 5 accepted
+  rulings verified as described; no scope creep; commit metadata clean). Cosmetic
+  fixes in this commit: trailing newlines added to docs/plugins/onepassword.md +
+  docs/tasks/E10S3-1password.md. Observed-not-scored items carried to bug review:
+  (1) runOp error desc joins argv with spaces - whitespace-bearing refs render with
+  ambiguous boundaries (cosmetic, TestOpWireSingleArgv pins the recorded string);
+  (2) token=forEnv rejection message classifies the forEnv form as an inline literal
+  (wording only, rejection correct + pinned); (3) fake-op unknown-ref fallback not
+  exercised end-to-end (read_exit knob drives the same plugin path). ORCHESTRATOR
+  RULING: docs/architecture.md "Compiled-in plugins: none shipped yet" staleness is
+  PRE-EXISTING in the base (pass/bitwarden did not update it; no plugin WP's doc list
+  includes it) - deferred to the batch-level follow-up docs PR together with epics.md
+  (orchestration state decision 4), not this delta. Next: L5 bug review (fresh
+  review-profile run, static, delta = 880643c...HEAD).
