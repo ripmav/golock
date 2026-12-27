@@ -185,8 +185,8 @@ func TestBuiltinShadowingRefused(t *testing.T) {
 	}
 	// Root decorators: builtins (case-insensitive — the proxy and
 	// @currentEnv consumers match case-insensitively) + the generate
-	// prefix family.
-	for _, name := range []string{"import", "CurrentEnv", "currentenv", "proxyConfig", "proxy", "auditIgnorePaths", "auditIgnoreKeys", "auditExtraPatterns", "generate", "generateFoo"} {
+	// prefix family + the E10S2 activation decorator.
+	for _, name := range []string{"import", "CurrentEnv", "currentenv", "proxyConfig", "proxy", "plugin", "Plugin", "auditIgnorePaths", "auditIgnoreKeys", "auditExtraPatterns", "generate", "generateFoo"} {
 		err := r.RegisterRootDecorator("contrib", name, nil)
 		if err == nil {
 			t.Errorf("root decorator %q: want a shadowing/reservation error", name)
@@ -347,7 +347,7 @@ func TestSetStandardVars(t *testing.T) {
 	if err := r.SetStandardVars("contrib", "ONLY"); err != nil {
 		t.Fatalf("SetStandardVars replace: %v", err)
 	}
-	warnings := r.StandardVarWarnings(func(string) (string, bool) { return "", false })
+	warnings := r.StandardVarWarnings(func(string) (string, bool) { return "", false }, nil)
 	if len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "ONLY") {
 		t.Errorf("after replacement: got %v, want exactly the ONLY warning", warnings)
 	}
@@ -364,7 +364,7 @@ func TestStandardVarWarnings(t *testing.T) {
 
 	t.Run("unwired vars warn through the E2S6 channel", func(t *testing.T) {
 		t.Parallel()
-		warnings := r.StandardVarWarnings(func(string) (string, bool) { return "", false })
+		warnings := r.StandardVarWarnings(func(string) (string, bool) { return "", false }, nil)
 		if len(warnings) != 3 {
 			t.Fatalf("got %d warnings, want 3 (one per unwired var)", len(warnings))
 		}
@@ -393,7 +393,7 @@ func TestStandardVarWarnings(t *testing.T) {
 		warnings := r.StandardVarWarnings(func(k string) (string, bool) {
 			v, ok := env[k]
 			return v, ok
-		})
+		}, nil)
 		if len(warnings) != 2 {
 			t.Errorf("got %d warnings, want 2 (ALPHA_URL is wired)", len(warnings))
 		}
@@ -402,7 +402,7 @@ func TestStandardVarWarnings(t *testing.T) {
 	t.Run("nil lookup reads the process environment", func(t *testing.T) {
 		// No t.Parallel(): t.Setenv is incompatible with parallel tests.
 		t.Setenv("ALPHA_TOKEN", "set")
-		warnings := r.StandardVarWarnings(nil)
+		warnings := r.StandardVarWarnings(nil, nil)
 		// ALPHA_TOKEN is set; ALPHA_URL and ZETA_TOKEN are not (unless
 		// the host happens to define them — the assertion stays
 		// honest by checking the message content, not the count).

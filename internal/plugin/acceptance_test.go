@@ -253,7 +253,7 @@ func TestAcceptanceStandardVarsWarning(t *testing.T) {
 	t.Setenv("TESTPLUGIN_TOKEN", "wired")
 	r, _ := newAcceptanceRegistry(t)
 
-	warnings := r.StandardVarWarnings(nil)
+	warnings := r.StandardVarWarnings(nil, nil)
 	if len(warnings) != 1 {
 		t.Fatalf("got %d warnings, want 1 (TESTPLUGIN_TOKEN is wired, TESTPLUGIN_URL is not)", len(warnings))
 	}
