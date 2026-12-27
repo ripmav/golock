@@ -80,7 +80,7 @@ type Engine struct {
 // Option customizes an Engine.
 type Option func(*Engine)
 
-// WithEnvLookup replaces the process-environment lookup (testing).
+// WithEnvLookup replaces the process-environment lookup.
 // The default is os.LookupEnv.
 func WithEnvLookup(f func(string) (string, bool)) Option {
 	return func(e *Engine) { e.envLookup = f }

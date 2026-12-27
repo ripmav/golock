@@ -80,9 +80,10 @@ const (
 )
 
 // passExecTimeout caps one pass CLI invocation (the engine execResolver
-// precedent: resolve.DefaultExecTimeout) — a stalled gpg-agent socket
-// must not hang the load. An unexported var so tests can shrink it;
-// no new public config surface.
+// precedent: resolve.DefaultExecTimeout): the deadline kills the
+// stalled process; without WaitDelay a pipe-holding grandchild can
+// still extend the wait (the engine carries the same residual). An
+// unexported var so tests can shrink it; no new public config surface.
 var passExecTimeout = resolve.DefaultExecTimeout
 
 // Register registers the pass plugin (identity, @initPass init
@@ -360,10 +361,10 @@ func showKey(store, entry string) string {
 // argv entry (never shell-interpolated), PASSWORD_STORE_DIR set to the
 // resolved store. stdin stays closed (Output with nil Stdin reads
 // /dev/null): a locked store fails loudly instead of prompting. The
-// invocation is bounded by passExecTimeout: a timeout fails loudly
-// naming the operation and the store. The failing command's stderr is
-// clipped into the error (GPG diagnostics; a failing show produces no
-// secret).
+// invocation's process is killed at passExecTimeout: a timeout fails
+// loudly naming the operation and the store. The failing command's
+// stderr is clipped into the error (GPG diagnostics; a failing show
+// produces no secret).
 func runPass(store string, args ...string) (string, error) {
 	bin, err := exec.LookPath(passCLI)
 	if err != nil {
