@@ -638,7 +638,7 @@ func TestRunMediationTimeoutBounded(t *testing.T) {
 	res, err := Run(t.Context(), Options{
 		Dir:       dir,
 		Store:     store,
-		Decryptor: &CLIDecryptor{Dir: dir, Binary: bin, Timeout: 500 * time.Millisecond},
+		Decryptor: &etxtbsyDecryptor{t: t, inner: &CLIDecryptor{Dir: dir, Binary: bin, Timeout: 500 * time.Millisecond}},
 	})
 	elapsed := time.Since(start)
 	if err != nil {

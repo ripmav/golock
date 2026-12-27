@@ -1,11 +1,13 @@
 package migrate
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,6 +28,44 @@ func writeFakeVarlock(t *testing.T, dir, script string) string {
 	return path
 }
 
+// The retry budget must stay far below the 10 s elapsed bounds the
+// fake-CLI timing tests pin, since retries add to wall time.
+const (
+	etxtbsyRetryBudget  = 5 * time.Second
+	etxtbsyRetryBackoff = 50 * time.Millisecond
+)
+
+// decryptWithRetry calls dec.Decrypt, retrying only a transient ETXTBSY —
+// exec of a freshly written fake CLI hits "text file busy" under parallel
+// load (house precedent: PR #58). Every other error — ErrCLINotFound, CLI
+// failures, timeouts — passes through untouched.
+func decryptWithRetry(t *testing.T, dec Decryptor, ctx context.Context, key string) (string, error) {
+	t.Helper()
+	deadline := time.Now().Add(etxtbsyRetryBudget)
+	for attempt := 1; ; attempt++ {
+		got, err := dec.Decrypt(ctx, key)
+		if err == nil || !errors.Is(err, syscall.ETXTBSY) {
+			return got, err
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Decrypt(%q) after %d attempts: %v", key, attempt, err)
+		}
+		t.Logf("Decrypt(%q) attempt %d: %v; retrying", key, attempt, err)
+		time.Sleep(etxtbsyRetryBackoff)
+	}
+}
+
+// etxtbsyDecryptor wraps a Decryptor injected via Options.Decryptor so
+// Run's mediation path gets the same ETXTBSY retry.
+type etxtbsyDecryptor struct {
+	t     *testing.T
+	inner Decryptor
+}
+
+func (d *etxtbsyDecryptor) Decrypt(ctx context.Context, key string) (string, error) {
+	return decryptWithRetry(d.t, d.inner, ctx, key)
+}
+
 // TestCLIDecryptorInvocation pins the exact documented invocation
 // (functional analysis §3.1/§3.4: `varlock printenv <KEY> --path <DIR>`)
 // and the plaintext handling.
@@ -38,7 +78,7 @@ printf 's3cret\n'
 `)
 	dec := &CLIDecryptor{Dir: "/some/project", Binary: bin}
 
-	got, err := dec.Decrypt(t.Context(), "SECRET")
+	got, err := decryptWithRetry(t, dec, t.Context(), "SECRET")
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)
 	}
@@ -62,7 +102,7 @@ func TestCLIDecryptorCROutput(t *testing.T) {
 	binDir := t.TempDir()
 	bin := writeFakeVarlock(t, binDir, "printf 's3cret\\r\\n'\n")
 	dec := &CLIDecryptor{Binary: bin}
-	got, err := dec.Decrypt(t.Context(), "K")
+	got, err := decryptWithRetry(t, dec, t.Context(), "K")
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)
 	}
@@ -78,7 +118,7 @@ func TestCLIDecryptorFailure(t *testing.T) {
 	binDir := t.TempDir()
 	bin := writeFakeVarlock(t, binDir, "echo 'key not found in schema' >&2\nexit 1\n")
 	dec := &CLIDecryptor{Binary: bin}
-	_, err := dec.Decrypt(t.Context(), "SECRET")
+	_, err := decryptWithRetry(t, dec, t.Context(), "SECRET")
 	if err == nil {
 		t.Fatal("Decrypt = nil error, want the CLI failure")
 	}
@@ -119,7 +159,7 @@ func TestCLIDecryptorBoundedWhenChildHoldsPipes(t *testing.T) {
 			bin := writeFakeVarlock(t, t.TempDir(), tt.script)
 			dec := &CLIDecryptor{Binary: bin, Timeout: 500 * time.Millisecond}
 			start := time.Now()
-			_, err := dec.Decrypt(t.Context(), "SECRET")
+			_, err := decryptWithRetry(t, dec, t.Context(), "SECRET")
 			elapsed := time.Since(start)
 			if err == nil {
 				t.Fatal("Decrypt = nil error, want the bounded failure")
@@ -151,7 +191,7 @@ fi
 printf 'ok\n'
 `)
 	dec := &CLIDecryptor{Binary: bin, Timeout: 10 * time.Second}
-	got, err := dec.Decrypt(t.Context(), "K")
+	got, err := decryptWithRetry(t, dec, t.Context(), "K")
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)
 	}
