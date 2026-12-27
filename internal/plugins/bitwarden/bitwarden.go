@@ -124,7 +124,8 @@ func Register(reg *plugin.Registry) error {
 // cannot be known at declaration time, so such a decorator must carry
 // them too; backend=forEnv(...) is rejected outright (backend is not a
 // boolean flag — the gated value is the "true" flag, never a backend
-// name, and gated off the argument would silently fall back to rest).
+// name, and on the explicit id= path a gated-off argument would
+// silently fall back to rest).
 func validateInitDecorator(d *envspec.Decorator) error {
 	var hasClientID, hasClientSecret bool
 	var backend string

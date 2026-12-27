@@ -49,8 +49,8 @@ credential) — pass a `$ITEM` reference. The rest backend (also the default)
 requires both credentials at declaration; an indirect `backend=` (a `$ITEM`
 reference) cannot be known at declaration time, so such a decorator must
 carry them too. `backend=forEnv(...)` is rejected at declaration: the gated
-value is the `"true"` flag, never a backend name, and gated off the argument
-would silently fall back to the default.
+value is the `"true"` flag, never a backend name, and on the explicit `id=`
+path a gated-off argument would silently fall back to the default.
 
 A `$ITEM` init reference resolves **before** the main resolution: the
 referenced item's schema graph is resolved through the base resolvers only.
