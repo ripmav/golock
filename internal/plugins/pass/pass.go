@@ -331,13 +331,21 @@ func infer(ref, store string, entries []string) (string, error) {
 // invocation per (store, entry) (decision 7: one show per resolved
 // entry).
 func show(inst *plugin.Instance, store, entry string) (string, error) {
-	return inst.Cache().GetOrSet("show:"+store+":"+entry, showTTL, func() (string, error) {
+	return inst.Cache().GetOrSet(showKey(store, entry), showTTL, func() (string, error) {
 		out, err := runPass(store, "show", entry)
 		if err != nil {
 			return "", err
 		}
 		return strings.TrimRight(out, "\r\n"), nil
 	})
+}
+
+// showKey builds the show cache key with length-prefixed components:
+// the plugin cache is shared by every instance, and ':' alone cannot
+// separate the components (store "/s" + entry "a:b" would collide with
+// store "/s:a" + entry "b" — wrong-secret delivery).
+func showKey(store, entry string) string {
+	return fmt.Sprintf("show:%d:%s:%d:%s", len(store), store, len(entry), entry)
 }
 
 // runPass execs the pass CLI (decision 8): exec.LookPath at call time

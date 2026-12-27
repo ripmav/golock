@@ -794,6 +794,52 @@ func TestPassWireInstanceSelection(t *testing.T) {
 	})
 }
 
+// TestPassWireShowCacheKeyNoCollision: the show cache key must be
+// injective across instances — the plugin cache is shared by every
+// instance, and store "/s" + entry "a:b" vs store "/s:a" + entry "b"
+// collided under naive ':' concatenation (the second instance would be
+// served the FIRST store's secret without an error).
+func TestPassWireShowCacheKeyNoCollision(t *testing.T) {
+	fp := newFakePass(t, fakePassOpts{stores: map[string]fakePassStore{
+		"s": {
+			entries: []string{"a:b"},
+			secrets: [][2]string{{"a:b", "s3cr3t-dev-key"}},
+		},
+		"s:a": {
+			entries: []string{"b"},
+			secrets: [][2]string{{"b", "s3cr3t-prod-key"}},
+		},
+	}})
+	code, stdout, stderr := runPassWireLoad(t, newPassRegistry(t), map[string]string{
+		".env.schema": "# @plugin(pass)\n" +
+			"# @initPass(id=dev, store=/s)\n" +
+			"# @initPass(id=prod, store=/s:a)\n" +
+			"\nA=pass(a:b, id=dev)\nB=pass(b, id=prod)\n",
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %q)", code, stderr)
+	}
+	for _, want := range []string{"A=s3cr3t-dev-key", "B=s3cr3t-prod-key"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want it to carry %s (each instance must get its OWN store's secret)", stdout, want)
+		}
+	}
+	// Both shows ran: under the colliding key the second would have been
+	// a cache hit serving the first store's secret.
+	want := []string{
+		"/s\tls",
+		"/s\tshow\ta:b",
+		"/s:a\tls",
+		"/s:a\tshow\tb",
+	}
+	if got := fp.invocations(t); !slices.Equal(got, want) {
+		t.Errorf("invocations = %q, want %q", got, want)
+	}
+	if strings.Contains(stderr, "s3cr3t-dev-key") || strings.Contains(stderr, "s3cr3t-prod-key") {
+		t.Errorf("stderr = %q, must not carry the secrets", stderr)
+	}
+}
+
 // --- the compiled-in registry ----------------------------------------------------------
 
 // TestPassWireBuiltinRegistry exercises the production path: the real
