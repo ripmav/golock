@@ -213,7 +213,7 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv, plugins *plu
 // here (the activation this lookup feeds is what they read), so a
 // reference into a plugin-resolved item fails loudly.
 func preResolveItemLookup(cfg *load.Config, lookupEnv func(string) (string, bool)) plugin.ItemLookup {
-	base := resolve.NewEngine()
+	base := resolve.NewEngine(resolve.WithEnvLookup(lookupEnv))
 	memo := map[string]string{}
 	return func(item string) (string, error) {
 		if v, ok := lookupEnv(item); ok {
@@ -239,7 +239,13 @@ func preResolveItemLookup(cfg *load.Config, lookupEnv func(string) (string, bool
 				continue
 			}
 			seen[key] = true
-			it := cfg.Items[key]
+			it, ok := cfg.Items[key]
+			if !ok {
+				// Not a schema item (env-only, builtin, unknown or
+				// filter-excluded ref): the base engine's lookup layers
+				// resolve it or fail it loudly.
+				continue
+			}
 			sub.Set(it)
 			refs, err := exprRefNames(it.RawValue)
 			if err != nil {

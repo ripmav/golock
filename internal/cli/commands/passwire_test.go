@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ripmav/golock/internal/cli"
+	"github.com/ripmav/golock/internal/load"
 	"github.com/ripmav/golock/internal/plugin"
 	"github.com/ripmav/golock/internal/plugins/pass"
 )
@@ -393,6 +394,153 @@ func TestPassWireInitReferenceHandoff(t *testing.T) {
 	}
 	if strings.Contains(stderr, passSecret) {
 		t.Errorf("stderr = %q, must not carry the secret", stderr)
+	}
+}
+
+// --- init-reference handoff: transitive refs (bug-fix round 1) ---------------------
+
+// TestPreResolveItemLookupTransitiveRefs: the walker skips references
+// that are not schema items — the base engine's lookup layers (injected
+// env, resolved values, GOLOCK_* builtins, UnknownRefError) resolve or
+// fail them; a missing item is never dereferenced (the nil-pointer
+// panic this round fixed).
+func TestPreResolveItemLookupTransitiveRefs(t *testing.T) {
+	env := map[string]string{"XDG_DATA_HOME": "/xdg"}
+	lookup := func(key string) (string, bool) { v, ok := env[key]; return v, ok }
+
+	cfg := &load.Config{}
+	cfg.Set(&load.Item{Key: "STORE_PATH", RawValue: "${XDG_DATA_HOME}/password-store"})
+	cfg.Set(&load.Item{Key: "CHAIN_A", RawValue: "${CHAIN_B}/a"})
+	cfg.Set(&load.Item{Key: "CHAIN_B", RawValue: "${XDG_DATA_HOME}/b"})
+	cfg.Set(&load.Item{Key: "BUILTIN_REF", RawValue: "${GOLOCK_BRANCH}"})
+	cfg.Set(&load.Item{Key: "UNKNOWN_REF", RawValue: "${NO_SUCH_TRANSITIVE_REF}"})
+	cfg.Set(&load.Item{Key: "DOTTED_REF", RawValue: "${foo.bar}"})
+	get := preResolveItemLookup(cfg, lookup)
+
+	t.Run("env-only transitive ref resolves", func(t *testing.T) {
+		got, err := get("STORE_PATH")
+		if err != nil || got != "/xdg/password-store" {
+			t.Errorf("get(STORE_PATH) = (%q, %v), want (/xdg/password-store, nil)", got, err)
+		}
+	})
+	t.Run("multi-level item chain resolves", func(t *testing.T) {
+		got, err := get("CHAIN_A")
+		if err != nil || got != "/xdg/b/a" {
+			t.Errorf("get(CHAIN_A) = (%q, %v), want (/xdg/b/a, nil)", got, err)
+		}
+	})
+	t.Run("builtin transitive ref resolves", func(t *testing.T) {
+		// The value is platform-dependent (locally empty); the pin is
+		// that the builtin layer resolves it instead of failing.
+		if _, err := get("BUILTIN_REF"); err != nil {
+			t.Errorf("get(BUILTIN_REF) = %v, want the builtin layer to resolve it", err)
+		}
+	})
+	t.Run("unknown transitive ref fails loud + located", func(t *testing.T) {
+		_, err := get("UNKNOWN_REF")
+		if err == nil || !strings.Contains(err.Error(), "unknown reference") ||
+			!strings.Contains(err.Error(), "NO_SUCH_TRANSITIVE_REF") {
+			t.Errorf("get(UNKNOWN_REF) = %v, want the located unknown-reference error", err)
+		}
+	})
+	t.Run("dotted transitive ref fails loud", func(t *testing.T) {
+		_, err := get("DOTTED_REF")
+		if err == nil || !strings.Contains(err.Error(), "foo.bar") {
+			t.Errorf("get(DOTTED_REF) = %v, want an error naming the dotted ref", err)
+		}
+	})
+	t.Run("env-only init target short-circuits", func(t *testing.T) {
+		got, err := get("XDG_DATA_HOME")
+		if err != nil || got != "/xdg" {
+			t.Errorf("get(XDG_DATA_HOME) = (%q, %v), want the env value", got, err)
+		}
+	})
+	t.Run("unknown init target fails loud", func(t *testing.T) {
+		if _, err := get("NO_SUCH_ITEM"); err == nil || !strings.Contains(err.Error(), "unknown schema item") {
+			t.Errorf("get(NO_SUCH_ITEM) = %v, want the unknown-schema-item error", err)
+		}
+	})
+}
+
+// TestPassWireInitReferenceEnvOnlyTransitive: the bug-review trigger
+// shape end-to-end — the init-arg target is a schema item whose value
+// references a process-env-only variable (the normal case: session vars
+// are almost never .env items); the handoff resolves, no panic.
+func TestPassWireInitReferenceEnvOnlyTransitive(t *testing.T) {
+	fp := newFakePass(t, fakePassOpts{stores: map[string]fakePassStore{
+		"envstore": {
+			entries: []string{"work/email"},
+			secrets: [][2]string{{"work/email", passSecret}},
+		},
+	}})
+	t.Setenv("XDG_DATA_HOME", "/fixtures/xdg")
+	code, stdout, stderr := runPassWireLoad(t, newPassRegistry(t), map[string]string{
+		".env.schema": "# @plugin(pass)\n# @initPass(store=$STORE_PATH)\n\n" +
+			"STORE_PATH=${XDG_DATA_HOME}/envstore\n" +
+			"EMAIL=pass(work/email)\n",
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %q)", code, stderr)
+	}
+	if !strings.Contains(stdout, "EMAIL="+passSecret) {
+		t.Errorf("stdout = %q, want the resolved secret", stdout)
+	}
+	inv := fp.invocations(t)
+	if len(inv) == 0 || !strings.HasPrefix(inv[0], "/fixtures/xdg/envstore\tls") {
+		t.Errorf("invocations = %q, want the env-resolved store path", inv)
+	}
+	if strings.Contains(stderr, passSecret) {
+		t.Errorf("stderr = %q, must not carry the secret", stderr)
+	}
+}
+
+// TestPassWireInitReferenceUnknownTransitiveFails: an unknown transitive
+// ref fails loud + located — never a panic (the nil-pointer bug class).
+func TestPassWireInitReferenceUnknownTransitiveFails(t *testing.T) {
+	code, stdout, stderr := runPassWireLoad(t, newPassRegistry(t), map[string]string{
+		".env.schema": "# @plugin(pass)\n# @initPass(store=$STORE_PATH)\n\n" +
+			"STORE_PATH=${NO_SUCH_TRANSITIVE_REF}\n" +
+			"EMAIL=pass(work/email)\n",
+	})
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	if strings.Contains(stderr, "panicked") {
+		t.Errorf("stderr = %q, want a located error, not a panic", stderr)
+	}
+	for _, want := range []string{"initPass", "STORE_PATH", "NO_SUCH_TRANSITIVE_REF", "unknown reference"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+}
+
+// TestPassWireInitReferenceFilteredTransitiveFails: a transitive ref
+// dropped by --filter (the filter runs BEFORE instantiation) fails loud
+// + located — never a panic.
+func TestPassWireInitReferenceFilteredTransitiveFails(t *testing.T) {
+	code, stdout, stderr := runPassWireLoad(t, newPassRegistry(t), map[string]string{
+		".env.schema": "# @plugin(pass)\n# @initPass(store=$STORE_PATH)\n\n" +
+			"STORE_BASE=/fixtures\n" +
+			"STORE_PATH=${STORE_BASE}/mystore\n" +
+			"EMAIL=pass(work/email)\n",
+	}, "--filter=STORE_PATH")
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	if strings.Contains(stderr, "panicked") {
+		t.Errorf("stderr = %q, want a located error, not a panic", stderr)
+	}
+	for _, want := range []string{"initPass", "STORE_BASE", "unknown reference"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
 	}
 }
 
