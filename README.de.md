@@ -243,6 +243,12 @@ Load-Zeit auf:
   Secret-Manager-REST-API (Machine-Token, Standard) oder die `bw`-CLI
   (`backend=cli`) auf.
   Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
+- **keepass** — [KeePass](https://keepassxc.org)-Datenbanken (KDBX):
+  `keepass(<entry-path>/<field>)` löst über die `keepassxc-cli` auf —
+  Datenbank-Passwort (`password=$ITEM`) und/oder Key-Datei
+  (`keyfile=$ITEM`), das Passwort über den stdin-Mechanismus der CLI
+  übergeben (nie argv), mit begrenzten Reads pro eindeutiger Referenz.
+  Details: **[docs/plugins/keepass.md](docs/plugins/keepass.md)**.
 - **pass** — der unix [pass](https://passwordstore.org) Password-Store:
   `pass(<entry>)` liest Entries über die `pass`-CLI (read-only), mit
   Auto-Inference des Entries und begrenzten Bulk-Reads.

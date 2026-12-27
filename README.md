@@ -236,6 +236,12 @@ no plugin downloads, no `init()` magic). Activate a plugin in the schema with
   secrets-manager REST API (machine token, the default) or the `bw` CLI
   (`backend=cli`).
   Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
+- **keepass** — [KeePass](https://keepassxc.org) (KDBX) databases:
+  `keepass(<entry-path>/<field>)` resolves through `keepassxc-cli` —
+  database password (`password=$ITEM`) and/or key file
+  (`keyfile=$ITEM`), the password delivered via the CLI's stdin
+  mechanism (never argv), with bounded per-unique-reference reads.
+  Details: **[docs/plugins/keepass.md](docs/plugins/keepass.md)**.
 - **pass** — the unix [pass](https://passwordstore.org) password store:
   `pass(<entry>)` reads entries through the `pass` CLI (read-only), with
   auto-inference of the entry and bounded bulk reads.
