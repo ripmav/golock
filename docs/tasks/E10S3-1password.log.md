@@ -159,3 +159,20 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   (a post-review commit on PR #78 would invalidate its review evidence for a cosmetic
   string; recorded as a follow-up for a future bitwarden touch / batch docs pass).
   Next: L8 bug re-review r1 (fresh review-profile run; delta = the 2 fix commits).
+- L8 (2026-12-27, orchestrator): CYCLE COMPLETE - bug re-review r1 verdict CLEAN (no
+  behavioral, security, scope or test-integrity defect in 7744301...ebcda94). Reorder
+  verified genuine (redaction precedes clipping on every stderr-bearing path; exactly
+  one redact/clip call site in the package); boundary geometry traced exactly (token
+  bytes 190-209 straddling the 200-byte cut; pre-fix trace matches the reproduction
+  claim; post-fix pins exactly the security properties); forEnv wording pin
+  distinguishes the forms; stdout-discard protection sound (fixture knob scoped, prime
+  call unaffected). Trailer KEY verified directly by the orchestrator (read-only
+  reviewer could not): "Assisted-by: Qwen4.0 35B (Solheim) (high) via pi" on all 8
+  delta commits. Questions (non-findings): boundary-test geometry sensitive to the
+  pinned constants (documented; future tweaks must revisit both); read_stdout_partial
+  misuse is test-only (no realistic trigger); bitwarden forEnv wording DEFER per L7
+  ruling; docs knob-list line wrap consistent with house style. Cycle tally:
+  implementer r1 -> completeness COMPLETE r1 (zero gaps) -> bug review (1 MED
+  redact-after-clip + 2 adopted) -> fix round 1 (all fixed, fail-without-fix verified)
+  -> re-review r1 CLEAN. Next: PR #79 (base feat/e10s3-bitwarden) + stack 79 add + CI
+  check, then the proton-pass story.
