@@ -240,3 +240,14 @@ activation seam + pass plugin are in the base). Binding definition:
   govulncheck clean, go test -count=1 ./... green (3079 passed in 26 packages).
   No new module dependencies (T1). Next: bug re-review r2 (delta = the fix
   commits); if clean -> PR #78 + stack [77, 78].
+- L11 (2026-12-27, orchestrator): fix round 2 report received - LOW bug fixed (error
+  clause now "; use the cipher id (titles may repeat)" - always valid for every shape
+  reaching the branch, including the near-duplicate substring shape the brief warned
+  about; TestFindCipherDuplicateTitles extended to pin "cipher id" + forbid "full
+  title", fail-on-pre-fix-string verified) + ADOPTED doc precision applied (id= path
+  scoping, no behavior change). 3 commits 63b66c7..7663b1b (d70401f fix, b0d09e6 docs,
+  7663b1b log), fast-forward, no rewrites. Independent gate verification at 7663b1b:
+  go fix/gofmt/vet/lint/vuln clean, go test -count=1 ./... = 3079 passed in 26
+  packages. Next: L12 bug re-review r2 (fresh review-profile run; delta = the 3 fix
+  commits; LAST re-review - fix-round cap reached; a further finding would be an
+  accept-residual/escalate decision).
