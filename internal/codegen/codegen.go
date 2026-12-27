@@ -85,6 +85,25 @@ func NewRegistry(emitters ...Emitter) (*Registry, error) {
 	return r, nil
 }
 
+// BuiltinEmitters returns the built-in emitters (the @generate*
+// family golock ships, deprecated aliases included), in the order the
+// codegen command registers them. The command and the plugin
+// registry's builtin-shadowing check share this list — the single
+// source of truth for "what the binary already provides".
+func BuiltinEmitters() []Emitter {
+	return []Emitter{
+		NewGoEnvEmitter(),
+		NewTsTypesEmitter(),
+		NewGenerateTypesEmitter(),
+		NewPythonEnvEmitter(),
+		NewRustEnvEmitter(),
+		NewPhpEnvEmitter(),
+		NewJavaEnvEmitter(),
+		NewCsharpEnvEmitter(),
+		NewPwshEnvEmitter(),
+	}
+}
+
 // Register adds an emitter to the registry. A name that is already
 // taken returns an error (deterministic wiring beats silent override).
 func (r *Registry) Register(e Emitter) error {

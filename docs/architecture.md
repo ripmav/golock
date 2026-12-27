@@ -199,6 +199,47 @@ is stripped from the child env). `--persist-ca` persists the CA (PKCS#8 key + ce
 ephemeral default (a persisted signing key on disk; warned at use). Decisions:
 [`docs/tasks/E11S4.log.md`](./tasks/E11S4.log.md).
 
+## Plugins — contrib model (E10S1)
+
+[`internal/plugin`](https://github.com/ripmav/golock/tree/main/internal/plugin): the
+in-process registry through which compiled contributions extend golock — root/item
+decorators, data types, resolver functions, codegen generators, proxy transform schemes.
+Direction (a) of [ADR 0003](./adr/0003-plugin-strategie.md) (in-binary registry); no
+third-party loading, no `@plugin()` declaration (E10S2), no subprocess protocol (E10S4).
+
+- **Registration model:** explicit exported API only (no `init()` magic); a plugin is a
+  `name` + `version` identity registered before its contributions. **Collision errors,
+  never shadowing** (the `typeconv.Registry` precedent): the name space is scoped per
+  contrib type, built-in names cannot be shadowed (case-insensitively where the consumers
+  match that way), and the error names the conflict. Decorator positions (root vs item)
+  are separate name spaces; the codegen `generate` prefix family is reserved in the root
+  position.
+- **Dependency direction (no import cycles):** `internal/plugin` imports the subsystems
+  for their existing types (`typeconv.Factory`, `resolve.ContribResolver`,
+  `codegen.Emitter`, `proxy.TransformSchemeApply`, `envspec.Decorator`) — the subsystems
+  never import plugin. Contributions reach the subsystem lookup points through seams:
+  `ApplyTypes`/`ApplyResolvers`/`ApplyEmitters` drain into the subsystem registries; proxy
+  transforms delegate immediately to `proxy.RegisterProxyTransformScheme` (the
+  process-global registry *is* the proxy lookup point); decorators are validated against
+  parsed documents via `ValidateDecorators` until E10S2's `@plugin()` activates them.
+- **Two-phase resolver lifecycle** (functional analysis §7.5, clean-room per ADR 0002):
+  a resolver contribution implements `Process` (static schema validation — no value
+  resolution; declares item dependencies via `addDep`) and `Resolve` (value resolution).
+  The resolve engine runs the process phase before building the dependency graph; the
+  declared dependencies join the `collectRefs` edges of the topological order (call
+  arguments are opaque to the walk — a resolver consuming refs inside its arguments
+  declares them). `Scope.Eval`/`Scope.Lookup` are the contribution seams into the
+  resolution state.
+- **Scoped plugin cache:** `Cache.GetOrSet(key, ttl, producer)` — in-memory, keys prefixed
+  `plugin:<name>:`, stampede-safe (one producer per key; concurrent callers share its
+  result), TTL specs parsed by `cache.ParseTTL` (no second parser).
+- **`standardVars`:** a plugin declares expected environment variables;
+  `StandardVarWarnings` surfaces one `errs.Warning` (E2S6 channel) per unwired variable.
+  The "is the plugin active" scoping arrives with E10S2.
+
+No product behavior changes without contributions: the registry is empty until E10S3
+registers first-party plugins, and every subsystem keeps its built-in behavior exactly.
+
 ## Cross-cutting
 
 - **Config:** `.env.schema` decorators (`@sensitive`, `@public`, `@type`, `@required`, `@currentEnv`,
