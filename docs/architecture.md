@@ -255,8 +255,11 @@ init lifecycle arrived with E10S2 (next section).
   The active-plugin scoping (the `active` set — nil keeps the unscoped every-registered
   view) arrived with E10S2.
 
-No product behavior changes without contributions: the registry is empty until E10S3
-registers first-party plugins, and every subsystem keeps its built-in behavior exactly.
+No product behavior changes without contributions: the registry only changes product
+behavior once first-party plugins are registered — the E10S3 CLI batch registers six
+(pass, bitwarden, 1password, proton-pass, keepass, dashlane; see the compiled-in
+plugins bullet below) — and every subsystem keeps its built-in behavior exactly,
+plugins being additive.
 
 ## Plugins — declaration + init lifecycle (E10S2)
 
@@ -316,12 +319,17 @@ direction (a)), so duplicate declarations are always same-version.
   a name that carries a two-phase contribution — replacing it would desync the
   contribution's phases (the E10S1 bug-review guard) — and `HasResolver` is the wiring
   pre-check probe.
-- **Compiled-in plugins:** none ship yet — the CLI registry (`builtinPlugins`) is empty
-  until E10S3 registers the first-party plugins; until then every `@plugin(<name>)`
-  declaration fails loudly with the (empty) registered-names list. Resolver-side
-  instance consumption is prepared (the instance-selection API; the E10S2 test plugin's
-  resolver demonstrates it) — the product seam for plugin resolvers arrives with
-  E10S3.
+- **Compiled-in plugins:** the E10S3 CLI batch ships six first-party plugins —
+  [pass](plugins/pass.md), [bitwarden](plugins/bitwarden.md),
+  [1password](plugins/onepassword.md), [proton-pass](plugins/proton-pass.md),
+  [keepass](plugins/keepass.md), [dashlane](plugins/dashlane.md) — each registered in
+  the CLI builtin registry (`builtinPlugins`) through the contrib model: its own package
+  plus ONE explicit registration line, no `init()` magic, no load-path rewiring. The
+  product seam for plugin resolvers is the activation seam: a resolver captures the
+  registry and reads the active declaration at resolve time (`SetActivation` /
+  `Activation`), so a new plugin needs only its own package + one registration line.
+  Every `@plugin(<name>)` declaration resolves against the registered names; an unknown
+  name fails loudly with the registered-names list.
 
 ## Cross-cutting
 
