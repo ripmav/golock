@@ -225,6 +225,11 @@ golock ships first-party secret-backend plugins as compiled-in contributions
 no plugin downloads, no `init()` magic). Activate a plugin in the schema with
 `# @plugin(<name>)` plus its init decorator; references then resolve at load time:
 
+- **bitwarden** — [Bitwarden](https://bitwarden.com) and Vaultwarden-compatible
+  secret managers: `bitwarden(<cipher>/<field>)` resolves through the
+  secrets-manager REST API (machine token, the default) or the `bw` CLI
+  (`backend=cli`).
+  Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
 - **pass** — the unix [pass](https://passwordstore.org) password store:
   `pass(<entry>)` reads entries through the `pass` CLI (read-only), with
   auto-inference of the entry and bounded bulk reads.

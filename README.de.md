@@ -232,6 +232,11 @@ kein `init()`). Aktiviert wird ein Plugin im Schema mit
 `# @plugin(<name>)` plus seinem Init-Dekorer; Referenzen lösen dann zur
 Load-Zeit auf:
 
+- **bitwarden** — [Bitwarden](https://bitwarden.com) und Vaultwarden-kompatible
+  Secret-Manager: `bitwarden(<cipher>/<field>)` löst über die
+  Secret-Manager-REST-API (Machine-Token, Standard) oder die `bw`-CLI
+  (`backend=cli`) auf.
+  Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
 - **pass** — der unix [pass](https://passwordstore.org) Password-Store:
   `pass(<entry>)` liest Entries über die `pass`-CLI (read-only), mit
   Auto-Inference des Entries und begrenzten Bulk-Reads.

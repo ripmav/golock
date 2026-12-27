@@ -16,14 +16,16 @@ import (
 	"github.com/ripmav/golock/internal/filter"
 	"github.com/ripmav/golock/internal/load"
 	"github.com/ripmav/golock/internal/plugin"
+	"github.com/ripmav/golock/internal/plugins/bitwarden"
 	"github.com/ripmav/golock/internal/plugins/pass"
 	"github.com/ripmav/golock/internal/resolve"
 )
 
 // builtinPlugins is the compiled-in plugin registry of the CLI (E10S2):
-// the first-party plugins register here explicitly (E10S3: pass —
-// internal/plugins/pass); @plugin(...) declarations validate against
-// this registry and fail loudly on unknown names.
+// the first-party plugins register here explicitly (E10S3: pass and
+// bitwarden — internal/plugins/pass, internal/plugins/bitwarden);
+// @plugin(...) declarations validate against this registry and fail
+// loudly on unknown names.
 var builtinPlugins = newBuiltinPlugins()
 
 // newBuiltinPlugins builds the compiled-in plugin registry: every
@@ -34,6 +36,9 @@ var builtinPlugins = newBuiltinPlugins()
 func newBuiltinPlugins() *plugin.Registry {
 	r := plugin.NewRegistry()
 	if err := pass.Register(r); err != nil {
+		panic("commands: builtin plugin registration: " + err.Error())
+	}
+	if err := bitwarden.Register(r); err != nil {
 		panic("commands: builtin plugin registration: " + err.Error())
 	}
 	return r
