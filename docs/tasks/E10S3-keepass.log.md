@@ -54,3 +54,36 @@ stack 79 [77, 78, 80, 81]). Binding definition: `docs/tasks/E10S3-keepass.md` +
   golangci-lint (0 issues), govulncheck (clean), go test -count=1 ./...
   (3295 passed). Docs: docs/plugins/keepass.md + README EN/DE bullets
   (alphabetical, lockstep). Next: L3 completeness review.
+- L3 (2026-12-27, orchestrator): implementer report received - 2 commits pushed
+  (820c1f4 feat, 359c909 docs) on base 7f5ad68, tree clean, no PR. Independent gate
+  verification at 359c909: go fix/gofmt/vet/lint/vuln clean, go test -count=1 ./... =
+  3295 passed in 29 packages (+74 vs base; new keepass package). SURFACE VERIFICATION
+  (official sources): man pages + upstream keepassxreboot/keepassxc@develop source -
+  password prompt to stderr + exactly one line from STDIN (Utils.cpp; no password flag/
+  env in the shipped CLI; KEEPASSXC_AFL_PASSWORD is AFL-gated); --key-file <path>
+  (Command.cpp); --no-password MANDATORY for key-file-only auth (CompositeKey.cpp
+  rawKey() hashes every key an extra empty PasswordKey would change the derived master
+  key - source-verified design fact); show -a value-only + one newline, protected
+  attributes in clear when explicitly requested (Show.cpp + TestCli.cpp); error texts +
+  exit 1; Group.cpp findEntryByPath anchoring; Qt qcommandlineparser skips args[0].
+  ORCHESTRATOR RULINGS on the flagged items: (1) --key-file (not the handout's
+  --key-file-file guess) ACCEPTED - source + man-page verified, implemented as
+  documented; (2) locate subcommand does not exist (search is the search command; not
+  needed - exact-path show only, no inference per WP) ACCEPTED; (3) WP DECISION 8
+  REFINEMENT ACCEPTED - cache unit is the REFERENCE (entry path + field), not the entry
+  path: per-entry-path caching cannot serve field-differentiated references
+  (.../password vs .../username on one entry need different values) and a combined
+  multi-attribute read would corrupt line-split reads for multi-line values - the
+  refinement matches the predecessors' precedent verbatim and fixes a latent
+  wrong-value bug; documented in docs/plugins/keepass.md + asserted by
+  TestKeePassWireSameEntryDifferentFields; the committed WP file stays as the historical
+  binding document, this log entry is the ruling of record; (4) keepassxreboot GitHub
+  org (not keepassxc - the handoff's link target 404s) ACCEPTED - verification adapted;
+  (5) --no-password for key-file-only ACCEPTED (source-verified). Batch argument
+  (no session/bulk mode; every show re-opens the DB - CLI nature; per-unique-reference
+  cached show + stdin password per invocation = maximal bounding the CLI permits)
+  ACCEPTED per decision 8. Risks 1-4 (fixture drift; single-line passwords - loud
+  wrong-password never silent; item-name/env collision - engine behavior; leading-dash
+  entry paths - inherited CLI usage error) - PR known-limitations. Next: L4 completeness
+  review (fresh review-profile run, static, evidence files; decision-8 ruling above is
+  part of the standard).
