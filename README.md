@@ -236,6 +236,14 @@ no plugin downloads, no `init()` magic). Activate a plugin in the schema with
   secrets-manager REST API (machine token, the default) or the `bw` CLI
   (`backend=cli`).
   Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
+- **dashlane** — [Dashlane](https://www.dashlane.com):
+  `dl(dl://<identifier>[/<field>])` resolves through the official
+  `dcli` CLI — a service device key (`device_key=$ITEM`, delivered via
+  the CLI's documented `DASHLANE_SERVICE_DEVICE_KEYS` env mechanism,
+  never argv) for CI or the interactive login, with bounded
+  per-unique-reference reads. The field is optional: without it the
+  whole secret resolves as JSON.
+  Details: **[docs/plugins/dashlane.md](docs/plugins/dashlane.md)**.
 - **keepass** — [KeePass](https://keepassxc.org) (KDBX) databases:
   `keepass(<entry-path>/<field>)` resolves through `keepassxc-cli` —
   database password (`password=$ITEM`) and/or key file

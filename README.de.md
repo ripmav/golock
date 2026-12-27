@@ -243,6 +243,14 @@ Load-Zeit auf:
   Secret-Manager-REST-API (Machine-Token, Standard) oder die `bw`-CLI
   (`backend=cli`) auf.
   Details: **[docs/plugins/bitwarden.md](docs/plugins/bitwarden.md)**.
+- **dashlane** — [Dashlane](https://www.dashlane.com):
+  `dl(dl://<identifier>[/<field>])` löst über die offizielle `dcli`-CLI
+  auf — ein Service-Geräteschlüssel (`device_key=$ITEM`, über den
+  dokumentierten `DASHLANE_SERVICE_DEVICE_KEYS`-Env-Mechanismus der CLI
+  übergeben, nie argv) für CI oder das interaktive Login, mit
+  begrenzten Reads pro eindeutiger Referenz. Das Feld ist optional:
+  ohne es löst das gesamte Secret als JSON auf.
+  Details: **[docs/plugins/dashlane.md](docs/plugins/dashlane.md)**.
 - **keepass** — [KeePass](https://keepassxc.org)-Datenbanken (KDBX):
   `keepass(<entry-path>/<field>)` löst über die `keepassxc-cli` auf —
   Datenbank-Passwort (`password=$ITEM`) und/oder Key-Datei
