@@ -179,3 +179,11 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   incl. subtests). Regression tests revert-checked individually (bug 1
   panic, bug 2 wrong-secret, scrub marker leak all reproduce pre-fix).
   Next: fresh bug re-review on the fix-round delta.
+- L11 (2026-12-27, orchestrator): fix round 1 report received — all 6 findings
+  confirmed + fixed (none rejected), revert-checked regression tests (+14: 2964 passed
+  in 25 packages), 6 new commits b5e9c7e..cc59fc2 (no rewrites, ASCII subjects,
+  footers verified against PI_* env). Independent gate verification from the worktree
+  root at cc59fc2: go fix -diff clean, gofmt empty, go vet clean, golangci-lint 0
+  issues, govulncheck clean, go test -count=1 ./... = 2964 passed. Tree clean.
+  Next: L12 bug re-review (fresh review-profile run; delta = the fix commits; probes
+  per fix + regression/scope-creep checks).
