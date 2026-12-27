@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 )
 
 // builtinFactories are the ten core scalar types of WP E2S5. Factories
@@ -190,16 +191,36 @@ func urlFactory(args []string) (Converter, error) {
 // domainFactory: bare hostname — no scheme, port or path. Hand-rolled
 // label checks (no regexp needed; Go regexp is RE2, §4.12). Single-label
 // domains are rejected (varlock default; allowSingleLabel is a follow-up
-// option).
+// option). The one optional argument "idna" opts into IDNA2008 (ADR 0007):
+// the value is converted with the x/net/idna lookup profile (idna.Lookup.ToASCII,
+// Transitional=false, the package default) and re-validated; the canonical
+// value is the converted ASCII/Punycode form. Without the argument the value
+// passes through raw, as before E15S1.
 func domainFactory(args []string) (Converter, error) {
-	if err := noArgs("domain", args); err != nil {
-		return nil, err
+	toIDNA := false
+	switch len(args) {
+	case 0:
+	case 1:
+		if args[0] != "idna" {
+			return nil, fmt.Errorf(`typeconv: domain takes no options or "idna", got %q`, args[0])
+		}
+		toIDNA = true
+	default:
+		return nil, fmt.Errorf(`typeconv: domain takes at most 1 option ("idna"), got %d`, len(args))
 	}
 	return &simple{name: "domain", fn: func(raw string) (string, error) {
-		if err := checkHostname(raw, false); err != nil {
+		value := raw
+		if toIDNA {
+			ascii, err := idna.Lookup.ToASCII(raw)
+			if err != nil {
+				return "", fmt.Errorf("typeconv: invalid domain value %q: %w", raw, err)
+			}
+			value = ascii
+		}
+		if err := checkHostname(value, false); err != nil {
 			return "", fmt.Errorf("typeconv: invalid domain value %q: %w", raw, err)
 		}
-		return raw, nil
+		return value, nil
 	}}, nil
 }
 

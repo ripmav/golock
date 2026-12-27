@@ -18,6 +18,10 @@ schema format, its own envelopes, its own namespace (`GOLOCK_*`).
 
 - **Declarative schema** — `.env.schema` with types, required/optional policy,
   defaults and decorators (`@sensitive`, `@public`, `@type`, `@required`, `@docs`, …).
+- **Internationalized domains** — `@type=domain(idna)` (opt-in) converts
+  Unicode labels to Punycode (IDNA2008, ADR 0007); the canonical value is the
+  converted ASCII form. Plain `@type=domain` stays ASCII, value passed through
+  raw.
 - **Value resolution** — references (`$VAR`, `${VAR:-default}`), command expansion
   (`$(cmd)`) and the `golock()` resolver for secrets.
 - **Sensitivity & redaction** — values are sensitive by default; redaction
@@ -30,8 +34,9 @@ schema format, its own envelopes, its own namespace (`GOLOCK_*`).
   artifact; runtime without CLI, `.env` or resolver credentials.
 - **Blob transport** — `__GOLOCK_ENV` blob (AES-256-GCM) for serverless and
   nested `run` invocations, with drift check.
-- **Stdlib-first** — deliberately minimal: only `alecthomas/kong` (CLI) and
-  `google/uuid` (UUID validation) as dependencies.
+- **Stdlib-first** — deliberately minimal: only `alecthomas/kong` (CLI),
+  `google/uuid` (UUID validation) and `golang.org/x/net` (IDNA for the
+  `domain` type, ADR 0007) as dependencies.
 
 ## Installation
 
@@ -224,7 +229,7 @@ Both are clean-room formats — **no** interoperability with varlock.
 | [docs/spec/env-spec.md](docs/spec/env-spec.md) | Schema format specification. |
 | [docs/varlock-functional-analysis.md](docs/varlock-functional-analysis.md) | Functional analysis of the original (behavioral inspiration). |
 | [docs/epics.md](docs/epics.md) | Implementation plan (epics/stories). |
-| [docs/adr/](docs/adr/) | Architecture decisions (ADR 0001–0006). |
+| [docs/adr/](docs/adr/) | Architecture decisions (ADR 0001–0007). |
 | [docs/tenets.md](docs/tenets.md) | Design principles (T1 stdlib-first, T2 latest Go). |
 
 ## Development

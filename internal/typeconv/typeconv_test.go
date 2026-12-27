@@ -169,6 +169,121 @@ func TestConvertByType(t *testing.T) {
 	}
 }
 
+func TestDomainIDNAOptIn(t *testing.T) {
+	r := NewRegistry()
+	tests := []struct {
+		name  string // type spec
+		valid []string
+		want  map[string]string // valid input -> canonical output (missing: input itself)
+		// invalid lists inputs that must fail.
+		invalid     []string
+		errContains map[string]string // invalid input -> substring of error
+	}{
+		{
+			name: "domain(idna)",
+			// IDNA2008 (ADR 0007): Unicode labels become Punycode; ASCII values
+			// pass through case-folded to lowercase — the converted form is the
+			// canonical value.
+			valid: []string{
+				"münchen.de", "café.example.com", "MÜNCHEN.DE", "straße.de", "例.jp",
+				"example.com", "EXAMPLE.COM", "xn--n3h.example",
+				"  münchen.de  ", // trimmed before conversion (§4.4)
+			},
+			want: map[string]string{
+				"münchen.de":       "xn--mnchen-3ya.de",
+				"MÜNCHEN.DE":       "xn--mnchen-3ya.de",
+				"  münchen.de  ":   "xn--mnchen-3ya.de",
+				"café.example.com": "xn--caf-dma.example.com",
+				"straße.de":        "xn--strae-oqa.de",
+				"例.jp":             "xn--fsq.jp",
+				"EXAMPLE.COM":      "example.com",
+			},
+			invalid: []string{
+				"localhost", "-bad.com", "bad-.com", "ex..mple.com",
+				"exa mple.com", "https://example.com", "example.com:443",
+				strings.Repeat("a", 64) + ".com", "example.com.",
+			},
+			errContains: map[string]string{
+				"localhost":           "single-label",
+				"-bad.com":            `idna: invalid label "-bad"`,
+				"ex..mple.com":        `invalid label ""`,
+				"exa mple.com":        "disallowed rune U+0020",
+				"https://example.com": "disallowed rune U+003A",
+			},
+		},
+		{
+			// Default path: no conversion ever happens — a Unicode domain must
+			// fail ASCII validation instead of being silently rewritten.
+			name:    "domain",
+			valid:   []string{"example.com"},
+			invalid: []string{"münchen.de"},
+			errContains: map[string]string{
+				"münchen.de": "invalid character",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec, err := ParseSpec(tt.name)
+			if err != nil {
+				t.Fatalf("ParseSpec(%q): %v", tt.name, err)
+			}
+			c, err := r.Build(spec)
+			if err != nil {
+				t.Fatalf("Build(%q): %v", tt.name, err)
+			}
+			for _, in := range tt.valid {
+				got, err := c.Convert(in)
+				if err != nil {
+					t.Errorf("Convert(%q) unexpected error: %v", in, err)
+					continue
+				}
+				want, ok := tt.want[in]
+				if !ok {
+					want = in
+				}
+				if got != want {
+					t.Errorf("Convert(%q) = %q, want %q", in, got, want)
+				}
+			}
+			for _, in := range tt.invalid {
+				got, err := c.Convert(in)
+				if err == nil {
+					t.Errorf("Convert(%q) = %q, want error", in, got)
+					continue
+				}
+				if substr, ok := tt.errContains[in]; ok && !strings.Contains(err.Error(), substr) {
+					t.Errorf("Convert(%q) error %q does not contain %q", in, err, substr)
+				}
+			}
+		})
+	}
+}
+
+func TestDomainIDNAFactoryErrors(t *testing.T) {
+	r := NewRegistry()
+	bad := []struct {
+		spec   string
+		errHas string
+	}{
+		{"domain(bogus)", `domain takes no options or "idna"`},
+		{"domain(IDNA)", `domain takes no options or "idna"`}, // option token is exact, case-sensitive
+		{"domain(idna,idna)", "at most 1 option"},
+	}
+	for _, tt := range bad {
+		spec, err := ParseSpec(tt.spec)
+		if err != nil {
+			t.Fatalf("ParseSpec(%q): %v", tt.spec, err)
+		}
+		_, err = r.Build(spec)
+		if err == nil {
+			t.Errorf("Build(%q) succeeded, want error containing %q", tt.spec, tt.errHas)
+		} else if !strings.Contains(err.Error(), tt.errHas) {
+			t.Errorf("Build(%q) error %q lacks %q", tt.spec, err, tt.errHas)
+		}
+	}
+}
+
 func TestConvertTrimsBeforeValidation(t *testing.T) {
 	// §4.4: types except string trim before validation; a quoted
 	// " 8080 " must still pass as port.
