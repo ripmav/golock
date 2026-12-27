@@ -530,6 +530,30 @@ func (d *Declaration) Instantiate(lookup ItemLookup) (*Activation, error) {
 	return act, nil
 }
 
+// SetActivation records the load's activation for the registry's
+// instance-aware resolver contributions (E10S3, the activation seam):
+// the load wiring calls it once per load after Instantiate and before
+// resolution — abort-on-error: a failed instantiation must fail the
+// load before any activation is recorded. A nil activation clears it.
+// One registry serves one load at a time (the CLI loads once per
+// process; tests inject their own registry); resolvers read the
+// activation concurrently during Resolve (mutex-guarded).
+func (r *Registry) SetActivation(a *Activation) {
+	r.mu.Lock()
+	r.activation = a
+	r.mu.Unlock()
+}
+
+// Activation returns the activation recorded by SetActivation, or nil
+// when none is recorded (the frozen path never records one). A resolver
+// contribution reading nil must fail loudly — its plugin was called
+// without an instantiation.
+func (r *Registry) Activation() *Activation {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.activation
+}
+
 // Activation is the instance state of one load: the plugin instances
 // created by the declaration's init decorators, keyed by plugin and
 // instance id.

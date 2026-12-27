@@ -12,18 +12,32 @@ import (
 	"strings"
 
 	"github.com/ripmav/golock/internal/cli"
+	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/filter"
 	"github.com/ripmav/golock/internal/load"
 	"github.com/ripmav/golock/internal/plugin"
+	"github.com/ripmav/golock/internal/plugins/pass"
 	"github.com/ripmav/golock/internal/resolve"
 )
 
 // builtinPlugins is the compiled-in plugin registry of the CLI (E10S2):
-// golock ships no compiled-in plugins yet (the first-party plugins
-// arrive with E10S3 — ADR 0003 direction (a)). The wiring is real
-// regardless: @plugin(...) declarations validate against this registry
-// and fail loudly on unknown names until plugins are registered here.
-var builtinPlugins = plugin.NewRegistry()
+// the first-party plugins register here explicitly (E10S3: pass —
+// internal/plugins/pass); @plugin(...) declarations validate against
+// this registry and fail loudly on unknown names.
+var builtinPlugins = newBuiltinPlugins()
+
+// newBuiltinPlugins builds the compiled-in plugin registry: every
+// first-party plugin registers explicitly (no init() magic — the
+// contrib model's rule). A registration error on a fresh registry is a
+// programming error (a duplicate or builtin-shadowing name); it panics
+// at startup rather than shipping a silently broken binary.
+func newBuiltinPlugins() *plugin.Registry {
+	r := plugin.NewRegistry()
+	if err := pass.Register(r); err != nil {
+		panic("commands: builtin plugin registration: " + err.Error())
+	}
+	return r
+}
 
 // LoadArgs are the flags of the load command (WP E3S2).
 type LoadArgs struct {
@@ -70,9 +84,10 @@ type LoadArgs struct {
 // E5S3); since E6S3 frozen loading replaces runtime resolution
 // (--frozen / _GOLOCK_USE_FROZEN_ENV, no resolver wired in frozen mode);
 // since E10S2 the plugin activation runs (declaration validation,
-// scoped standardVars warnings, declared resolvers, init instances —
-// the frozen path stays activation-free: plugins are a runtime-
-// resolution feature).
+// scoped standardVars warnings, declared resolvers, init instances);
+// since E10S3 the activation reaches the instance-aware resolver
+// contributions (the first-party plugins) — the frozen path stays
+// activation-free: plugins are a runtime-resolution feature.
 func NewLoadCommand(stdout, stderr io.Writer) *cli.Command {
 	return newLoadCommand(stdout, stderr, frozenEnv{getenv: os.Getenv, lookup: os.LookupEnv}, builtinPlugins)
 }
@@ -160,20 +175,24 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv, plugins *plu
 		if err := decl.ApplyResolvers(eng); err != nil {
 			return err
 		}
+		// E10S3 activation: instantiate BEFORE resolution — the
+		// instance-aware resolver contributions (the first-party
+		// plugins) read the activation through the registry during
+		// Resolve; abort-on-error: a failed instantiation fails the
+		// load before any activation is recorded. The $ITEM init
+		// references resolve through a pre-resolution lookup (the
+		// schema holds the reference, the instance receives the
+		// resolved value).
+		act, err := decl.Instantiate(preResolveItemLookup(cfg, env.lookup))
+		if err != nil {
+			return err
+		}
+		plugins.SetActivation(act)
 		res, err = eng.Resolve(cfg)
 		if err != nil {
 			// §6.2: resolve errors can quote raw values — scrub secrets
 			// with the *** placeholder.
 			return scrubbedError(cfg, nil, err)
-		}
-		// E10S2: the init decorators' $ITEM references hand the resolved
-		// item values to the plugin instances; the instances exist for
-		// the plugin resolvers (their consumption arrives with the
-		// first-party plugins, E10S3 — the load command validates the
-		// declaration end-to-end and fails loudly on a broken
-		// reference).
-		if _, err := decl.Instantiate(initItemLookup(res, env.lookup)); err != nil {
-			return err
 		}
 	}
 	if la.Agent {
@@ -187,19 +206,98 @@ func runLoad(la *LoadArgs, stdout, stderr io.Writer, env frozenEnv, plugins *plu
 	}
 }
 
-// initItemLookup resolves $ITEM init-argument references against the
-// resolved config (process.env overrides included — Resolve folds them
-// into the result); an unknown item is a loud error.
-func initItemLookup(res resolve.Result, lookupEnv func(string) (string, bool)) plugin.ItemLookup {
+// preResolveItemLookup resolves $ITEM init-argument references before
+// the main resolution (E10S3): process.env first, then the referenced
+// item's schema graph — the item plus its transitive schema references —
+// through a base-resolver engine. Plugin resolvers are not available
+// here (the activation this lookup feeds is what they read), so a
+// reference into a plugin-resolved item fails loudly.
+func preResolveItemLookup(cfg *load.Config, lookupEnv func(string) (string, bool)) plugin.ItemLookup {
+	base := resolve.NewEngine()
+	memo := map[string]string{}
 	return func(item string) (string, error) {
-		if v, ok := res[item]; ok {
-			return v, nil
-		}
 		if v, ok := lookupEnv(item); ok {
 			return v, nil
 		}
-		return "", fmt.Errorf("unknown schema item %q", item)
+		if v, ok := memo[item]; ok {
+			return v, nil
+		}
+		if _, ok := cfg.Items[item]; !ok {
+			return "", fmt.Errorf("unknown schema item %q", item)
+		}
+		// The referenced item's graph: the item plus every schema item
+		// it (transitively) references — the base engine resolves the
+		// sub-config in one topological pass.
+		sub := &load.Config{}
+		var queue []string
+		seen := map[string]bool{}
+		queue = append(queue, item)
+		for len(queue) > 0 {
+			key := queue[0]
+			queue = queue[1:]
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			it := cfg.Items[key]
+			sub.Set(it)
+			refs, err := exprRefNames(it.RawValue)
+			if err != nil {
+				return "", fmt.Errorf("item %q: %w", key, err)
+			}
+			queue = append(queue, refs...)
+		}
+		res, err := base.Resolve(sub)
+		if err != nil {
+			return "", err
+		}
+		v := res[item]
+		memo[item] = v
+		return v, nil
 	}
+}
+
+// exprRefNames collects the $-reference names of a raw value. The
+// walker mirrors resolve.collectRefs (unexported) extended to call,
+// object and array arguments — a local copy keeps internal/resolve
+// untouched (the wiring-seam rule).
+func exprRefNames(raw string) ([]string, error) {
+	ex, err := envspec.ParseValueExpr(raw)
+	if err != nil {
+		return nil, err
+	}
+	return collectExprRefs(ex, nil), nil
+}
+
+func collectExprRefs(ex envspec.Expr, out []string) []string {
+	switch ex.Kind {
+	case envspec.ExprRef:
+		out = append(out, ex.Text)
+	case envspec.ExprConcat:
+		for _, p := range ex.Parts {
+			out = collectExprRefs(p, out)
+		}
+	case envspec.ExprFallback:
+		if ex.Ref != nil {
+			out = collectExprRefs(*ex.Ref, out)
+		}
+		if ex.Default != nil {
+			out = collectExprRefs(*ex.Default, out)
+		}
+	case envspec.ExprCall:
+		for _, arg := range ex.Args {
+			out = collectExprRefs(arg, out)
+		}
+	case envspec.ExprObject:
+		for _, entry := range ex.Entries {
+			out = collectExprRefs(entry.Value, out)
+		}
+	case envspec.ExprArray:
+		for _, el := range ex.Elements {
+			out = collectExprRefs(el, out)
+		}
+	}
+	return out
 }
 
 // applyLoadFilter applies the --filter selector language to cfg
