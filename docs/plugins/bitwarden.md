@@ -38,7 +38,7 @@ then configure it with the init decorator `@initBitwarden(...)`:
 | `client_id=` | the machine-token client id — a `$ITEM` reference, never an inline literal (the validator enforces it). Required unless `backend=cli`. |
 | `client_secret=` | the machine-token client secret — a `$ITEM` reference, never an inline literal. Required unless `backend=cli`. |
 | `server=` | the REST base URL override for self-hosted / Vaultwarden-compatible deployments (optional; default `https://vault.bitwarden.com`). A literal or a `$ITEM` reference. Changes the host only — TLS verification is never disabled. |
-| `backend=` | `rest` (the default) or `cli`. |
+| `backend=` | `rest` (the default) or `cli` — a literal or a `$ITEM` reference resolving to one. `forEnv(...)` gating is rejected: backend is not a boolean flag (the gated value is the `"true"` flag, never a backend name). |
 | `organization=` | the secrets-manager organization the ciphers live in (optional). The REST title inference needs it (the organization listing is the title source); the CLI backend passes it as `bw list items --organizationid`. |
 | `id=` | the instance id (the E10S2 lifecycle's segmentation; `forEnv(<env>)` gating works as usual). |
 
@@ -47,8 +47,10 @@ credentials are sensitive: the validator rejects inline literals (and the
 `forEnv(...)` form, whose gated value is the `"true"` flag, never a
 credential) — pass a `$ITEM` reference. The rest backend (also the default)
 requires both credentials at declaration; an indirect `backend=` (a `$ITEM`
-reference or `forEnv(...)`) cannot be known at declaration time, so such a
-decorator must carry them too.
+reference) cannot be known at declaration time, so such a decorator must
+carry them too. `backend=forEnv(...)` is rejected at declaration: the gated
+value is the `"true"` flag, never a backend name, and gated off the argument
+would silently fall back to the default.
 
 A `$ITEM` init reference resolves **before** the main resolution: the
 referenced item's schema graph is resolved through the base resolvers only.

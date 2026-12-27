@@ -198,6 +198,8 @@ func TestValidateInitDecorator(t *testing.T) {
 		{name: "missing client id", src: "@initBitwarden(client_secret=$B)", wantErr: "client_id"},
 		{name: "missing both", src: "@initBitwarden()", wantErr: "client_id"},
 		{name: "unknown backend", src: "@initBitwarden(client_id=$A, client_secret=$B, backend=vpn)", wantErr: "unknown backend"},
+		{name: "forEnv backend rejected", src: "@initBitwarden(client_id=$A, client_secret=$B, backend=forEnv(dev))", wantErr: "not supported"},
+		{name: "forEnv backend rejected without credentials", src: "@initBitwarden(backend=forEnv(dev))", wantErr: "not supported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

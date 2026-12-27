@@ -458,6 +458,36 @@ func TestBitwardenWireRESTMissingCredentials(t *testing.T) {
 	}
 }
 
+// TestBitwardenWireForEnvBackendRejected: backend=forEnv(...) is
+// rejected at declaration — backend is not a boolean flag (the gated
+// value is the "true" flag, never a backend; gated off, backend= would
+// silently fall back to rest). Adopted question (a), bug round 1.
+// Gating ON (--env=dev) makes the pre-fix failure concrete: the gated
+// "true" value would reach backendOf as a confusing resolve-time error.
+func TestBitwardenWireForEnvBackendRejected(t *testing.T) {
+	wireCredEnv(t)
+	srv := newFakeBitwardenServer(t, wireCiphers())
+	code, stdout, stderr := runPassWireLoad(t, newBitwardenRegistry(t), map[string]string{
+		".env.schema": "# @plugin(bitwarden)\n" +
+			"# @initBitwarden(client_id=$CW_ID, client_secret=$CW_SECRET, server=" + srv.server + ", backend=forEnv(dev))\n" +
+			"\nEMAIL=bitwarden(cipher-1/password)\n",
+	}, "--env=dev")
+	if code == 0 {
+		t.Fatalf("exit code = 0, want non-zero (stdout: %q)", stdout)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty (the load aborted)", stdout)
+	}
+	for _, want := range []string{"initBitwarden", "forEnv(...)", "not supported"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if token, _, _ := srv.counts(); token != 0 {
+		t.Errorf("token requests = %d, want 0 (the declaration fails before any request)", token)
+	}
+}
+
 // --- acceptance: parse errors ------------------------------------------------------
 
 func TestBitwardenWireParseErrors(t *testing.T) {

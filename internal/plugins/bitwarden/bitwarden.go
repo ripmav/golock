@@ -120,9 +120,11 @@ func Register(reg *plugin.Registry) error {
 // lifecycle's instance id). Anything else is an error; a malformed
 // argument is left to the generic init-argument parser (the pass
 // plugin's split of responsibilities); the rest backend (also the
-// default) requires both credentials — an indirect or forEnv-gated
-// backend= cannot be known at declaration time, so such a decorator
-// must carry them too.
+// default) requires both credentials — an indirect $ITEM backend=
+// cannot be known at declaration time, so such a decorator must carry
+// them too; backend=forEnv(...) is rejected outright (backend is not a
+// boolean flag — the gated value is the "true" flag, never a backend
+// name, and gated off the argument would silently fall back to rest).
 func validateInitDecorator(d *envspec.Decorator) error {
 	var hasClientID, hasClientSecret bool
 	var backend string
@@ -148,8 +150,12 @@ func validateInitDecorator(d *envspec.Decorator) error {
 			hasClientID = hasClientID || key == clientIDArgKey
 			hasClientSecret = hasClientSecret || key == clientSecretArgKey
 		case backendArgKey:
+			if strings.HasPrefix(value, forEnvPrefix) {
+				return fmt.Errorf("@%s: backend=forEnv(...) is not supported: backend is not a boolean flag (the gated value is %q, never a backend); pass backend=%s, backend=%s or a $ITEM reference resolving to one",
+					initDecoratorName, "true", backendREST, backendCLI)
+			}
 			backend = value
-			backendLiteral = !strings.HasPrefix(value, "$") && !strings.HasPrefix(value, forEnvPrefix)
+			backendLiteral = !strings.HasPrefix(value, "$")
 		case serverArgKey, organizationArgKey, idArgKey:
 		default:
 			return fmt.Errorf("@%s: unknown argument %q (allowed: %s, %s, %s, %s, %s, %s)",
