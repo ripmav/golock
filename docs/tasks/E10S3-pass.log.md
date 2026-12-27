@@ -93,3 +93,15 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   addExprRefs — drift risk), (3) show-cache key naive concatenation "show:"+store+":"+
   entry (pass.go:337 — theoretical cross-store collision on ':'-bearing paths; the
   plugin cache is shared across instances).
+- L7 (2026-12-27, orchestrator): completeness round 2 verdict — round-1 gap CLOSED
+  (all subjects ASCII-verified, reword confirmed tree-neutral via blob-hash comparison),
+  but the reword introduced a regression: `git commit --amend -m` had replaced the whole
+  message and dropped the Assisted-by footer from the L4 commit (decision 14, second
+  half). Fixed by rebuilding the two log commits (detached amend + cherry-pick): L4
+  afb81f9 → c2f41ae (footer restored, message = subject + blank line + trailer), L6
+  78ae824 → d6bb53c. Tree verified byte-identical to the pre-rewrite tip (empty diff);
+  all 5 subjects ASCII; all 5 carry the Assisted-by trailer (self-checked with the same
+  evidence pipeline the reviewer reads). SHA-churn note: log-only commits' SHAs shift
+  with every metadata rewrite (f54a1da → da9c938 → afb81f9 → c2f41ae; 78ae824 →
+  d6bb53c) — the tree content is stable; L5/L6 entries above reference the then-current
+  SHAs. Round 3 gap-focused re-review launching on this head.
