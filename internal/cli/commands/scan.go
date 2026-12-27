@@ -257,14 +257,18 @@ func loadScanSecrets(stderr io.Writer, env scanEnv, f *CacheFlags) (scanSet, err
 // scan: encrypted values are decrypted (their plaintext is a secret
 // like any other and belongs into the search set), but placeholders are
 // neither prompted nor written back — scan never modifies project files
-// and must not block a non-interactive gate.
+// and must not block a non-interactive gate. Hardware-backend values
+// (E14S1) decrypt through the detected helper; without one the scan
+// fails loudly on them instead of silently skipping secrets.
 func newReadOnlyLockOption(stderr io.Writer) resolve.Option {
 	store, err := encryption.NewStore()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "warning: key store unavailable (%v); golock() values cannot be resolved\n", err)
 	}
+	helper, _ := encryption.DetectHelper()
 	return resolve.WithLock(resolve.LockOptions{
-		Store: store,
+		Store:  store,
+		Helper: helper,
 		Prompt: func(string) (string, error) {
 			return "", errors.New("scan: golock() placeholders need the interactive encrypt/write-back flow, which scan refuses (read-only); run 'golock load' first")
 		},

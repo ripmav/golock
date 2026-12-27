@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -42,20 +43,26 @@ type EncryptArgs struct {
 // encryptEnv carries the injectable dependencies of the encrypt
 // command (tests inject a pipe stdin, a fake TTY flag, a store factory
 // and a canned prompter); zero values select the production defaults.
+// detectHelper nil keeps the command file-backend-only — the zero value
+// must never trigger host detection in tests (WP E14S1).
 type encryptEnv struct {
-	stdin  io.Reader
-	isTTY  func(io.Reader) bool
-	store  func() (*encryption.Store, error)
-	prompt resolve.PromptFunc
+	stdin        io.Reader
+	isTTY        func(io.Reader) bool
+	store        func() (*encryption.Store, error)
+	prompt       resolve.PromptFunc
+	detectHelper func() (encryption.HelperClient, string)
 }
 
 // NewEncryptCommand returns the encrypt command (WP E5S4): stdin (or
 // an interactive prompt) → E5S1 envelope, printed as base64 on stdout;
 // status lines go to stderr so stdout carries ciphertext only.
 // --file batch-encrypts the sensitive plaintext values of one file in
-// place; --key and --file together are an error.
+// place; --key and --file together are an error. New values use the
+// detected backend (E14S1): the hardware helper when present, else the
+// file backend; a helper failure at runtime degrades to the file
+// backend with a warning.
 func NewEncryptCommand(stdout, stderr io.Writer) *cli.Command {
-	return newEncryptCommand(stdout, stderr, encryptEnv{})
+	return newEncryptCommand(stdout, stderr, encryptEnv{detectHelper: encryption.DetectHelper})
 }
 
 func newEncryptCommand(stdout, stderr io.Writer, env encryptEnv) *cli.Command {
@@ -92,6 +99,38 @@ func runEncrypt(ea *EncryptArgs, stdout, stderr io.Writer, env encryptEnv) error
 		return runEncryptFile(ea, stderr, env)
 	}
 
+	// E14S1 backend selection: --key selects a file-backend key; a
+	// detected hardware backend keys via the helper (fixed default key)
+	// and cannot honor it — refuse loudly instead of silently switching
+	// backends or encrypting for a key the user did not select.
+	helper, helperPath := detectHelperForEnv(env)
+	if ea.KeyID != "" && helper != nil {
+		return fmt.Errorf("encrypt: --key selects a file-backend key, but the hardware backend is active "+
+			"(helper keys live in the helper; key %q) — unset --key to use the hardware backend, "+
+			"or remove the helper to use the file backend", encryption.HelperDefaultKeyID)
+	}
+
+	plaintext, err := encryptInput(env)
+	if err != nil {
+		return fmt.Errorf("encrypt: %w", err)
+	}
+
+	if helper != nil {
+		envelope, herr := encryption.NewHardwareBackend(helper).Encrypt(context.Background(), plaintext)
+		if herr == nil {
+			// stdout carries ONLY the ciphertext; the status line goes to stderr.
+			_, _ = fmt.Fprintln(stdout, base64.StdEncoding.EncodeToString(envelope))
+			_, _ = fmt.Fprintf(stderr, "encrypted %d byte(s) for key %q via the hardware backend", len(plaintext), encryption.HelperDefaultKeyID)
+			if helperPath != "" {
+				_, _ = fmt.Fprintf(stderr, " (%s)", helperPath)
+			}
+			_, _ = fmt.Fprintln(stderr)
+			return nil
+		}
+		// Loud-once fallback: the helper is present but failed at runtime.
+		_, _ = fmt.Fprintf(stderr, "warning: hardware backend failed (%v); falling back to the file backend\n", herr)
+	}
+
 	store, err := env.store()
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
@@ -104,19 +143,23 @@ func runEncrypt(ea *EncryptArgs, stdout, stderr io.Writer, env encryptEnv) error
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
-
-	plaintext, err := encryptInput(env)
-	if err != nil {
-		return fmt.Errorf("encrypt: %w", err)
-	}
 	envelope, err := encryption.Encrypt(kp.Public, plaintext)
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
 	// stdout carries ONLY the ciphertext; the status line goes to stderr.
 	_, _ = fmt.Fprintln(stdout, base64.StdEncoding.EncodeToString(envelope))
-	_, _ = fmt.Fprintf(stderr, "encrypted %d byte(s) for key %q\n", len(plaintext), keyID)
+	_, _ = fmt.Fprintf(stderr, "encrypted %d byte(s) for key %q via the file backend\n", len(plaintext), keyID)
 	return nil
+}
+
+// detectHelperForEnv runs the injectable detection seam; a nil seam
+// (test zero value) keeps the file backend.
+func detectHelperForEnv(env encryptEnv) (encryption.HelperClient, string) {
+	if env.detectHelper == nil {
+		return nil, ""
+	}
+	return env.detectHelper()
 }
 
 // encryptInput reads the plaintext to encrypt: piped stdin when it
@@ -149,7 +192,10 @@ func encryptInput(env encryptEnv) ([]byte, error) {
 // runEncryptFile is the --file batch (WP E5S4): encrypt the SENSITIVE
 // plaintext item values of one env-spec file in place, replacing each
 // with golock("local:<base64>") (structure preserved, atomic write via
-// resolve.ApplyValueEdits). Items explicitly marked non-sensitive
+// resolve.ApplyValueEdits). New values use the detected backend (E14S1):
+// the hardware helper when present, else the file backend; the first
+// hardware failure degrades the whole batch to the file backend with a
+// loud-once warning. Items explicitly marked non-sensitive
 // (@public / @sensitive=false) are skipped — encrypting them would
 // contradict the E4S1 model (and reveal refuses encrypted non-sensitive
 // values). Already-encrypted values, expression values, multi-line and
@@ -171,15 +217,51 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 	for _, warning := range cfg.Warnings {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	store, err := env.store()
-	if err != nil {
-		return fmt.Errorf("encrypt: %w", err)
+
+	// Backend state (E14S1): the batch starts on the detected backend
+	// and degrades to the file backend on the first hardware failure.
+	helper, _ := detectHelperForEnv(env)
+	hwActive := helper != nil
+	var hwBackend *encryption.HardwareBackend
+	if helper != nil {
+		hwBackend = encryption.NewHardwareBackend(helper)
 	}
-	// The batch always uses the default key (--key conflicts with
-	// --file, checked by the caller).
-	kp, err := store.Load(encryption.DefaultKeyID)
-	if err != nil {
-		return fmt.Errorf("encrypt: %w", err)
+	warnedHW := false
+	var kp *encryption.KeyPair
+	fileKey := func() (*encryption.KeyPair, error) {
+		if kp != nil {
+			return kp, nil
+		}
+		// The batch always uses the default key (--key conflicts with
+		// --file, checked by the caller); the store is loaded lazily so
+		// an all-hardware batch never needs it.
+		store, serr := env.store()
+		if serr != nil {
+			return nil, serr
+		}
+		kp, serr = store.Load(encryption.DefaultKeyID)
+		if serr != nil {
+			return nil, serr
+		}
+		return kp, nil
+	}
+	encryptOne := func(plaintext []byte) ([]byte, error) {
+		if hwActive {
+			envelope, herr := hwBackend.Encrypt(context.Background(), plaintext)
+			if herr == nil {
+				return envelope, nil
+			}
+			if !warnedHW {
+				_, _ = fmt.Fprintf(stderr, "warning: hardware backend failed (%v); falling back to the file backend\n", herr)
+				warnedHW = true
+			}
+			hwActive = false
+		}
+		kpe, kerr := fileKey()
+		if kerr != nil {
+			return nil, kerr
+		}
+		return encryption.Encrypt(kpe.Public, plaintext)
 	}
 
 	rep := sensitivity.Analyze(cfg, sensitivity.Model{})
@@ -220,7 +302,7 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 			skip(key, "expression value (only plain literals are encrypted)")
 			continue
 		}
-		envelope, err := encryption.Encrypt(kp.Public, []byte(ex.Text))
+		envelope, err := encryptOne([]byte(ex.Text))
 		if err != nil {
 			return fmt.Errorf("encrypt: item %q: %w", key, err)
 		}
@@ -239,7 +321,14 @@ func runEncryptFile(ea *EncryptArgs, stderr io.Writer, env encryptEnv) error {
 	if err := resolve.ApplyValueEdits(target, edits); err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
-	_, _ = fmt.Fprintf(stderr, "encrypted %d value(s) in %s (key %q", len(edits), target, encryption.DefaultKeyID)
+	// Report the backend that wrote the batch (final state: a hardware
+	// failure mid-batch degrades everything after it to the file
+	// backend, with the warning already on stderr).
+	backendName, backendKey := "file", encryption.DefaultKeyID
+	if hwActive {
+		backendName, backendKey = "hardware", encryption.HelperDefaultKeyID
+	}
+	_, _ = fmt.Fprintf(stderr, "encrypted %d value(s) in %s (key %q, %s backend", len(edits), target, backendKey, backendName)
 	if skipped > 0 {
 		_, _ = fmt.Fprintf(stderr, "; %d skipped", skipped)
 	}

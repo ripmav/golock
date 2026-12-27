@@ -28,11 +28,105 @@ are documented in [`adr/`](./adr/).
 - **Sensitivity/Redaction** — [`internal/sensitivity`](https://github.com/ripmav/golock/tree/main/internal/sensitivity)
   (values sensitive by default, ▒-mask) + [`internal/streamredact`](https://github.com/ripmav/golock/tree/main/internal/streamredact)
   (stream scrubbing on `run`).
-- **At rest** — `golock("local:…")` values: ECIES (P-256 ECDH + HKDF + AES-256-GCM, envelope `GLEN`),
-  [`internal/encryption`](https://github.com/ripmav/golock/tree/main/internal/encryption) + key store
-  (file backend, mode 0600) per [ADR 0005](./adr/0005-encryption-backend.md).
+- **At rest** — `golock("local:…")` values in the `GLEN` envelope, dispatched by
+  backend byte: the pure-Go **file backend** (ECIES — P-256 ECDH + HKDF +
+  AES-256-GCM; key store mode 0600) and the auto-detected **hardware backend**
+  (varlock native helpers: TPM / Secure Enclave), per [ADR 0005](./adr/0005-encryption-backend.md);
+  [`internal/encryption`](https://github.com/ripmav/golock/tree/main/internal/encryption) — see
+  [Encryption backends](#encryption-backends-hybrid-e14s1) below.
 - **Blob** — frozen file + `__GOLOCK_ENV` blob: AES-256-GCM, symmetric key from `_GOLOCK_ENV_KEY`,
   envelope `golock:blob:v1:`, [`internal/blobcrypto`](https://github.com/ripmav/golock/tree/main/internal/blobcrypto).
+
+### Encryption backends (hybrid, E14S1)
+
+Two backends share the `GLEN` envelope; the parser branches on the backend byte, so
+hybridization broke no format (acceptance 1, [ADR 0005](./adr/0005-encryption-backend.md)):
+
+| Backend id | Backend | Crypto | Key material |
+|---|---|---|---|
+| `0x01` | file backend | ECIES in Go (stdlib only, T1) | P-256 key pairs, JSON mode 0600 under `$XDG_CONFIG_HOME/golock/keys` |
+| `0x02` | hardware backend | varlock native helper (black box) | TPM (Linux/Windows) / Secure Enclave (macOS), resident in the helper |
+
+One shared id (`0x02`) covers all helper backends: the helper's ciphertext is a single
+opaque payload format (ADR 0005), so which helper produced it is a detection-time fact,
+not an envelope fact. Envelope layouts (both documented in the `internal/encryption`
+package doc):
+
+```
+file (0x01):     "GLEN" | ver 0x01 | 0x01 | ephemeralPub(65) | nonce(12) | ciphertext | tag(16)
+                 — magic‖version‖backend‖ephemeralPub is the GCM AAD (tamper-evident)
+hardware (0x02): "GLEN" | ver 0x01 | 0x02 | payloadLen(uint32 BE) | payload(n) — opaque,
+                 never parsed by golock (clean-room, ADR 0002); the length must match exactly
+```
+
+**Auto-detect (D10 option b).** Helpers are user-installed — golock never bundles or
+downloads them. Detection is a cheap LookPath-style stat probe (never execs the
+helper), cached per process: PATH first, then the helper's documented install
+locations (`${XDG_CONFIG_HOME:-~/.config}/varlock/bin`, legacy `~/.varlock/bin`,
+Homebrew `libexec`; macOS also checks the `VarlockEnclave.app` bundle). Platform
+mapping: macOS → `VarlockEnclave` (Swift, Secure Enclave), Linux/Windows →
+`varlock-local-encrypt` (Rust, TPM2/Secret Service / NCrypt TPM + DPAPI fallback);
+other platforms have no helper and stay on the file backend. Any probe miss → file
+backend with today's behavior (acceptance 3); a helper that is present but fails at
+crypto time degrades the encrypt paths to the file backend with a loud-once warning.
+A **hardware-encrypted value without the helper at decrypt time fails loudly** with a
+setup pointer (`ErrNoHardwareBackend`) — never a silent wrong-key file retry.
+
+**Helper invocation** (recorded in `internal/encryption/helper.go`; the helpers are
+black boxes — only the JSON CLI below is golock's knowledge, behavioral reference per
+ADR 0002):
+
+```
+<binary> encrypt --data-stdin --key-id varlock-default   stdin: base64(plaintext) → {"ok":true,"ciphertext":"<b64>"}
+<binary> decrypt --data-stdin --key-id varlock-default [--via-daemon on Windows]
+                                                         stdin: base64(payload)  → {"ok":true,"plaintext":"<utf-8>"}
+```
+
+Errors are `{"error":…}` + exit 1; the helper's stderr passes through live (biometric
+prompts and hints surface, acceptance 4) and is clipped into error messages. The
+helper requires UTF-8 plaintext (its decrypt rejects anything else), so the hardware
+backend validates UTF-8 up front instead of writing an undecryptable value.
+
+**Keys.** Hardware keys live in the helper (TPM/SE-resident); the file key store is
+untouched. E14S1 pins the helper's default key id (`varlock-default` — the varlock
+convention documented in the helper CLIs); golock's `--key` flag stays a file-backend
+selector and conflicts loudly with an active hardware backend. The helper CLIs
+document key management of their own (`generate-key`/`delete-key`/`list-keys`/
+`key-exists`/`--key-id`) — managing helper keys beyond the default is the helper's
+own surface, not golock's (multi-key values would need key-id framing in the envelope;
+a later story if ever needed).
+
+**Biometric flows.**
+
+- *macOS (Secure Enclave):* every decrypt requires user presence (Touch ID or
+  password) — there is no unattended decrypt; golock's one-shot invocation lets the
+  helper prompt natively, and the prompt passes through (golock never prompts on the
+  user's behalf and never caches biometric state).
+- *Linux (TPM2/Secret Service):* keys unseal to the host — decrypt is unattended by
+  default; with the optional polkit/PAM presence gate (`varlock-local-encrypt setup
+  --linux-biometrics`, varlock's tooling) the helper prompts on decrypt, and golock
+  surfaces it.
+- *Windows (NCrypt TPM / DPAPI fallback):* decrypt routes through the helper's
+  `--via-daemon` mode (Windows Hello gating + session caching; the helper manages the
+  daemon lifecycle itself).
+- *`golock lock`:* biometric sessions live only in the helper daemon, so lock probes
+  the daemon's IPC socket (4-byte LE length-prefixed JSON, `{"action":
+  "invalidate-session"}`; socket under the varlock user dir `local-encrypt/daemon.sock`
+  — the helper's runtime interface, not golock config) and invalidates the cache.
+  No daemon → "nothing to invalidate" + exit 0 (the file backend is one-shot and holds
+  no session; documented §3.4 behavior). A daemon that answers with an error fails
+  loudly (exit 1) — lock never reports success while a session might be alive.
+
+**Known limits / integration points** (research + host constraints recorded in
+[`docs/tasks/E14S1.log.md`](./tasks/E14S1.log.md)): the real helper binaries are not
+testable on the development host — the client is interface-driven, tested against
+hand-written fakes and fake helper scripts, and the documented invocations are pinned
+by tests; decrypt session caching (varlock's daemon-cached decrypt) is not ported —
+golock decrypts one-shot (re-prompting on biometric backends), daemon usage is limited
+to `lock` invalidation; the Windows named-pipe daemon client is not implemented
+(E14S1 — `lock` on Windows fails loudly instead of pretending); WSL2↔Windows helper
+interop and npm-only helper installs (helper inside `node_modules`, not probed) are
+out of scope; Windows behavior is untested (no Windows host).
 
 ## Frozen env & blob transport
 
