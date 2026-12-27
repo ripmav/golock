@@ -586,6 +586,9 @@ var builtinRootDecorators = map[string]bool{
 	"proxy":       true, // envspec.ProxyDecoratorName, root form: detached rule
 	sensitivity.DefaultSensitiveDecoratorName: true, // internal/sensitivity (root default)
 	sensitivity.InferFromPrefixDecoratorName:  true, // internal/sensitivity (root default)
+	"auditIgnorePaths":                        true, // internal/cli/commands/audit.go (collectAuditRefinement)
+	"auditIgnoreKeys":                         true, // internal/cli/commands/audit.go (collectAuditRefinement)
+	"auditExtraPatterns":                      true, // internal/cli/commands/audit.go (collectAuditRefinement)
 }
 
 // builtinItemDecorators lists the item decorator names golock's
@@ -601,4 +604,6 @@ var builtinItemDecorators = map[string]bool{
 	"dynamic":                         true, // internal/freeze/boot.go (dynamicDecoratorName)
 	envspec.PlaceholderDecoratorName:  true, // internal/proxy (item form)
 	envspec.ProxyDecoratorName:        true, // internal/proxy (item form: attached rule)
+	"auditIgnore":                     true, // internal/cli/commands/audit.go (hasAuditIgnore)
+	"currentEnv":                      true, // internal/freeze/boot.go (hasCurrentEnvDecorator, matched case-insensitively)
 }

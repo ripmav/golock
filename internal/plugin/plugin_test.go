@@ -186,13 +186,13 @@ func TestBuiltinShadowingRefused(t *testing.T) {
 	// Root decorators: builtins (case-insensitive — the proxy and
 	// @currentEnv consumers match case-insensitively) + the generate
 	// prefix family.
-	for _, name := range []string{"import", "CurrentEnv", "currentenv", "proxyConfig", "proxy", "generate", "generateFoo"} {
+	for _, name := range []string{"import", "CurrentEnv", "currentenv", "proxyConfig", "proxy", "auditIgnorePaths", "auditIgnoreKeys", "auditExtraPatterns", "generate", "generateFoo"} {
 		err := r.RegisterRootDecorator("contrib", name, nil)
 		if err == nil {
 			t.Errorf("root decorator %q: want a shadowing/reservation error", name)
 		}
 	}
-	for _, name := range []string{"type", "TYPE", "required", "sensitive", "public", "internal", "tag", "dynamic", "placeholder", "proxy", "Proxy"} {
+	for _, name := range []string{"type", "TYPE", "required", "sensitive", "public", "internal", "tag", "dynamic", "placeholder", "proxy", "Proxy", "auditIgnore", "currentEnv", "currentenv"} {
 		if err := r.RegisterItemDecorator("contrib", name, nil); err == nil {
 			t.Errorf("item decorator %q: want a shadowing error", name)
 		}
