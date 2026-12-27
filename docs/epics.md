@@ -224,7 +224,9 @@ file backend; hybridize later with native helpers (TPM, secure enclave, biometri
 does not require internationalized domains, it would be another third-party dependency
 (T1, [ADR 0004](./adr/0004-cli-framework-kong.md)), and `ToASCII` normalizes/rewrites
 values instead of only validating. If internationalized domains are actually desired,
-add them here later behind an explicit opt-in.
+add them here later behind an explicit opt-in. Recorded 2026-12-26:
+[ADR 0007](./adr/0007-idna-domain-type.md) adopts `golang.org/x/net/idna` (IDNA2008
+profile) as a T1 exception for this story.
 
 | Story | I want | Acceptance | Status |
 |---|---|---|---|
