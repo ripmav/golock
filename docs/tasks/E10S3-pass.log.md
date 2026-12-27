@@ -112,3 +112,16 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   em-dash subject) → r2 INCOMPLETE (footer dropped by the reword) → r3 COMPLETE.
   Next: L9 bug review (fresh review-profile run, static; delta = whole PR; probes =
   the three completeness "observed, not scored" items + orchestrator probes).
+- L9 (2026-12-27, orchestrator): bug review verdict — 3 bugs (all traced to lines,
+  static review): (1) HIGH preResolveItemLookup nil-pointer panic on transitive init-refs
+  to non-item keys (env-only/GOLOCK_*/dotted/unknown/filtered refs — realistic trigger
+  `@initPass(store=$STORE_PATH)` with env-var ref); (2) MED show-cache key ambiguity
+  across instances (':'-boundary collision → possible wrong-secret delivery); (3) LOW
+  ItemLookup doc comment contradicts the new pre-resolution wiring. Orchestrator
+  triage: fix all 3; ADOPT questions (a) 30s exec timeout (house precedent: engine
+  execResolver DefaultExecTimeout), (b) scrub Instantiate errors like Resolve errors
+  (hygiene rule absolute), (c) document the pre-resolve init-arg limitation (plugin-
+  resolved/golock()/cache() unavailable) in docs/plugins/pass.md + seam comment;
+  remaining questions (real pass ls shape unverified — pass not installed on host,
+  empty-id edge, stale-activation-on-shared-registry) → PR-body known limitations.
+  Next: L10 fix round (fresh worker run, verdict verbatim).
