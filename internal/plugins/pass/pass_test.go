@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -309,23 +310,42 @@ func TestStoreEnv(t *testing.T) {
 	}
 }
 
+// runPassWithRetry calls runPass, retrying only a transient ETXTBSY:
+// exec of a freshly written fake CLI hits "text file busy" under load
+// (the migrate decryptWithRetry precedent). Every other error passes
+// through.
+func runPassWithRetry(t *testing.T, store string, args ...string) (string, error) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		got, err := runPass(store, args...)
+		if err == nil || !errors.Is(err, syscall.ETXTBSY) {
+			return got, err
+		}
+		if attempt >= 20 {
+			t.Fatalf("runPass after %d attempts: %v", attempt, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // TestRunPassTimeout: a stalled pass CLI invocation fails loudly
 // naming the operation and the store (the engine execResolver's
-// bounded-exec precedent) — it never hangs the load. Sequential: it
-// lowers the package-level passExecTimeout.
+// bounded-exec precedent). Sequential: it lowers the package-level
+// passExecTimeout. The fake CLI execs its sleep so the kill leaves no
+// pipe-holding child (Output's Wait would otherwise outlive it).
 func TestRunPassTimeout(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX commands only")
 	}
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "pass"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "pass"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatalf("write fake pass: %v", err)
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	old := passExecTimeout
 	passExecTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { passExecTimeout = old })
-	_, err := runPass("/fixtures/store", "show", "work/email")
+	_, err := runPassWithRetry(t, "/fixtures/store", "show", "work/email")
 	if err == nil {
 		t.Fatal("runPass with a stalled CLI: want a timeout error")
 	}
