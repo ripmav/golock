@@ -214,3 +214,29 @@ activation seam + pass plugin are in the base). Binding definition:
   verdict (no action); L7 log citation drift cli.go:51 vs :47 (claim holds, log is
   historical record). Next: fixer #2, then bug re-review r2; if clean -> PR #78 +
   stack [77, 78].
+- L10 (2026-12-27, fixer #2): bug round 2 - re-review r1 verdict handled.
+  Bug 1 (LOW, ambiguity-error dead-end remedy): CONFIRMED + FIXED. Traced the
+  duplicate path: findCipher("Gmail") on ["Gmail","Gmail"] - no exact id, two
+  substring candidates, ambiguity error; "the full title" IS the typed ref, so
+  that half of the advice reproduces the identical error (deterministic). The
+  substring-ambiguity shapes were checked too (near-duplicate titles, e.g.
+  "Gmail"/"Gmail account" where the first candidate's full title re-matches
+  both): the full-title clause is not a reliable remedy there either. Fix: the
+  clause becomes "; use the cipher id (titles may repeat)" (bitwarden.go:405) -
+  the cipher id is the only always-valid remedy (exact-id match wins first,
+  ids unique), matching docs/plugins/bitwarden.md:84-85 ("the cipher id is the
+  disambiguation"). No test pinned the old text; TestFindCipherDuplicateTitles
+  extended to pin "cipher id" and forbid "full title" (verified: fails on the
+  pre-fix string, green after). ADOPTED doc-precision (no behavior change):
+  forEnv-rejection rationale qualified in docs/plugins/bitwarden.md credentials
+  paragraph + validateInitDecorator doc comment - the silent fallback is the
+  explicit id= path only (Instance has no env gating, activate.go:572; a
+  gated-off argument is absent from config, activate.go:498-501, so backendOf("")
+  resolves rest); the default-instance path drops the gated-off instance out of
+  DefaultInstance loudly (activate.go:584-608). Known items NOT touched (per L9
+  triage): userinfo echo rest.go:102; WP decision-3 wording; L7 citation drift;
+  stale TestFindCipher "exact title" case name. Gates at push (worktree root):
+  go fix -diff clean, gofmt -l empty, go vet clean, golangci-lint 0 issues,
+  govulncheck clean, go test -count=1 ./... green (3079 passed in 26 packages).
+  No new module dependencies (T1). Next: bug re-review r2 (delta = the fix
+  commits); if clean -> PR #78 + stack [77, 78].
