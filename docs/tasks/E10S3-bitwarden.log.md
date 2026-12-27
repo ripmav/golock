@@ -96,3 +96,20 @@ activation seam + pass plugin are in the base). Binding definition:
   branches untested (bound exists; truncation-at-cap behavior unprobed), (3) cachedBWGet
   double-parse (harmless), (4) PR-body follow-ups (scope flag + known limitations).
   Next: L6 bug review (fresh review-profile run, static, delta = 489c452...HEAD).
+- L6 (2026-12-27, orchestrator): bug review verdict - 2 bugs (all traced to lines,
+  static review): (1) HIGH findCipher duplicate exact titles resolve SILENTLY to the
+  first cipher (wrong-secret delivery; substring branch catches the same multiplicity -
+  inconsistent; both backends affected; no test); (2) LOW restServer silently accepts
+  http:// (cleartext credentials + token, no warning; reviewer decision: WARN or
+  document, do not reject - localhost-http + httptest fakes are legitimate). Clean
+  areas confirmed: cache-key injectivity (lp() length-prefix - the pass MED class is
+  absent), pagination cap LOUD, no validator bypass, seam compliance, concurrency
+  safe, hygiene sweep clean. Orchestrator triage: fix both bugs; ADOPT questions:
+  (a) forEnv(backend=...) reject at declaration (validator) + doc note (gated-off
+  silent rest-fallback is too loose for a non-boolean arg), (b) maxResponseB
+  truncation misattribution - read maxResponseB+1 and report the size limit distinctly
+  from malformed JSON. NOT in scope (recorded): cachedBWGet double-parse (harmless,
+  confirmed), runBW timeout mislabel race (house pattern, acknowledged), empty-id
+  default-instance fallback (house pattern), fixture-pinned bw stderr (accepted
+  limitation), wire-level list/cipher echo test (unit fake covers the identical
+  status-only code path). Next: L7 fix round (fresh worker run, verdict verbatim).
