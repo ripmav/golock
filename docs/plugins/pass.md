@@ -43,6 +43,13 @@ reference, never a literal). The init decorator's argument list is comma-separat
 store path containing a comma cannot be expressed literally; pass it through a `$ITEM`
 reference instead.
 
+A `store=` `$ITEM` reference resolves **before** the main resolution: the referenced
+item's schema graph is resolved through the base resolvers only. Process.env values,
+other schema items and `GOLOCK_*` builtins work; plugin resolvers, `golock()` and
+`cache()` are unavailable in init-argument values (the activation the lookup feeds is
+what they read). An unknown or `--filter`-excluded reference fails loudly, naming the
+item and the reference.
+
 Instances are selected by `id` on the call (`pass(<entry>, id=dev)`); without `id` the
 deterministic current-environment default applies (zero or several matches — e.g. two
 ungated instances — are loud errors naming the fix).

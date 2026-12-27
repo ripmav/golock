@@ -471,10 +471,11 @@ func (d *Declaration) ApplyEmitters(reg *codegen.Registry) error {
 	return nil
 }
 
-// ItemLookup resolves one $ITEM init-argument reference to the value of
-// a schema item; the wiring passes a lookup over the resolved config
-// (process.env overrides included — Resolve folds them into the result).
-// An error fails the instantiation.
+// ItemLookup resolves one $ITEM init-argument reference; the wiring
+// passes a pre-resolution lookup over the referenced item's schema
+// graph (base resolvers only — process.env, schema items and GOLOCK_*
+// builtins resolve; plugin resolvers, golock() and cache() are not
+// available here); an error fails the instantiation.
 type ItemLookup func(item string) (string, error)
 
 // Instantiate creates the plugin instances of the declaration: each init
