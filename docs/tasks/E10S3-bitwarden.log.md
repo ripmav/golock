@@ -69,3 +69,16 @@ activation seam + pass plugin are in the base). Binding definition:
   (fixture-pinned httptest fakes); re-verify the endpoint/grant/scope shape and
   the bw subcommand surface against the live docs before production reliance.
   Next: completeness review on the implementer's final report.
+- L4 (2026-12-27, orchestrator): implementer report received — 3 commits pushed
+  (fe7fa93, 8fc2ae9, 5dbe8aa on base 489c452), tree clean, no PR. Independent gate
+  verification at 5dbe8aa: go fix -diff clean, gofmt empty, go vet clean,
+  golangci-lint 0 issues, govulncheck clean, go test -count=1 ./... = 3069 passed in
+  26 packages (+105 vs base). ORCHESTRATOR ACCEPTS the flagged deviation: the optional
+  `organization=` init arg (decision 5 list extended) — justified: Bitwarden's
+  documented secrets-manager surface exposes cipher listings only organization-scoped,
+  so decision 3's title matching requires an org-id source; the arg is optional,
+  documented, degrades to direct-id fetch with a 404 pointer, and was flagged rather
+  than silently substituted — exactly the right behavior. Scope decision: BOTH
+  backends shipped (handout goal binding; no escape hatch). Implementer risks noted
+  (fixture-pinned REST/bw surfaces, bw JSON assumption, per-process token TTL).
+  Next: L5 completeness review (fresh review-profile run, static, evidence files).
