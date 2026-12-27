@@ -89,3 +89,24 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   includes it) - deferred to the batch-level follow-up docs PR together with epics.md
   (orchestration state decision 4), not this delta. Next: L5 bug review (fresh
   review-profile run, static, delta = 880643c...HEAD).
+- L5 (2026-12-27, orchestrator): bug review verdict - 1 bug (MED, traced): token
+  redaction runs AFTER clipping (runOp:470 redactToken(clipStderr(...))) - a service
+  token straddling the 200-byte clip boundary survives as a prefix in the error
+  channel; downstream scrubbedError cannot backstop (exact-match; env-resolved tokens
+  are never registered by collectSecrets) - redactToken's order is the only defense.
+  Clean areas confirmed: validator no bypasses (indirect auth demands token),
+  validateRef same on both paths, opEnv exact-name stripping, cache injective
+  (length-prefixed, per-plugin + id in key), bounded dedup (dynamic refs dedup by
+  RESOLVED ref), exec hygiene (stdin closed, resolve-time LookPath, byte-exact PEM
+  survival), stdout discarded on every error branch, seam compliance.
+  Orchestrator triage: fix round 1 - (1) MED bug: redact BEFORE clip (reviewer's
+  one-line fix) + boundary wire test (token straddling byte 200 -> "[redacted]", no
+  prefix); ADOPTED: forEnv rejection wording (misclassifies the form as a literal) +
+  stdout-on-error-discard wire test (hygiene-critical invariant, currently no
+  regression protection - fixture needs a partial-stdout+non-zero-exit mode).
+  RECORDED, no action: empty-indirect-auth falls back to app path (house parity with
+  bitwarden backendOf; bounded failure - headless CI fails loud, local succeeds on the
+  same vault; keep + PR known-limitation); OP_SESSION_* ambient surface (PR re-verify
+  checklist); desc argv-space join (diagnostic formatting only); unknown-ref fallback
+  test (read_exit knob covers the same ExitError path); timeout-branch + nil-activation
+  tests (traced correct; house pattern). Next: fixer, then bug re-review r1.
