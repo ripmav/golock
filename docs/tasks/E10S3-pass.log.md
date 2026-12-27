@@ -203,3 +203,48 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   follow-up), ScrubErr chain flattening (shared with Resolve route), unscrubbed
   Declare/ApplyResolvers routes (pre-existing E10S2 surface). Next: fixer #2, then
   fresh bug re-review r2; if clean -> PR #1 + stack.
+- L13 (2026-12-27, implementer, fix round 2): L12 re-review findings —
+  1 bug + 3 adopted items. New commits on top of 251a825 — no
+  rebase/amend/force-push. Per finding:
+  Bug 1 (LOW, TestRunPassTimeout execs a freshly written fake CLI
+  without the ETXTBSY retry) CONFIRMED — pass_test.go writes root/pass
+  and immediately calls runPass; on ETXTBSY the exec fails to start as
+  a *fs.PathError (not *exec.ExitError; ctx.Err() nil) → runPass's
+  generic branch → the test's errors.Is(err, context.DeadlineExceeded)
+  fails with a confusing "text file busy" message (load-induced flake
+  only; the sibling wire harness runPassWireLoadDir and the migrate
+  decryptWithRetry precedent both defend against exactly this).
+  Fix (pass_test.go): package-local runPassWithRetry — retries only
+  errors.Is(err, syscall.ETXTBSY), 20 attempts x 50ms (the wire
+  harness's budget shape), every other error passes through; the wire
+  harness's loop stays as-is (different package — sharing would need a
+  cross-package testutil, rejected per the brief).
+  Adopted 1 (WithEnvLookup doc hint) IMPLEMENTED — resolve.go: the
+  stale "(testing)" usage hint removed (production wiring uses the
+  option: cli/commands load.go + scan.go). Comment-only; nothing else
+  in internal/resolve touched.
+  Adopted 2 (comment verification/narrowing) IMPLEMENTED — overstated
+  claims found and narrowed: pass.go passExecTimeout comment "must not
+  hang the load" and the runPass doc "the invocation is bounded by
+  passExecTimeout", plus the timeout test's "it never hangs the load".
+  Narrowed to the kill fact: the deadline kills the process; without
+  WaitDelay a pipe-holding grandchild can extend Output's Wait (the
+  engine execResolver carries the same residual — pre-existing house
+  pattern, dedicated core follow-up per L12, untouched).
+  docs/plugins/pass.md error section: no timeout/hang claim exists —
+  no-op there (verified).
+  Adopted 3 (test determinism) IMPLEMENTED — the fake CLI script now
+  execs its sleep ("exec sleep 30"): the killed process leaves no
+  pipe-holding child. Measured: the test took 30.4 s wall pre-change
+  (a plain sleep fork blocks Output's Wait until sleep exits; the test
+  still passed) — 0.8 s post-change.
+  NOT-in-scope items untouched (WaitDelay on runPass + engine
+  execResolver, ScrubErr chain flattening, unscrubbed
+  Declare/ApplyResolvers — PR known limitations).
+  Gates from the worktree root: go fix -diff clean · gofmt -l . empty ·
+  go vet ./... clean · golangci-lint run "No issues found" ·
+  govulncheck "No vulnerabilities found" · go test -count=1 ./... =
+  2964 passed in 25 packages (count parity with L11: test-hardening
+  round, no new test functions). Touched-package re-run: -count=5 on
+  pass + commands + resolve = 4455 passed. No new module dependencies.
+  Next: fresh bug re-review r2.
