@@ -60,5 +60,7 @@ func main() {
 	// WP E12S2: the complete command (shell completion scripts from the
 	// kong grammar model, via the RunGrammar hook).
 	registry.Register(commands.NewCompleteCommand(os.Stdout))
+	// WP E13S1: the migrate command (varlock → golock one-time conversion).
+	registry.Register(commands.NewMigrateCommand(os.Stdout, os.Stderr))
 	os.Exit(cli.New(registry).Run(os.Args[1:], os.Stdout, os.Stderr))
 }
