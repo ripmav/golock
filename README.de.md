@@ -232,6 +232,12 @@ kein `init()`). Aktiviert wird ein Plugin im Schema mit
 `# @plugin(<name>)` plus seinem Init-Dekorer; Referenzen lösen dann zur
 Load-Zeit auf:
 
+- **1password** — [1Password](https://1password.com): `op(op://vault/item/field)`
+  löst über die `op`-CLI auf — die biometrische Entspernung der Desktop-App
+  (`auth=app`, Standard) oder ein Service-Account (`auth=service-account`,
+  das Token läuft über die `OP_SERVICE_ACCOUNT_TOKEN`-Env-Variable, nie
+  argv), mit begrenzten Reads pro eindeutiger Referenz.
+  Details: **[docs/plugins/onepassword.md](docs/plugins/onepassword.md)**.
 - **bitwarden** — [Bitwarden](https://bitwarden.com) und Vaultwarden-kompatible
   Secret-Manager: `bitwarden(<cipher>/<field>)` löst über die
   Secret-Manager-REST-API (Machine-Token, Standard) oder die `bw`-CLI
