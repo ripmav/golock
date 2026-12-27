@@ -113,3 +113,71 @@ activation seam + pass plugin are in the base). Binding definition:
   default-instance fallback (house pattern), fixture-pinned bw stderr (accepted
   limitation), wire-level list/cipher echo test (unit fake covers the identical
   status-only code path). Next: L7 fix round (fresh worker run, verdict verbatim).
+- L7 (2026-12-27, fixer, bug round 1): all 4 findings verified against the code,
+  all confirmed, all fixed (4 commits on d7ad0eb: 35500f6, dd68141, ee395c7,
+  8907cac; no rebase/amend).
+  (1) CONFIRMED + FIXED (HIGH, findCipher duplicate exact titles): verified at
+  bitwarden.go:375-379 - the exact-title loop returned the FIRST match; titles
+  are not unique; both backends affected (rest.go organization listing,
+  cli.go bw listing). Fix: dropped the exact-title loop (the verdict's
+  "equivalently" alternative - unique exact titles resolve identically via the
+  substring branch, duplicates error): exact id wins, then every title
+  containing the ref is a candidate - unique resolves, several = the loud
+  sorted-candidate error, zero = error. This also closes the adjacent silent
+  case ("Gmail" against ["Gmail","Gmail2"]: exact-title + substring multiplicity
+  - the verdict endorsed the substring branch's loud handling there; the
+  count-exact-matches variant would have left it silent). findCipher doc
+  comment + package doc + docs/plugins/bitwarden.md inference wording updated
+  (code/docs agree; the WP's "exact, then unique case-sensitive match" wording
+  stays accurate - it never specified the duplicate case, which was the bug).
+  Tests: TestFindCipherDuplicateTitles (unit: two identical titles -> loud
+  ambiguity error, no id on error, id disambiguates, unique title still
+  resolves) + TestBitwardenWireRESTDuplicateTitle (wire REST: load aborts,
+  stderr names the ambiguity, neither duplicate's secret surfaces; both tests
+  verified to FAIL without the fix - the wire one delivered
+  s3cr3t-wire-gmail-1 with exit 0). CLI wire not added (task minimum: one
+  backend's wire test + the unit case; cli.go:51 shares findCipher).
+  (2) CONFIRMED, fixed via the verdict's doc-note option (LOW, restServer
+  http://): verified at rest.go:100. Decision: doc note + acceptance pin, NOT
+  a runtime stderr warning - the plugin has no warning channel from resolver to
+  the load's stderr (cfg.Warnings/StandardVarWarnings are load-time, pre-
+  resolution; Scope/Engine expose nothing to contributions), and wiring one is
+  load-path rewiring across internal/plugin + internal/resolve + the command -
+  out of this story's seam contract ("one registration line, no load-path
+  rewiring", L2/L3) and of the "no scope beyond findings" rule; a swappable
+  package-level writer would race the parallel unit suite, a direct os.Stderr
+  write would pollute every httptest-based test run (all fakes are http://).
+  The verdict offered the note explicitly; the orchestrator triaged "WARN or
+  document". Changed: server= table row + security-surface TLS bullet disclose
+  the cleartext acceptance (localhost/Vaultwarden legitimate; https:// beyond).
+  Test: TestRESTServerAcceptsHTTP pins the accepted behavior (a future
+  hardening rejecting http:// fails loudly against the recorded decision).
+  FOLLOW-UP recorded (not done): a runtime warning needs a warning-channel seam
+  (registry/activation or engine option wired from the command's stderr) -
+  candidate for a later story/PR follow-up.
+  (a) CONFIRMED + FIXED (forEnv(backend=...)): verified - validator accepted it
+  (bitwarden.go:150 backendLiteral=false), Instantiate sets the gated value to
+  "true" (activate.go gatedFlagValue) -> backendOf rejects "true" loudly when
+  gated ON, silently falls back to rest when gated OFF (or the gated instance
+  drops out of DefaultInstance). Fix: validator rejects backend=forEnv(...) at
+  declaration (naming the allowed forms); $ITEM-indirect backend= stays
+  supported; validator doc comment + docs table row/credentials paragraph
+  updated (the "indirect backend= ... forEnv(...)" wording that implied support
+  is gone). Tests: 2x TestValidateInitDecorator cases (with/without
+  credentials) + TestBitwardenWireForEnvBackendRejected (wire: declaration
+  failure, zero requests; gating ON via --env=dev makes the pre-fix failure
+  concrete - verified: without the fix the load reaches backendOf with "true"
+  and dies with the confusing resolve-time error).
+  (b) CONFIRMED + FIXED (maxResponseB truncation misattribution): verified at
+  fetchToken + getAPI (io.LimitReader truncates silently -> unmarshal fails ->
+  "malformed JSON", wrong cause). Fix: readBounded reads limit+1 and reports
+  "the <op> response exceeds the <N>-byte size limit" when len > limit; both
+  bounded-read sites share it; bodies still never quoted. Test:
+  TestRESTResponseSizeLimit (oversized token/cipher -> size error, never the
+  malformed-JSON error; body exactly at the limit -> valid, resolves - the +1
+  read separates the two; verified to FAIL without the fix).
+  Gates at push (worktree root): go fix -diff clean, gofmt -l empty, go vet
+  clean, golangci-lint 0 issues, govulncheck clean, go test -count=1 ./...
+  green (full suite; pass plugin + E10S2 suites untouched and green). No new
+  module dependencies (T1). Known items from L6 NOT touched (per triage).
+  Next: L8 bug re-review (fresh run, delta = d7ad0eb..HEAD).
