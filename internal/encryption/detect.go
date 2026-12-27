@@ -59,7 +59,7 @@ func detectHelperFor(goos string, getenv func(string) string, home string) (Help
 		return nil, ""
 	}
 	for _, dir := range helperSearchDirs(getenv, home) {
-		if path, found := findHelperIn(dir, name, appBundle); found {
+		if path, found := findHelperIn(goos, dir, name, appBundle); found {
 			return NewExecHelper(path), path
 		}
 	}
@@ -114,31 +114,37 @@ func helperSearchDirs(getenv func(string) string, home string) []string {
 }
 
 // findHelperIn returns the helper binary inside dir, if present and
-// executable. On macOS the .app bundle wins over a bare binary (the
-// varlock resolver's order — the bundle carries the Touch ID icon and
-// the code signing/notarization macOS requires for it).
-func findHelperIn(dir, name, appBundle string) (string, bool) {
+// executable on goos. On macOS the .app bundle wins over a bare binary
+// (the varlock resolver's order — the bundle carries the Touch ID icon
+// and the code signing/notarization macOS requires for it).
+func findHelperIn(goos, dir, name, appBundle string) (string, bool) {
 	if appBundle != "" {
-		if path := filepath.Join(dir, appBundle, "Contents", "MacOS", name); isExecutableFile(path) {
+		if path := filepath.Join(dir, appBundle, "Contents", "MacOS", name); isExecutableFile(goos, path) {
 			return path, true
 		}
 	}
-	if path := filepath.Join(dir, name); isExecutableFile(path) {
+	if path := filepath.Join(dir, name); isExecutableFile(goos, path) {
 		return path, true
 	}
 	return "", false
 }
 
-// isExecutableFile reports whether path is a regular file with at least
-// one execute bit — the LookPath-style check (exec.LookPath itself reads
-// the real process environment, which detection must not depend on for
-// testability; on Windows Go's stat marks .exe files executable).
-func isExecutableFile(path string) bool {
+// isExecutableFile reports whether path is a helper candidate on goos:
+// a regular file goos would exec. Windows has no exec bits — os.Stat
+// reports 0666/0444 for every regular file, only directories get 0111 —
+// so there any regular file passes (exec.LookPath skips the exec-bit
+// test on Windows for the same reason); elsewhere an execute bit is
+// required. Detection stats directly rather than via exec.LookPath,
+// which reads the real process environment (untestable here).
+func isExecutableFile(goos, path string) bool {
 	st, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	return st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
+	if !st.Mode().IsRegular() {
+		return false
+	}
+	return goos == "windows" || st.Mode().Perm()&0o111 != 0
 }
 
 // userHomeOrEmpty returns the user's home directory or "" (detection

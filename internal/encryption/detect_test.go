@@ -32,6 +32,19 @@ func writeHelperStub(t *testing.T, dir, name string, exec bool) string {
 	return path
 }
 
+// writeStubWithMode writes a file standing in for a helper binary with
+// exactly mode — the explicit chmod beats the process umask, so the
+// test pins the mode bits itself.
+func writeStubWithMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
+		t.Fatalf("write stub %s: %v", path, err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
 // TestDetectHelperForMatrix is the WP E14S1 detection matrix: platform
 // gate × helper present/absent/broken × probe location. "Broken" at the
 // detection level means present but not executable (a broken-but-
@@ -168,6 +181,63 @@ func TestDetectHelperForDarwinBundle(t *testing.T) {
 	if path != bareStub {
 		t.Errorf("bare path = %q, want %q", path, bareStub)
 	}
+}
+
+// TestDetectHelperForWindowsSemantics pins the Windows detection rules
+// (E14S1 bug round 1, finding 1): Windows stat carries no exec bits —
+// every regular file is 0666/0444 — so detection there must use
+// LookPath semantics (a regular file is the helper); directories and
+// non-regular files must not be detected, and the unix rules keep
+// requiring the exec bit for the same 0666 file.
+func TestDetectHelperForWindowsSemantics(t *testing.T) {
+	t.Parallel()
+	const win = "varlock-local-encrypt.exe"
+
+	t.Run("windows detects a 0666 regular file", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		stub := filepath.Join(dir, win)
+		writeStubWithMode(t, stub, 0o666)
+		client, path := detectHelperFor("windows", getenvMap(map[string]string{"PATH": dir}), t.TempDir())
+		if path != stub {
+			t.Errorf("path = %q, want %q", path, stub)
+		}
+		if exec, ok := client.(*ExecHelper); !ok || exec.Binary() != stub {
+			t.Errorf("client = %T, want an *ExecHelper on %q", client, stub)
+		}
+	})
+
+	t.Run("unix rules still require the exec bit", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeStubWithMode(t, filepath.Join(dir, "varlock-local-encrypt"), 0o666)
+		client, path := detectHelperFor("linux", getenvMap(map[string]string{"PATH": dir}), t.TempDir())
+		if client != nil || path != "" {
+			t.Errorf("0666 file detected under the unix rules: client=%v path=%q", client, path)
+		}
+	})
+
+	t.Run("windows does not detect a directory", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, win), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		client, path := detectHelperFor("windows", getenvMap(map[string]string{"PATH": dir}), t.TempDir())
+		if client != nil || path != "" {
+			t.Errorf("directory detected as helper: client=%v path=%q", client, path)
+		}
+	})
+
+	t.Run("windows does not detect a non-regular file", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		makeNonRegularFile(t, filepath.Join(dir, win))
+		client, path := detectHelperFor("windows", getenvMap(map[string]string{"PATH": dir}), t.TempDir())
+		if client != nil || path != "" {
+			t.Errorf("non-regular file detected as helper: client=%v path=%q", client, path)
+		}
+	})
 }
 
 func TestPlatformHelper(t *testing.T) {
