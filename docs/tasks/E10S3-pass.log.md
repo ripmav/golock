@@ -72,3 +72,24 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   behavioral gain), (c) duplicated expr-ref walkers (risk 4), (d) real pass CLI not
   installed on this host — output shapes pinned by fixtures only. Next: L5 completeness
   review (fresh review-profile run).
+- L5 (2026-12-27, orchestrator): completeness review round 1 launched — Path A,
+  profile `review` (read-only, no shell: static review; mechanical evidence provided as
+  files /tmp/e10s3-pass-r1.diff + /tmp/e10s3-pass-commits.txt + this log's L3/L4).
+  First attempt (4894b2aa…@1) cancelled: the review profile has no bash and the brief
+  assumed it could run tests/git — relaunched fresh with a static brief. Also: the L4
+  log commit was amended to add the missing Assisted-by footer (f54a1da → da9c938,
+  force-with-lease; no consumers yet). Run id `4dd17f77-4f1e-454e-bf2a-44f448b06493@1`.
+
+- L6 (2026-12-27, orchestrator): completeness round 1 verdict INCOMPLETE — single gap:
+  the L4 task-log commit (da9c938, orchestrator's own) had a non-ASCII em dash in its
+  subject (decision 14 violation). All other scope/decisions/acceptance delivered.
+  Fix: message-only reword of the orchestrator's own commit (no tree change, no code —
+  a fixer subagent adds no verification value for a one-word reword of an orchestrator
+  bookkeeping commit; documented here instead of silently skipped). Closure gets an
+  independent fresh re-review (round 2, gap-focused) per the cycle's re-reviewer rule.
+  Reviewer's "observed, not scored" items carried to the bug-review phase:
+  (1) preResolveItemLookup semantics (init refs into plugin-resolved items fail
+  loudly), (2) duplicated $-ref walkers (load.go collectExprRefs / pass.go
+  addExprRefs — drift risk), (3) show-cache key naive concatenation "show:"+store+":"+
+  entry (pass.go:337 — theoretical cross-store collision on ':'-bearing paths; the
+  plugin cache is shared across instances).
