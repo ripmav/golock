@@ -187,3 +187,19 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   issues, govulncheck clean, go test -count=1 ./... = 2964 passed. Tree clean.
   Next: L12 bug re-review (fresh review-profile run; delta = the fix commits; probes
   per fix + regression/scope-creep checks).
+- L12 (2026-12-27, orchestrator): bug re-review r1 verdict — all 6 fixes verified
+  correct (walker trigger shapes traced, showKey injectivity proved, docs truthful,
+  timeout branch robust + strictly better than precedent, scrubbing verified
+  end-to-end, no scope creep/weakened tests, commit metadata clean). 1 NEW LOW bug:
+  TestRunPassTimeout execs a freshly written fake CLI without the ETXTBSY retry the
+  repo documents twice (test-flake only). Orchestrator triage: fix round 2 (bug round
+  2 of max 2) — ETXTBSY retry for the timeout test (package-local helper, migrate
+  precedent), `exec sleep` form in the fake script (determinism), verify/narrow any
+  comment overstating the hang guarantee (WaitDelay residual). ADOPTED question:
+  WithEnvLookup doc hint "(testing)" in internal/resolve/resolve.go is stale —
+  production wiring uses it (load.go:217); one-word comment fix (the seam's five
+  stacked plugin PRs read it). NOT in scope (PR known limitations): WaitDelay on
+  runPass + engine execResolver (pre-existing house pattern, dedicated core
+  follow-up), ScrubErr chain flattening (shared with Resolve route), unscrubbed
+  Declare/ApplyResolvers routes (pre-existing E10S2 surface). Next: fixer #2, then
+  fresh bug re-review r2; if clean -> PR #1 + stack.
