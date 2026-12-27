@@ -225,6 +225,12 @@ golock ships first-party secret-backend plugins as compiled-in contributions
 no plugin downloads, no `init()` magic). Activate a plugin in the schema with
 `# @plugin(<name>)` plus its init decorator; references then resolve at load time:
 
+- **1password** — [1Password](https://1password.com): `op(op://vault/item/field)`
+  resolves through the `op` CLI — the desktop app's biometric unlock
+  (`auth=app`, the default) or a service account (`auth=service-account`,
+  the token travels via the `OP_SERVICE_ACCOUNT_TOKEN` env, never argv),
+  with bounded per-unique-reference reads.
+  Details: **[docs/plugins/onepassword.md](docs/plugins/onepassword.md)**.
 - **bitwarden** — [Bitwarden](https://bitwarden.com) and Vaultwarden-compatible
   secret managers: `bitwarden(<cipher>/<field>)` resolves through the
   secrets-manager REST API (machine token, the default) or the `bw` CLI
