@@ -5,7 +5,8 @@ all logic runs locally through the CLI, with one local exception: the loopback-o
 (E11S2, below; optionally `--expose`d to remote sandboxes via an authenticated WebSocket tunnel,
 E11S4) that brokers credentials for child processes. Design-guiding:
 **T1** ([stdlib-first](./tenets.md); the only dependencies are [kong](./adr/0004-cli-framework-kong.md)
-+ [google/uuid](./adr/0006-uuid-validation.md)) and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
++ [google/uuid](./adr/0006-uuid-validation.md) + [golang.org/x/net](./adr/0007-idna-domain-type.md))
+and **T2** ([latest stable Go](./adr/0001-go-latest-stable.md)).
 The `.env.schema` format is clean-room ([ADR 0002](./adr/0002-clean-room-formate.md)); decisions
 are documented in [`adr/`](./adr/).
 

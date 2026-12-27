@@ -18,6 +18,10 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
 
 - **Deklaratives Schema** — `.env.schema` mit Typen, Pflicht-/Optional-Policy,
   Defaults und Decorators (`@sensitive`, `@public`, `@type`, `@required`, `@docs`, …).
+- **Internationalisierte Domains** — `@type=domain(idna)` (Opt-in) wandelt
+  Unicode-Labels in Punycode (IDNA2008, ADR 0007); kanonischer Wert ist die
+  konvertierte ASCII-Form. Einfaches `@type=domain` bleibt ASCII, der Wert
+  wird roh durchgereicht.
 - **Werte-Auflösung** — Referenzen (`$VAR`, `${VAR:-default}`), Command-Expansion
   (`$(cmd)`) und der `golock()`-Resolver für Secrets.
 - **Sensitivity & Redaction** — Werte sind per Standard sensibel; Redaction
@@ -30,8 +34,9 @@ Schema-Format, eigene Envelopes, eigener Namensraum (`GOLOCK_*`).
   Artefakt; Runtime ohne CLI, `.env` oder Resolver-Credentials.
 - **Blob-Transport** — `__GOLOCK_ENV`-Blob (AES-256-GCM) für Serverless und
   verschachtelte `run`-Aufrufe, mit Drift-Check.
-- **Stdlib-first** — bewusst minimal: nur `alecthomas/kong` (CLI) und
-  `google/uuid` (UUID-Validierung) als Dependencies.
+- **Stdlib-first** — bewusst minimal: nur `alecthomas/kong` (CLI),
+  `google/uuid` (UUID-Validierung) und `golang.org/x/net` (IDNA für den
+  `domain`-Typ, ADR 0007) als Dependencies.
 
 ## Installation
 
@@ -228,7 +233,7 @@ Beide sind Clean-Room-Formate — **keine** Interoperabilität mit varlock.
 | [docs/spec/env-spec.md](docs/spec/env-spec.md) | Schema-Format-Spezifikation. |
 | [docs/varlock-functional-analysis.md](docs/varlock-functional-analysis.md) | Funktionsanalyse des Originals (Verhaltens-Inspiration). |
 | [docs/epics.md](docs/epics.md) | Umsetzungsplan (Epics/Stories). |
-| [docs/adr/](docs/adr/) | Architekturentscheidungen (ADR 0001–0006). |
+| [docs/adr/](docs/adr/) | Architekturentscheidungen (ADR 0001–0007). |
 | [docs/tenets.md](docs/tenets.md) | Design-Prinzipien (T1 Stdlib-first, T2 latest Go). |
 
 ## Entwicklung
