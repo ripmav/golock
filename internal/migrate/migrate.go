@@ -38,9 +38,6 @@ type Options struct {
 	// encryption.NewStore(). A store without the default key makes
 	// every encrypted value a re-entry mark (criterion 2).
 	Store *encryption.Store
-	// SkipCache forces the disabled cache store in the verification
-	// resolve (the E9S1 --skip-cache flag).
-	SkipCache bool
 }
 
 // Action classifies one planned or applied change.
@@ -281,13 +278,26 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	// resolve pipeline as `golock load` (criterion 3), in memory — the
 	// same code path serves dry-run and real run, and nothing is
 	// written before it passes.
-	tolerated := map[string]string{}
-	for _, m := range res.Marked {
-		tolerated[m.Key] = m.Reason
-	}
+	//
+	// Tolerance is gated on the merge winner: a key is tolerated only
+	// when the item winning the merge for it (load precedence: later
+	// files win; within a file, the later item wins) is itself a
+	// converted mark or placeholder — a hard error on a same-key item
+	// from any other position must surface (E13S1 bug review 1).
+	order := mergeOrder(parsed)
+	byName := make(map[string]*sourceFile, len(parsed))
 	for _, sf := range parsed {
-		for _, key := range sf.conv.placeholders {
-			tolerated[key] = "placeholder"
+		byName[sf.name] = sf
+	}
+	tolerated := map[string]bool{}
+	for _, name := range order {
+		sf := byName[name]
+		for _, it := range items(sf.ast) {
+			if sf.conv.convertedItems[it] {
+				tolerated[it.Key] = true
+			} else {
+				delete(tolerated, it.Key)
+			}
 		}
 	}
 	verifyContents := map[string][]byte{}
@@ -306,7 +316,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			verifyContents[sf.name] = sf.data
 		}
 	}
-	if err := verify(dir, verifyContents, mergeOrder(parsed), store, opts.SkipCache, tolerated); err != nil {
+	if err := verify(dir, verifyContents, order, store, tolerated); err != nil {
 		return nil, err
 	}
 

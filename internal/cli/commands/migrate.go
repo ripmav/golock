@@ -73,7 +73,6 @@ func runMigrate(ma *MigrateArgs, stdout, stderr io.Writer, env migrateEnv) error
 		DryRun:    ma.DryRun,
 		Decryptor: env.decryptor(dir),
 		Store:     store,
-		SkipCache: ma.SkipCache,
 	})
 	if err != nil {
 		return err

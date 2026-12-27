@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ripmav/golock/internal/encryption"
 	"github.com/ripmav/golock/internal/load"
@@ -543,6 +544,183 @@ func TestRunDecoratorReferenceRenamed(t *testing.T) {
 		t.Errorf(".env.schema = %q, want the renamed decorator", schema)
 	}
 	assertLoadPasses(t, dir, store)
+}
+
+// TestRunToleranceGatedOnMergeWinner: criterion-3 tolerance must not
+// mask a hard resolve error on a same-key item — a key is tolerated
+// only when the merge-winning item is itself the converted mark or
+// placeholder (E13S1 bug review 1).
+func TestRunToleranceGatedOnMergeWinner(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "mark in .env, hard failure in .env.local",
+			files: map[string]string{
+				".env":       "SECRET=varlock(\"local:ZmFrZQ==\")\n",
+				".env.local": "SECRET=$NOPE_SUCH_KEY\n",
+			},
+		},
+		{
+			name: "encrypted def followed by a hard failure, same file",
+			files: map[string]string{
+				".env": "SECRET=varlock(\"local:ZmFrZQ==\")\nSECRET=$NOPE_SUCH_KEY\n",
+			},
+		},
+		{
+			name: "placeholder followed by a hard failure, same file",
+			files: map[string]string{
+				".env": "K=varlock(\"enter K\")\nK=$NOPE_SUCH_KEY\n",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeProject(t, dir, tt.files)
+			before := snapshot(t, dir)
+
+			_, err := Run(t.Context(), Options{Dir: dir, Store: newTestStore(t, false), Decryptor: &fakeDecryptor{}})
+			if err == nil {
+				t.Fatal("Run = nil error, want the hard resolve error to surface")
+			}
+			if !strings.Contains(err.Error(), "NOPE_SUCH_KEY") {
+				t.Errorf("error = %v, want the unknown reference named", err)
+			}
+			if !maps.Equal(before, snapshot(t, dir)) {
+				t.Error("verification failure changed files")
+			}
+		})
+	}
+}
+
+// TestRunToleranceWhenWinnerIsConverted: tolerance still fires when the
+// merge-winning item is itself converted — a mark in .env, a placeholder
+// winning in .env.local: the placeholder's load error is tolerated and
+// Run succeeds.
+func TestRunToleranceWhenWinnerIsConverted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeProject(t, dir, map[string]string{
+		".env":       "SECRET=varlock(\"local:ZmFrZQ==\")\n",
+		".env.local": "SECRET=varlock(\"enter SECRET\")\n",
+	})
+	store := newTestStore(t, false)
+
+	res, err := Run(t.Context(), Options{Dir: dir, Store: store, Decryptor: &fakeDecryptor{}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Marked) != 1 || res.Marked[0].File != ".env" || res.Marked[0].Key != "SECRET" {
+		t.Fatalf("Marked = %+v, want the .env mark", res.Marked)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "placeholder") {
+		t.Errorf("Warnings = %q, want the placeholder report", joined)
+	}
+}
+
+// TestRunMediationTimeoutBounded: the mediated decryption must never
+// hang the migration — a varlock CLI that exits but leaves a
+// pipe-holding child is bounded by the timeout (E13S1 bug review 2);
+// the failed mediation marks the value for re-entry.
+func TestRunMediationTimeoutBounded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeProject(t, dir, map[string]string{".env": "SECRET=varlock(\"local:ZmFrZQ==\")\n"})
+	bin := writeFakeVarlock(t, t.TempDir(), "sleep 20 &\nprintf 's3cret\\n'\n")
+	store := newTestStore(t, true)
+
+	start := time.Now()
+	res, err := Run(t.Context(), Options{
+		Dir:       dir,
+		Store:     store,
+		Decryptor: &CLIDecryptor{Dir: dir, Binary: bin, Timeout: 500 * time.Millisecond},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("Run elapsed %v — the mediated decryption is not bounded by the timeout", elapsed)
+	}
+	if len(res.Marked) != 1 || !strings.Contains(res.Marked[0].Reason, "mediation failed") {
+		t.Errorf("Marked = %+v, want the bounded mediation failure mark", res.Marked)
+	}
+}
+
+// TestRunMultiLineQuotedTrailingQuoteHardError: a multi-line quoted
+// value whose content ends in a quote cannot be wrapped in the
+// triple-quoted form (the trailing quote collides with the closing
+// triple) — a clear source-level SyntaxError, never a conversion that
+// fails to parse back (E13S1 bug review 3).
+func TestRunMultiLineQuotedTrailingQuoteHardError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		env  string
+	}{
+		{"one trailing quote", "MSG='say \"hello\nworld\"'\n"},
+		{"two trailing quotes", "MSG='say \"hello\nxy\"\"'\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeProject(t, dir, map[string]string{".env": tt.env})
+			store := newTestStore(t, true)
+			before := snapshot(t, dir)
+
+			_, err := Run(t.Context(), Options{Dir: dir, Store: store, Decryptor: &fakeDecryptor{}})
+			var synErr *SyntaxError
+			if !errors.As(err, &synErr) {
+				t.Fatalf("error = %v (%T), want *SyntaxError", err, err)
+			}
+			if synErr.File != ".env" || synErr.Line != 1 {
+				t.Errorf("SyntaxError = %+v, want .env:1 (the source item)", synErr)
+			}
+			if !strings.Contains(synErr.Message, "ends in") {
+				t.Errorf("SyntaxError.Message = %q, want the trailing-quote explanation", synErr.Message)
+			}
+			if !maps.Equal(before, snapshot(t, dir)) {
+				t.Error("hard error changed files")
+			}
+		})
+	}
+}
+
+// TestRunVerificationWritesNoCache: verification does no cache I/O — a
+// project with cache() + GOLOCK_CACHE_KEY + a temp XDG_CONFIG_HOME must
+// leave no cache artifacts after Run, dry-run included (E13S1 bug
+// review 4; the docs promise verification "never writes anything").
+func TestRunVerificationWritesNoCache(t *testing.T) {
+	// t.Setenv: no t.Parallel.
+	dir := t.TempDir()
+	writeProject(t, dir, map[string]string{".env": "A=hello\nB=cache($A)\n"})
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("GOLOCK_CACHE_KEY", strings.Repeat("ab", 32))
+	store := newTestStore(t, true)
+
+	for _, dryRun := range []bool{true, false} {
+		if _, err := Run(t.Context(), Options{Dir: dir, DryRun: dryRun, Store: store, Decryptor: &fakeDecryptor{}}); err != nil {
+			t.Fatalf("Run (dry-run=%v): %v", dryRun, err)
+		}
+		entries, rerr := os.ReadDir(xdg)
+		if rerr != nil {
+			t.Fatalf("read cache root %s: %v", xdg, rerr)
+		}
+		if len(entries) != 0 {
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Errorf("dry-run=%v: verification wrote to the cache root %s: %v", dryRun, xdg, names)
+		}
+	}
 }
 
 // snapshot maps relative file names to their content.

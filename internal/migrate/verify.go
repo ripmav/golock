@@ -16,19 +16,22 @@ import (
 // content — criterion 3. Every file is parsed with the golock grammar
 // (a converted file that does not parse is a hard error: the writer or
 // a conversion gap failed loudly), the items merge in load-precedence
-// order and the resolve engine runs with the same resolver wiring as
-// the CLI (golock() decryption through the key store, the cache()
-// resolver, GOLOCK_* builtins).
+// order and the resolve engine runs with the CLI's resolver wiring
+// (golock() decryption through the key store, GOLOCK_* builtins) minus
+// the cache: verification does no cache I/O, and a cache hit could mask
+// a resolution error (E13S1 bug review 4).
 //
 // Recorded criterion-3 interpretation (WP E13S1): verification passes
 // when the resolve succeeds OR its only errors concern items that
 // inherently need user input after migration — re-entry marks and
 // golock(prompt) placeholders, each reported prominently by the convert
-// pass. Those errors are tolerated item by item (the item's value is
-// neutralized to empty for the retry); every other error is hard and
-// leaves the originals untouched. The verification prompter never
-// prompts, so no placeholder write-back can ever touch a file.
-func verify(dir string, contents map[string][]byte, order []string, store *encryption.Store, skipCache bool, tolerated map[string]string) error {
+// pass. Tolerance is gated on the merge winner (E13S1 bug review 1):
+// the caller tolerates a key only when the item winning the merge for
+// it is such a converted item. Tolerated errors are neutralized item by
+// item (the value becomes empty for the retry); every other error is
+// hard and leaves the originals untouched. The verification prompter
+// never prompts, so no placeholder write-back can ever touch a file.
+func verify(dir string, contents map[string][]byte, order []string, store *encryption.Store, tolerated map[string]bool) error {
 	cfg := &load.Config{}
 	for _, name := range order {
 		data, ok := contents[name]
@@ -58,7 +61,7 @@ func verify(dir string, contents map[string][]byte, order []string, store *encry
 	}
 	engine := resolve.NewEngine(
 		resolve.WithLock(resolve.LockOptions{Store: store, Prompt: noPrompt}),
-		resolve.WithCache(resolve.CacheOptions{SkipCache: skipCache}),
+		resolve.WithCache(resolve.CacheOptions{SkipCache: true}),
 	)
 	for attempts := 0; ; attempts++ {
 		_, err := engine.Resolve(cfg)
@@ -66,16 +69,15 @@ func verify(dir string, contents map[string][]byte, order []string, store *encry
 			return nil
 		}
 		key := firstResolveItemKey(err)
-		if key != "" {
-			if _, ok := tolerated[key]; ok {
-				if attempts >= len(tolerated) {
-					return fmt.Errorf("migrate: verification: %w", err)
-				}
-				// Neutralize the tolerated item: an empty literal always
-				// resolves, so references to it stay satisfiable.
-				cfg.Items[key].RawValue = ""
-				continue
+		if key != "" && tolerated[key] {
+			// Emptying the value neutralizes the item (an empty literal
+			// always resolves); each retry frees one more key, so
+			// len(cfg.Items) bounds the loop.
+			if attempts >= len(cfg.Items) {
+				return fmt.Errorf("migrate: verification: %w", err)
 			}
+			cfg.Items[key].RawValue = ""
+			continue
 		}
 		return fmt.Errorf("migrate: verification: %w", err)
 	}

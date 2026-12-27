@@ -101,6 +101,41 @@ func TestCLIDecryptorNotFound(t *testing.T) {
 	}
 }
 
+// TestCLIDecryptorBoundedWhenChildHoldsPipes: a grandchild inheriting
+// stdout/stderr keeps cmd.Run blocked in Wait after the context kill or
+// the CLI exit; WaitDelay must bound that pipe wait (E13S1 bug review 2).
+func TestCLIDecryptorBoundedWhenChildHoldsPipes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		script string
+	}{
+		{"cli exits, child holds the pipes", "sleep 20 &\nprintf 's3cret\\n'\n"},
+		{"cli hangs, killed, child holds the pipes", "sleep 20\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			bin := writeFakeVarlock(t, t.TempDir(), tt.script)
+			dec := &CLIDecryptor{Binary: bin, Timeout: 500 * time.Millisecond}
+			start := time.Now()
+			_, err := dec.Decrypt(t.Context(), "SECRET")
+			elapsed := time.Since(start)
+			if err == nil {
+				t.Fatal("Decrypt = nil error, want the bounded failure")
+			}
+			// Worst-case bound: timeout (context kill) + WaitDelay (pipe
+			// wait); without WaitDelay the call hangs until the child exits.
+			if elapsed > 10*time.Second {
+				t.Fatalf("Decrypt elapsed %v — the pipe wait is unbounded", elapsed)
+			}
+			if !strings.Contains(err.Error(), "varlock printenv SECRET") {
+				t.Errorf("error = %q, want the invocation in the message", err.Error())
+			}
+		})
+	}
+}
+
 // TestCLIDecryptorStdinIsDevNull: the decryptor must never hand the CLI
 // an interactive stdin — a varlock prompt has to fail fast (EOF), never
 // hang the migration. The fake reads stdin and fails if it blocks or

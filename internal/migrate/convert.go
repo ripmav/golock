@@ -86,6 +86,10 @@ type fileConversion struct {
 	changes      []Change
 	marks        []MarkedItem
 	placeholders []string
+	// convertedItems are the items converted to a re-entry mark or a
+	// placeholder — the verification tolerance candidates; whether a
+	// key is tolerated depends on the merge winner (see Run).
+	convertedItems map[*envspec.ConfigItem]bool
 }
 
 // convertFile converts one parsed file: every item value that needs a
@@ -93,7 +97,7 @@ type fileConversion struct {
 // lines get the builtin reference rename, and the edited text is rendered
 // over the original (unchanged lines stay byte-identical).
 func convertFile(ctx context.Context, sf *sourceFile, cv *converter) (*fileConversion, error) {
-	fc := &fileConversion{name: sf.name}
+	fc := &fileConversion{name: sf.name, convertedItems: map[*envspec.ConfigItem]bool{}}
 	lines := splitKeepEnd(string(sf.data))
 	ranges := itemRanges(sf.ast, len(lines))
 
@@ -127,6 +131,9 @@ func convertFile(ctx context.Context, sf *sourceFile, cv *converter) (*fileConve
 		}
 		if out.placeholder {
 			fc.placeholders = append(fc.placeholders, it.Key)
+		}
+		if out.mark || out.placeholder {
+			fc.convertedItems[it] = true
 		}
 		fc.edits = append(fc.edits, edit{start: r.start, end: r.end, text: text})
 		fc.changes = append(fc.changes, Change{
@@ -359,6 +366,11 @@ func convertMultiLineQuoted(name string, it *envspec.ConfigItem, raw string) (ne
 	}
 	if strings.Contains(content, triple) {
 		return syntaxErr("multi-line quoted value contains %q: cannot be wrapped in the golock triple-quoted form", triple)
+	}
+	// A trailing quote would merge with the closing triple: the parser
+	// closes early and the remainder fails to parse (E13S1 bug review 3).
+	if strings.HasSuffix(content, triple[:1]) {
+		return syntaxErr("multi-line quoted value ends in a quote: it would merge with the closing %s — rewrite the value", triple)
 	}
 	return lead + triple + content + triple, true, nil
 }

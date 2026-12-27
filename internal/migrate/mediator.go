@@ -72,6 +72,11 @@ func (d *CLIDecryptor) Decrypt(ctx context.Context, key string) (string, error) 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// A grandchild inheriting stdout/stderr (daemon helper, backgrounded
+	// process, wrapper script) keeps cmd.Run blocked in Wait past the
+	// context kill; WaitDelay bounds that pipe wait — worst case the
+	// call returns at timeout + WaitDelay (E13S1 bug review 2).
+	cmd.WaitDelay = timeout
 	// cmd.Stdin stays nil → /dev/null (see the method doc).
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("varlock printenv %s: %w: %s", key, err, clipOutput(stderr.String()))
