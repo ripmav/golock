@@ -1124,6 +1124,22 @@ func TestRESTServerValidation(t *testing.T) {
 	}
 }
 
+// TestRESTServerAcceptsHTTP: an http:// server= is accepted and
+// resolves — the cleartext localhost/Vaultwarden pattern is
+// legitimate (the docs disclose the cleartext surface; rejecting
+// http:// would break local deployments and the httptest fakes).
+// Bug round 1, bug 2: the acceptance is deliberate, not an oversight.
+func TestRESTServerAcceptsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newFakeBWServer(t, testCiphers()) // httptest serves http://127.0.0.1
+	r := newTestRegistry(t)
+	eng := activateBitwarden(t, r, restSchema(f.server), credItems())
+	got, err := resolveCall(t, eng, "bitwarden(cipher-1/password)")
+	if err != nil || got != "s3cr3t-db" {
+		t.Errorf("resolveCall = (%q, %v), want (s3cr3t-db, nil) — http:// server= accepted", got, err)
+	}
+}
+
 func TestRESTUnknownBackend(t *testing.T) {
 	t.Parallel()
 	r := newTestRegistry(t)

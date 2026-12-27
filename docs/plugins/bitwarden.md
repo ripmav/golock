@@ -37,7 +37,7 @@ then configure it with the init decorator `@initBitwarden(...)`:
 |---|---|
 | `client_id=` | the machine-token client id — a `$ITEM` reference, never an inline literal (the validator enforces it). Required unless `backend=cli`. |
 | `client_secret=` | the machine-token client secret — a `$ITEM` reference, never an inline literal. Required unless `backend=cli`. |
-| `server=` | the REST base URL override for self-hosted / Vaultwarden-compatible deployments (optional; default `https://vault.bitwarden.com`). A literal or a `$ITEM` reference. Changes the host only — TLS verification is never disabled. |
+| `server=` | the REST base URL override for self-hosted / Vaultwarden-compatible deployments (optional; default `https://vault.bitwarden.com`). A literal or a `$ITEM` reference. Changes the host only — TLS verification is never disabled. An explicit `http://` URL is accepted: the machine-token exchange and the bearer tokens then travel in cleartext (legitimate for a local Vaultwarden development server; use `https://` for anything beyond it). |
 | `backend=` | `rest` (the default) or `cli` — a literal or a `$ITEM` reference resolving to one. `forEnv(...)` gating is rejected: backend is not a boolean flag (the gated value is the `"true"` flag, never a backend name). |
 | `organization=` | the secrets-manager organization the ciphers live in (optional). The REST title inference needs it (the organization listing is the title source); the CLI backend passes it as `bw list items --organizationid`. |
 | `id=` | the instance id (the E10S2 lifecycle's segmentation; `forEnv(<env>)` gating works as usual). |
@@ -156,7 +156,11 @@ the cached value.
 - **No shell** — every bw argument (the item id included) is a single `exec`
   argv entry; there is no shell interpolation anywhere in the path.
 - **TLS verification always ON** — `server=` changes the host, never the
-  verification; no `InsecureSkipVerify` exists in the plugin.
+  verification; no `InsecureSkipVerify` exists in the plugin. An explicit
+  `http://` server is accepted without rejection — there is then no TLS
+  at all (nothing to verify): the machine-token credentials and the
+  access tokens travel in cleartext, so use `https://` for anything
+  beyond a local development server.
 - **Credentials stay out of the schema** — the validator rejects inline
   literals for the machine-token credentials; errors never echo credential
   values.
