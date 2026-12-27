@@ -125,3 +125,57 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   remaining questions (real pass ls shape unverified — pass not installed on host,
   empty-id edge, stale-activation-on-shared-registry) → PR-body known limitations.
   Next: L10 fix round (fresh worker run, verdict verbatim).
+- L10 (2026-12-27, implementer, fix round 1): all three L9 bugs CONFIRMED against
+  the code and fixed; adopted items (a)-(c) implemented. New commits on top of
+  b5e9c7e — no rebase/amend/force-push. Per finding:
+  Bug 1 (HIGH, preResolveItemLookup nil-pointer panic) CONFIRMED — the walker
+  indexed cfg.Items[key] without an existence check and Config.Set dereferences
+  item.Key; reproduced the panic against the pre-fix tree (unit test panics;
+  wire tests surface `command "load" panicked` verbatim). Fix (load.go): the
+  walker skips non-item keys — the base engine's lookup layers (env → values →
+  GOLOCK_* builtins → located UnknownRefError) resolve or fail them; the base
+  engine now also resolves env through the injected lookup (WithEnvLookup), so
+  the top-level and transitive layers share one env source. Tests:
+  TestPreResolveItemLookupTransitiveRefs (unit: env-only transitive, multi-level
+  chain, builtin, unknown, dotted, env-only init target, unknown init target),
+  TestPassWireInitReferenceEnvOnlyTransitive, TestPassWireInitReferenceUnknown-
+  TransitiveFails, TestPassWireInitReferenceFilteredTransitiveFails.
+  Bug 2 (MED, show-cache key ambiguity) CONFIRMED — Registry.Cache keys one
+  *Cache per plugin name and Instantiate hands it to every instance; revert
+  check with the old key served the dev store's secret to the prod instance
+  (B=s3cr3t-dev-key, second show missing). Fix (pass.go): showKey —
+  length-prefixed components (injective). Test: TestPassWireShowCacheKeyNo-
+  Collision (stores "/s" + "/s:a", entries "a:b" + "b"; each instance resolves
+  its OWN secret, four invocations).
+  Bug 3 (LOW, ItemLookup contract comment) CONFIRMED — the doc still described
+  E10S2's resolved-config lookup; reworded to the pre-resolution contract
+  (base resolvers only; plugin resolvers/golock()/cache() unavailable; error
+  fails the instantiation) — same contract as the pass.md addition.
+  Adopted (a) exec timeout IMPLEMENTED — runPass bounds every pass CLI
+  invocation via passExecTimeout (resolve.DefaultExecTimeout, the engine
+  execResolver precedent; unexported var, no new public config surface);
+  the timeout error is located (the engine wraps resolver errors per item),
+  secret-free (no stderr on the timeout path), names the operation and the
+  store, and wraps context.DeadlineExceeded. Test: TestRunPassTimeout
+  (stalled fake CLI; sequential — it lowers the package var; parallel tests
+  in the package pause until all sequential tests finish, per the testing
+  package contract).
+  Adopted (b) Instantiate scrubbing IMPLEMENTED — runLoad scrubs
+  Instantiate errors with scrubbedError like the Resolve route (the
+  pre-resolve lookup can quote exec command text + clipped stderr); revert
+  check: the marker leaked verbatim pre-fix. Test: TestPassWireInitReference-
+  ErrorScrubbed (marker in failing stderr never surfaces; *** placeholder;
+  error stays located).
+  Adopted (c) documentation IMPLEMENTED — docs/plugins/pass.md: the init-arg
+  $ITEM limitation (pre-resolution, base resolvers only; plugin resolvers,
+  golock(), cache() unavailable; unknown/filtered refs fail loud + located).
+  README EN/DE Plugins summaries unchanged — no lockstep edit needed.
+  NOT-in-scope items untouched (real pass ls shape, empty-id fallback,
+  stale-activation-on-shared-registry stay PR-body known limitations).
+  Gates from the worktree root: go fix -diff clean · gofmt -l . empty ·
+  go vet ./... clean · golangci-lint run "0 issues" · govulncheck "No
+  vulnerabilities found" · go test -count=1 ./... = 2964 passed in 25
+  packages (E10S2 + wire tests green; +14 vs L4's 2950 = the 7 new tests
+  incl. subtests). Regression tests revert-checked individually (bug 1
+  panic, bug 2 wrong-secret, scrub marker leak all reproduce pre-fix).
+  Next: fresh bug re-review on the fix-round delta.
