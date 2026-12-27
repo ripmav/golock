@@ -258,3 +258,16 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   Next: L15 bug re-review r2 (fresh review-profile run; delta = the 3 fix commits;
   LAST fix round — cap reached; a further finding would be an accept-residual/
   escalate decision, logged).
+- L15 (2026-12-27, orchestrator): CYCLE COMPLETE — final bug re-review r2 verdict
+  CLEAN (retry helper errno-based + budget sane + used only by the timeout test;
+  exec-form script verified; 3 comment narrowings truthful + compact-comments
+  compliant + no cross-doc contradiction; resolve.go comment-only; no scope creep;
+  commit metadata clean). Re-review question "migrate decryptWithRetry precedent"
+  settled by the orchestrator: the symbol exists (internal/migrate/mediator_test.go:42,
+  etxtbsyDecryptor :60) — the comment citation is accurate. PR #77 opened against
+  main (body: what/why, scope->acceptance mapping, all review verdicts as evidence,
+  known limitations, stack note): https://github.com/ripmav/golock/pull/77. Stack
+  registration batched (GitHub requires >=2 PRs per stack object): will create the
+  E10S3 CLI-batch stack with [77, 78] once the bitwarden PR exists, then add each
+  subsequent PR (stacked-prs skill: batching allowed, stack must exist at phase end).
+  CI on #77: checking. Next story: bitwarden (worktree from this branch's final tip).
