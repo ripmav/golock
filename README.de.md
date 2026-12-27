@@ -224,6 +224,19 @@ und Decorator-Zeilen (`# @name`). Werte unterstützen Quotes, Expansion
 
 Vollständige Spezifikation: **[docs/spec/env-spec.md](docs/spec/env-spec.md)**.
 
+## Plugins
+golock liefert First-Party-Secret-Backend-Plugins als fest einkompilierte
+Contributions (In-Binary-Registry —
+[ADR 0003](docs/adr/0003-plugin-strategie.md) Richtung (a): keine Plugin-Downloads,
+kein `init()`). Aktiviert wird ein Plugin im Schema mit
+`# @plugin(<name>)` plus seinem Init-Dekorer; Referenzen lösen dann zur
+Load-Zeit auf:
+
+- **pass** — der unix [pass](https://passwordstore.org) Password-Store:
+  `pass(<entry>)` liest Entries über die `pass`-CLI (read-only), mit
+  Auto-Inference des Entries und begrenzten Bulk-Reads.
+  Details: **[docs/plugins/pass.md](docs/plugins/pass.md)**.
+
 ## Secrets & Verschlüsselung
 
 Zwei getrennte Krypto-Schemata:
