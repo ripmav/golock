@@ -87,3 +87,21 @@ stack 79 [77, 78, 80, 81]). Binding definition: `docs/tasks/E10S3-keepass.md` +
   entry paths - inherited CLI usage error) - PR known-limitations. Next: L4 completeness
   review (fresh review-profile run, static, evidence files; decision-8 ruling above is
   part of the standard).
+- L4 (2026-12-27, orchestrator): completeness round 1 verdict COMPLETE - zero gaps
+  (all decisions 1-15 + rulings 1-5 + acceptance criteria delivered with located
+  evidence; test counts reconciled: 43 unit + 31 wire = 74; diff = 9 files mapping 1:1
+  to binding items; no scope creep; redact-before-clip verified IN CODE at :488).
+  Cosmetic fixes in this commit: trailing newlines added to docs/plugins/keepass.md +
+  the WP. Observed-not-scored items + rulings: (1) leading-dash entry paths +
+  item-name/env-collision risks land in the PR #82 body (decision 15 "document in the
+  PR"); (2) decision 11's literal "ENV recording" - the fixture records argv + stdin,
+  not env: DOCUMENTED DIVERGENCE ACCEPTED (keepassxc-cli has no auth env mechanism -
+  AFL-build-only env read; the plugin never sets cmd.Env; env recording would prove
+  nothing; the password-carrier criterion stays pinned via stdin-positive + argv-scan +
+  leak-scans); (3) inherited comma-splitting shape in validateInitDecorator (identical
+  across all 5 plugins - a comma inside an init-arg value fragments the arg; malformed
+  forms owned by the generic parser) - RECORDED as a batch-level observation (a fix
+  would be a base/batch change across all plugins, not a keepass-only one); (4) head
+  L3 commit trailer - the evidence file predates it (pattern of prior stories; the
+  trailer is present - verified in prior rounds). Next: L5 bug review (fresh
+  review-profile run, static, delta = 7f5ad68...HEAD).
