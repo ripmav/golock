@@ -85,3 +85,26 @@ seam + pass plugin, PR #78 bitwarden, PR #80 1password are in the base; stack 79
   from the worktree root at b124ae1 (go fix -diff, gofmt -l empty, go vet,
   golangci-lint 0 issues, govulncheck clean, go test -count=1 ./... — 27
   packages ok). Next: push feat/e10s3-proton-pass; completeness review.
+- L4 (2026-12-27, orchestrator): implementer report received - 2 commits pushed
+  (b124ae1 feat, 1df61e8 docs) on base 400117a, tree clean, no PR. Independent gate
+  verification at 1df61e8: go fix/gofmt/vet/lint/vuln clean, go test -count=1 ./... =
+  3221 passed in 28 packages (+72 vs base; new protonpass package). SURFACE
+  VERIFICATION: official docs (protonpass.github.io/pass-cli) + public source
+  (github.com/protonpass/pass-cli main) - PAT env consumed by `login` alone (main.rs);
+  login bails "Already authenticated" against a pre-existing session (authenticator.rs);
+  `item view` prints value + exactly one newline (item/view.rs); PROTON_PASS_SESSION_DIR
+  relocates the session store (utils.rs); docs/source discrepancy (`read` alias not in
+  source - off our path). ORCHESTRATOR RULINGS on the flagged items: (1) resolver-name
+  choice `protonpass` - bound (decision 1), FLAG in PR (handout requirement); (2)
+  login/session model + scoped per-instance PROTON_PASS_SESSION_DIR ACCEPTED - verified
+  CLI surface, resolves within decisions 4 (env never argv) + 6 (bounded), flagged not
+  silently substituted; (3) docs/source discrepancies - PR note (fixture-pinned class);
+  (4) session-dir lifecycle (no teardown seam; outlives load under system temp dir;
+  encrypted material; OS temp cleanup) ACCEPTED with documentation - seam contract
+  forbids load-path changes; (5) PROTON_PASS_KEY_PROVIDER=fs for headless - PR
+  documentation item (plugin does not select a key provider); (6) no third-party
+  substitution - confirmed. Batch argument (no batch read form in pass-cli; per-unique-
+  (instance,ref) view + per-instance login, assertion-backed) ACCEPTED per decision 6.
+  Value-contract edge (secret-only-newline indistinguishable from empty) + 2h PAT
+  session lifetime (loud mid-load failure, no silent re-auth) - PR known-limitations.
+  Next: L5 completeness review (fresh review-profile run, static, evidence files).
