@@ -77,3 +77,11 @@ seam + pass plugin, PR #78 bitwarden, PR #80 1password are in the base; stack 79
   (EN/DE lockstep, alphabetical placement, section not recreated). No new
   module dependencies (T1). Next: commits on feat/e10s3-proton-pass + push;
   then the completeness review.
+- L3 (2026-12-27, implementer): docs commit. Commit b124ae1 (feat: the
+  plugin + tests + the ONE registration line + the WP + this log through L2);
+  docs/plugins/proton-pass.md + the proton-pass bullet in README.md /
+  README.de.md (EN/DE lockstep, alphabetical placement after pass, section
+  not recreated) ride in the follow-up docs commit. Gates were re-run green
+  from the worktree root at b124ae1 (go fix -diff, gofmt -l empty, go vet,
+  golangci-lint 0 issues, govulncheck clean, go test -count=1 ./... — 27
+  packages ok). Next: push feat/e10s3-proton-pass; completeness review.

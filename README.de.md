@@ -247,6 +247,13 @@ Load-Zeit auf:
   `pass(<entry>)` liest Entries über die `pass`-CLI (read-only), mit
   Auto-Inference des Entries und begrenzten Bulk-Reads.
   Details: **[docs/plugins/pass.md](docs/plugins/pass.md)**.
+- **proton-pass** — [Proton Pass](https://proton.me/pass):
+  `protonpass(pass://vault/item/field)` löst über die offizielle
+  `pass-cli` auf — ein persönliches Zugriffstoken (`token=$ITEM`, über
+  den dokumentierten Env-Mechanismus der CLI übergeben, nie argv), mit
+  begrenzten Reads pro eindeutiger Referenz. Das `pass://`-Schema ist
+  optionaler Zucker: auch `protonpass(vault/item/field)` funktioniert.
+  Details: **[docs/plugins/proton-pass.md](docs/plugins/proton-pass.md)**.
 
 ## Secrets & Verschlüsselung
 

@@ -240,6 +240,13 @@ no plugin downloads, no `init()` magic). Activate a plugin in the schema with
   `pass(<entry>)` reads entries through the `pass` CLI (read-only), with
   auto-inference of the entry and bounded bulk reads.
   Details: **[docs/plugins/pass.md](docs/plugins/pass.md)**.
+- **proton-pass** — [Proton Pass](https://proton.me/pass):
+  `protonpass(pass://vault/item/field)` resolves through the official
+  `pass-cli` — a personal access token (`token=$ITEM`, delivered via the
+  CLI's documented env mechanism, never argv), with bounded
+  per-unique-reference reads. The `pass://` scheme is optional sugar:
+  `protonpass(vault/item/field)` works too.
+  Details: **[docs/plugins/proton-pass.md](docs/plugins/proton-pass.md)**.
 
 ## Secrets & encryption
 
