@@ -19,15 +19,16 @@ import (
 	"github.com/ripmav/golock/internal/plugins/bitwarden"
 	"github.com/ripmav/golock/internal/plugins/onepassword"
 	"github.com/ripmav/golock/internal/plugins/pass"
+	"github.com/ripmav/golock/internal/plugins/protonpass"
 	"github.com/ripmav/golock/internal/resolve"
 )
 
 // builtinPlugins is the compiled-in plugin registry of the CLI (E10S2):
 // the first-party plugins register here explicitly (E10S3: pass,
-// bitwarden and 1password — internal/plugins/pass,
-// internal/plugins/bitwarden, internal/plugins/onepassword);
-// @plugin(...) declarations validate against this registry and fail
-// loudly on unknown names.
+// bitwarden, 1password and proton-pass — internal/plugins/pass,
+// internal/plugins/bitwarden, internal/plugins/onepassword,
+// internal/plugins/protonpass); @plugin(...) declarations validate
+// against this registry and fail loudly on unknown names.
 var builtinPlugins = newBuiltinPlugins()
 
 // newBuiltinPlugins builds the compiled-in plugin registry: every
@@ -44,6 +45,9 @@ func newBuiltinPlugins() *plugin.Registry {
 		panic("commands: builtin plugin registration: " + err.Error())
 	}
 	if err := onepassword.Register(r); err != nil {
+		panic("commands: builtin plugin registration: " + err.Error())
+	}
+	if err := protonpass.Register(r); err != nil {
 		panic("commands: builtin plugin registration: " + err.Error())
 	}
 	return r
