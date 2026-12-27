@@ -62,3 +62,13 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   installed pass --help" open question could not be exercised here; the semantics are
   pinned by the WP decisions and the fixture.
   Next: completeness review on the implementer's final report.
+- L4 (2026-12-27, orchestrator): implementer report received — 3 commits, pushed
+  (origin/feat/e10s3-pass @ 65044a6), tree clean. Independent gate verification from
+  the worktree root: go fix -diff clean, gofmt empty, go vet clean, golangci-lint "No
+  issues found", govulncheck "No vulnerabilities found", go test -count=1 ./... = 2950
+  passed in 25 packages. Implementer-flagged items for the reviewers: (a) Instantiate
+  moved before Resolve with preResolveItemLookup (semantics change, risk 3), (b)
+  decision 7 partial deviation — pass ls only, no pass find fallback (justified, no
+  behavioral gain), (c) duplicated expr-ref walkers (risk 4), (d) real pass CLI not
+  installed on this host — output shapes pinned by fixtures only. Next: L5 completeness
+  review (fresh review-profile run).
