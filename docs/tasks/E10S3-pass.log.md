@@ -248,3 +248,13 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   round, no new test functions). Touched-package re-run: -count=5 on
   pass + commands + resolve = 4455 passed. No new module dependencies.
   Next: fresh bug re-review r2.
+- L14 (2026-12-27, orchestrator): fix round 2 report received — LOW bug fixed
+  (package-local runPassWithRetry, ETXTBSY-only, 20x50ms), WithEnvLookup doc hint
+  removed, 3 overstated timeout claims narrowed (pass.md verified no-op), fake CLI
+  exec-form sleep (test 30.4s -> 0.8s). Commits 94e5519/c5ed15c/6e069a6 on 251a825,
+  fast-forward, no rewrites. Independent gate verification at 6e069a6: all gates
+  clean, go test -count=1 ./... = 2964 passed in 25 packages; fixer's extra flake
+  re-check (-count=5 on pass+commands+resolve = 4455) + GOOS=windows vet noted.
+  Next: L15 bug re-review r2 (fresh review-profile run; delta = the 3 fix commits;
+  LAST fix round — cap reached; a further finding would be an accept-residual/
+  escalate decision, logged).
