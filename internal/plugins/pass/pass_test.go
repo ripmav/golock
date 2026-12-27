@@ -1,10 +1,15 @@
 package pass
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ripmav/golock/internal/envspec"
 	"github.com/ripmav/golock/internal/load"
@@ -301,6 +306,36 @@ func TestStoreEnv(t *testing.T) {
 	}
 	if !found {
 		t.Error("storeEnv dropped the process environment")
+	}
+}
+
+// TestRunPassTimeout: a stalled pass CLI invocation fails loudly
+// naming the operation and the store (the engine execResolver's
+// bounded-exec precedent) — it never hangs the load. Sequential: it
+// lowers the package-level passExecTimeout.
+func TestRunPassTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX commands only")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pass"), []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatalf("write fake pass: %v", err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := passExecTimeout
+	passExecTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { passExecTimeout = old })
+	_, err := runPass("/fixtures/store", "show", "work/email")
+	if err == nil {
+		t.Fatal("runPass with a stalled CLI: want a timeout error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("runPass error = %v, want it to wrap context.DeadlineExceeded", err)
+	}
+	for _, want := range []string{"pass show work/email", "timed out", "/fixtures/store"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("runPass error = %q, want it to contain %q", err, want)
+		}
 	}
 }
 

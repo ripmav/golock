@@ -27,6 +27,7 @@
 package pass
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -77,6 +78,12 @@ const (
 	listingTTL = "forever"
 	showTTL    = "forever"
 )
+
+// passExecTimeout caps one pass CLI invocation (the engine execResolver
+// precedent: resolve.DefaultExecTimeout) — a stalled gpg-agent socket
+// must not hang the load. An unexported var so tests can shrink it;
+// no new public config surface.
+var passExecTimeout = resolve.DefaultExecTimeout
 
 // Register registers the pass plugin (identity, @initPass init
 // decorator, pass resolver) into reg. The resolver reads the load's
@@ -353,18 +360,32 @@ func showKey(store, entry string) string {
 // argv entry (never shell-interpolated), PASSWORD_STORE_DIR set to the
 // resolved store. stdin stays closed (Output with nil Stdin reads
 // /dev/null): a locked store fails loudly instead of prompting. The
-// failing command's stderr is clipped into the error (GPG diagnostics;
-// a failing show produces no secret).
+// invocation is bounded by passExecTimeout: a timeout fails loudly
+// naming the operation and the store. The failing command's stderr is
+// clipped into the error (GPG diagnostics; a failing show produces no
+// secret).
 func runPass(store string, args ...string) (string, error) {
 	bin, err := exec.LookPath(passCLI)
 	if err != nil {
 		return "", fmt.Errorf("pass: the %q CLI was not found on PATH (install pass or adjust PATH): %w", passCLI, err)
 	}
-	cmd := exec.Command(bin, args...)
+	ctx := context.Background()
+	if passExecTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, passExecTimeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = storeEnv(store)
 	out, err := cmd.Output()
 	if err != nil {
 		desc := passCLI + " " + strings.Join(args, " ")
+		if ctx.Err() != nil {
+			// The timeout fired (the process was killed); the
+			// ExitError branch below would report a misleading
+			// "exit -1".
+			return "", fmt.Errorf("pass: %q timed out after %s (store %s): %w", desc, passExecTimeout, store, ctx.Err())
+		}
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("pass: %q failed (store %s, exit %d): %s", desc, store, ee.ExitCode(), clipStderr(ee.Stderr))
 		}
