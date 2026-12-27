@@ -110,3 +110,35 @@ Cross-story state: `docs/tasks/E10S3-orchestration.md` (main worktree, untracked
   checklist); desc argv-space join (diagnostic formatting only); unknown-ref fallback
   test (read_exit knob covers the same ExitError path); timeout-branch + nil-activation
   tests (traced correct; house pattern). Next: fixer, then bug re-review r1.
+- L6 (2026-12-27, fixer, bug round 1): all three findings CONFIRMED against the code, all
+  fixed; each fix pinned by a test that FAILS on the pre-fix order/code (verified by
+  running the new tests before the fix). (1) MED redact-after-clip (onepassword.go:470):
+  CONFIRMED — runOp built the error as redactToken(clipStderr(ee.Stderr), token): clip
+  first (cut at 200 bytes), then full-token ReplaceAll; a token straddling byte 200 left
+  its pre-cut prefix in the clipped string that the full-token match no longer found, and
+  the downstream scrubbedError could not backstop (exact-string match; an env-resolved
+  token=$OP_SA_TOKEN is never a schema-item value, so collectSecrets never registers it).
+  FIX: reorder to redact-before-clip — clipStderr([]byte(redactToken(string(ee.Stderr),
+  token))) — with a one-line reason comment; runOp/redactToken doc comments updated to
+  state the redact-then-clip order. Test TestOpWireTokenRedactedAcrossClipBoundary: a
+  20-byte token placed to straddle the 200-byte cut (190 filler bytes) — asserts
+  "[redacted]" present and neither the full token nor its 10-byte pre-cut prefix in any
+  channel. PRE-FIX: the clipped stderr carried the "op-sa-wire" prefix (verified).
+  (2) ADOPTED forEnv wording (onepassword.go:190): CONFIRMED — token=forEnv(dev) was
+  rejected (correct) but the message called it "an inline literal" (misclassification).
+  FIX: message now names both rejected forms — "pass a $ITEM reference, not an inline
+  literal or forEnv(...)"; validator doc comment updated. Pinned assertion updated:
+  TestValidateInitDecorator/forEnv_token_rejected now wants "forEnv(...)" (was
+  "sensitive", which both the literal and forEnv forms matched).
+  (3) ADOPTED stdout-on-error discard regression protection: CONFIRMED — runOp's error
+  branches never reference `out` (traced correct) but the fake-op fixture could not
+  express "partial stdout + non-zero exit", so a regression would pass all tests. FIX:
+  new fixture knob read_stdout_partial (emit partial stdout, then fall through to
+  read_exit/read_msg) + TestOpWireStdoutDiscardedOnFailure: partial stdout (a distinct
+  marker) + a resolved secret never surface in stdout/stderr on a failing read. This is
+  regression protection — it passes on the current (correct) code by construction.
+  Docs: docs/plugins/onepassword.md redaction guarantee reworded to match the code's
+  actual redact-then-clip order (the guarantee is now TRUE, not aspirational); the
+  fixture-knob list updated. Gates green: go fix -diff, gofmt -l (empty), go vet,
+  golangci-lint run, govulncheck, go test -count=1 ./... all clean. No new module deps
+  (T1). Next: bug re-review r1.
