@@ -124,3 +124,19 @@ are in the base; stack 79 [77, 78, 80, 81, 82]). Binding definition:
   Service-device-key lifecycle rotation/revocation OUT OF SCOPE documented per the
   handout. Next: L4 completeness review (fresh review-profile run, static, evidence
   files; the three rulings above are part of the standard).
+- L4 (2026-12-27, orchestrator): completeness round 1 verdict COMPLETE - zero gaps
+  (all decisions 1-13 + rulings 1-3 + acceptance criteria delivered with test-backed
+  evidence; reviewer independently counted the tests - 51 package + 29 wire = +80,
+  matching L3; diff = 9 files, no scope creep; ruling-3 mechanics verified directly -
+  plugin validator runs BEFORE parseInitArgs so the hyphen hint fires first, envspec
+  grammar is the backstop). Cosmetic fixes in this commit: trailing newlines added to
+  docs/plugins/dashlane.md + the WP. Observed-not-scored items carried to bug review:
+  (1) validateInitDecorator naive comma SplitSeq vs base nesting-aware splitTopLevel -
+  today's arg forms contain no commas (views cannot diverge yet); future value form
+  with a comma inside () would; predecessor pattern - judge record-vs-hazard;
+  (2) handout's "data type for the device key if typed" - conditional phrasing, plugin
+  registers no data type (opaque $ITEM blob via env), WP scope list does not include
+  one - RECORDED, satisfied; (3) dcliEnv capacity hint len(os.Environ())+1 hair off for
+  strip-then-set (cosmetic?) + errors.AsType[*exec.ExitError] "unusual-looking API but
+  compiles green" - trace both in the bug phase. Next: L5 bug review (fresh
+  review-profile run, static, delta = d7c35b3...HEAD).
